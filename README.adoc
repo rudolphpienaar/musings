@@ -208,6 +208,10 @@ musings submit "df -kh" --description "disk check"
 musings list
 musings get <jobId>
 musings save reports disk.txt "disk report text"
+musings message "ready for review"
+musings messages
+musings pop <messageId>
+musings clear
 musings eot --reason "all data delivered"
 ----
 

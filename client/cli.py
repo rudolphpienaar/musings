@@ -7,6 +7,10 @@ Usage::
     musings submit "df -kh"
     musings get <jobId>
     musings save mydir report.txt "hello"
+    musings message "ready for review"
+    musings messages
+    musings pop <messageId>
+    musings clear
     musings eot --reason "all data delivered"
 
 Every command reads the service URL and token from the environment.
@@ -112,6 +116,43 @@ def message_post(client: httpx.Client, content: str, author: str) -> None:
     output_print(response.json())
 
 
+def messages_list(client: httpx.Client) -> None:
+    """List the messages still in the inbox and print them.
+
+    Args:
+        client: Authenticated client.
+    """
+    response = client.get("/messages")
+    response.raise_for_status()
+    output_print(response.json())
+
+
+def message_pop(client: httpx.Client, messageId: str) -> None:
+    """Pop one message off the inbox and print it.
+
+    The message is removed on the server, so this is how a consumer
+    acknowledges a message it has acted on.
+
+    Args:
+        client: Authenticated client.
+        messageId: Identifier of the message to remove.
+    """
+    response = client.delete(f"/messages/{messageId}")
+    response.raise_for_status()
+    output_print(response.json())
+
+
+def messages_clear(client: httpx.Client) -> None:
+    """Empty the inbox and print how many messages were removed.
+
+    Args:
+        client: Authenticated client.
+    """
+    response = client.delete("/messages")
+    response.raise_for_status()
+    output_print(response.json())
+
+
 def eot_post(client: httpx.Client, reason: str) -> None:
     """Request server termination and print the outcome.
 
@@ -151,6 +192,13 @@ def parser_build() -> argparse.ArgumentParser:
     messageParser.add_argument("content", help="Message body.")
     messageParser.add_argument("--author", default="anonymous", help="Author label.")
 
+    subparsers.add_parser("messages", help="List the messages in the inbox.")
+
+    popParser = subparsers.add_parser("pop", help="Remove one message and print it.")
+    popParser.add_argument("messageId", help="Message identifier.")
+
+    subparsers.add_parser("clear", help="Remove every message from the inbox.")
+
     terminateParser = subparsers.add_parser("eot", help="Terminate the server.")
     terminateParser.add_argument("--reason", default="", help="Reason for termination.")
 
@@ -176,6 +224,12 @@ def cli_run(argv: list[str] | None = None) -> None:
             file_save(client, args.dirName, args.fileName, args.content)
         elif args.command == "message":
             message_post(client, args.content, args.author)
+        elif args.command == "messages":
+            messages_list(client)
+        elif args.command == "pop":
+            message_pop(client, args.messageId)
+        elif args.command == "clear":
+            messages_clear(client)
         elif args.command == "eot":
             eot_post(client, args.reason)
     except httpx.HTTPStatusError as error:
