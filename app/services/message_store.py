@@ -45,6 +45,37 @@ class MessageStore:
         async with self.lock:
             return list(self.messages)
 
+    async def message_pop(self, messageId: str) -> Message | None:
+        """Remove and return one message, by id.
+
+        This is the take-and-acknowledge operation: an agent that has
+        taken a message off the inbox pops it, so the box only ever
+        holds messages nobody has acted on yet.
+
+        Args:
+            messageId: Identifier of the message to remove.
+
+        Returns:
+            The removed message, or None when no message carries
+            that id.
+        """
+        async with self.lock:
+            for index, message in enumerate(self.messages):
+                if message.messageId == messageId:
+                    return self.messages.pop(index)
+            return None
+
+    async def message_clear(self) -> int:
+        """Remove every message in the inbox.
+
+        Returns:
+            How many messages were removed.
+        """
+        async with self.lock:
+            cleared = len(self.messages)
+            self.messages.clear()
+            return cleared
+
 
 MESSAGE_STORE = MessageStore()
 
