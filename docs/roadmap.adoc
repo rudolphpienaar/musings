@@ -40,7 +40,6 @@
 * Claim expiry and requeue for pollers that die mid-job.
 * Persistent job history (SQLite) instead of in-memory state.
 * Per-client and scoped tokens (submit vs execute vs write), token rotation, and expiry.
-* Binary file upload (base64 content field) alongside text saves.
 * Client proxy support (currently `trust_env=False` by design).
 * Command allowlist option for the poller.
 * WebSocket executor attach as an alternative to long-poll for `rush`, where the transport allows it.
