@@ -1,11 +1,31 @@
-"""Message routes: the plain information inbox."""
+"""Message routes: the plain information inbox.
+
+Posting adds a message and listing returns every message still in the
+inbox. The two DELETE routes take messages out: one message by
+identifier (pop), or all of them (clear). Every route requires the
+bearer token.
+
+Key components:
+    - message_post: ``POST /messages``.
+    - message_list: ``GET /messages``.
+    - message_pop: ``DELETE /messages/{messageId}``.
+    - messages_clear: ``DELETE /messages``.
+
+Typical usage:
+    curl -X DELETE -H "Authorization: Bearer $MUSINGS_TOKEN" \\
+        "$MUSINGS_URL/messages/$MESSAGE_ID"
+
+Dependencies:
+    FastAPI, the message models, and the shared MessageStore, which is
+    in process memory and dies with the server.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.security import token_verify
-from app.models.message import Message, MessageClear, MessageCreate
+from app.models.message import Message, MessageCreate, MessagesCleared
 from app.services.message_store import MessageStore, message_store_get
 
 router = APIRouter(dependencies=[Depends(token_verify)])
@@ -42,44 +62,58 @@ async def message_list(store: MessageStore = Depends(message_store_get)) -> list
     return await store.message_list()
 
 
-@router.delete("/messages/{message_id}", response_model=Message)
+@router.delete("/messages/{messageId}", response_model=Message)
 async def message_pop(
-    message_id: str, store: MessageStore = Depends(message_store_get)
+    messageId: str, store: MessageStore = Depends(message_store_get)
 ) -> Message:
     """Pop one message off the inbox, returning it.
 
-    Take-and-acknowledge: the agent that acts on a message removes
-    it, so the inbox only holds messages nobody has acted on yet.
+    Take-and-acknowledge: the consumer that acts on a message removes
+    it, so the inbox holds only messages nobody has acted on yet. Of
+    two consumers popping the same identifier, one receives the message
+    and the other a 404.
 
     Args:
-        message_id: Identifier of the message to pop.
+        messageId: Identifier of the message to pop.
         store: Message store.
 
     Returns:
         The popped message.
 
     Raises:
-        HTTPException: 404 when no message carries that id.
+        HTTPException: 404 when no message carries that identifier.
+
+    Example:
+        >>> import asyncio
+        >>> store = MessageStore()
+        >>> posted = asyncio.run(store.message_post(MessageCreate(content="take me")))
+        >>> asyncio.run(message_pop(posted.messageId, store)).content
+        'take me'
     """
-    message = await store.message_pop(message_id)
+    message: Message | None = await store.message_pop(messageId)
     if message is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"no message with id {message_id}",
+            detail=f"No message with id {messageId!r}.",
         )
     return message
 
 
-@router.delete("/messages", response_model=MessageClear)
-async def message_clear(
+@router.delete("/messages", response_model=MessagesCleared)
+async def messages_clear(
     store: MessageStore = Depends(message_store_get),
-) -> MessageClear:
-    """Clear the whole inbox.
+) -> MessagesCleared:
+    """Clear the whole inbox, acted on or not.
 
     Args:
         store: Message store.
 
     Returns:
         How many messages were removed.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(messages_clear(MessageStore()))
+        MessagesCleared(cleared=0)
     """
-    return MessageClear(cleared=await store.message_clear())
+    return MessagesCleared(cleared=await store.messages_clear())
