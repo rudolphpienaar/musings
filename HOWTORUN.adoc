@@ -165,6 +165,10 @@ export MUSINGS_TOKEN=<same token>
 musings submit "df -kh" --description "disk check"
 musings list
 musings save reports disk.txt "report text"
+musings message "ready for review"
+musings messages
+musings pop <messageId>
+musings clear
 musings eot --reason "all data delivered"
 ----
 

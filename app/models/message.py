@@ -38,3 +38,17 @@ class Message(BaseModel):
     content: str
     author: str
     createdAt: datetime
+
+
+class MessagesCleared(BaseModel):
+    """Outcome of clearing the inbox.
+
+    Attributes:
+        cleared: How many messages were removed.
+
+    Example:
+        >>> MessagesCleared(cleared=3).cleared
+        3
+    """
+
+    cleared: int

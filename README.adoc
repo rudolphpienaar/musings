@@ -22,7 +22,7 @@ musings is a FastAPI service with six capabilities:
 
 * *Jobs.* An external entity submits a shell command (`POST /api/v1/jobs`). An agent-side poller claims the oldest queued job through a long-poll (`GET /api/v1/jobs/pending?wait=20`), so a fresh submission is claimed within a network round-trip rather than a poll interval, executes it, and posts a structured result -- exit code, stdout, stderr, timestamps, truncation flag (`POST /api/v1/jobs/{jobId}/result`). The server itself never executes anything: starting a poller is the deliberate act that grants execution, on the poller's machine, as the poller's user.
 * *Mush.* The input interactive shell, over the job queue (`mush`): each line typed at the prompt becomes a job submission, and `mush` long-polls for its result, printing stdout, stderr, and a non-zero exit marker the moment the poller posts them. Its prompt shows the poller's real filesystem: at startup it learns the poller's working directory by running `pwd` through the queue, every `cd` is validated against the poller by running `cd <arg> && pwd` there, and the jobs API carries no directory field, so the resulting absolute path is prefixed onto each command.
-* *Messages.* A plain information inbox (`POST /api/v1/messages`, `GET /api/v1/messages`) for unstructured notes alongside jobs. A message is a note to be read back through the API, not a file: it lives in memory, in submission order, and dies with the server restart.
+* *Messages.* A plain information inbox (`POST /api/v1/messages`, `GET /api/v1/messages`) for unstructured notes alongside jobs. A message is a note to be read back through the API, not a file: it lives in memory, in submission order, and dies with the server restart. A consumer that has acted on a message pops it (`DELETE /api/v1/messages/{messageId}`), so the inbox holds only what nobody has acted on yet; `DELETE /api/v1/messages` empties it.
 * *Files.* An agent-to-user file path (`POST /api/v1/save`) that writes posted content to a directory and file under a configured base directory, with path traversal rejected. A save is a durable file on disk, not a note: a downstream workflow reads it from the filesystem, and EOT signals that no more files will arrive. Binary files take the raw path instead: `PUT /api/v1/files/{path}` stores the request body byte for byte and `GET /api/v1/files/{path}` returns it, or lists a directory, under the same confinement, so an image crosses in one request each way (`curl -T` up, `curl -o` down) with no base64 detour.
 * *Termination.* An EOT signal (`POST /api/v1/eot`) that writes an EOT marker file into the base directory and then exits the process. The endpoint does only this, and its payload model -- `confirm` must be exactly `EOT` -- keeps a generic POST from shutting the server down. The service is mortal by design: it is born to serve one run, and it dies when that run is complete.
 * *Rush (extension).* The reverse interactive shell. This is an extension, not the point of musings: it reverses the core direction, instead of bringing work into the sandbox. A mailbox (`POST /api/v1/rush`): a submitter, typically a process inside a closed sandbox, posts a signal there; any attached executor polling the mailbox claims it, runs it outside the instance, and streams the response back as JSON lines -- output chunks as produced, closed by an execution envelope. Executors claim work through a long-poll (`GET /api/v1/rush/next`), so they only need outbound connections. The submitter blocks until the result arrives, or fails fast when no executor is attached. The inside-outside arrangement is the use case, not a code constraint: the server is only a rendezvous both sides dial out to.
@@ -184,6 +184,8 @@ All routes live under `/api/v1` except the public root. Every route except `GET 
 | `POST /api/v1/jobs/{jobId}/result` | Post an execution result. 409 unless the job is claimed.
 | `POST /api/v1/messages` | Post a message to the inbox.
 | `GET /api/v1/messages` | List messages in submission order.
+| `DELETE /api/v1/messages/{messageId}` | Pop one message: remove it and return it. 404 when no message carries that identifier, including one already popped.
+| `DELETE /api/v1/messages` | Clear the inbox, acted on or not. Answers with `{"cleared": n}`.
 | `POST /api/v1/save` | Save content to `dir`/`file` under the base directory. Traversal outside the base is a 400.
 | `PUT /api/v1/files/{path}` | Store the raw request body (any bytes) at `path` under the base directory, replacing the file atomically. Answers with the stored path, byte count, and SHA-256. Traversal outside the base is a 400; a directory target is a 409.
 | `GET /api/v1/files/{path}` | Return the file's raw bytes, or a JSON listing when `path` is a directory (`GET /api/v1/files` lists the base). 404 when nothing is there.
@@ -206,6 +208,10 @@ musings submit "df -kh" --description "disk check"
 musings list
 musings get <jobId>
 musings save reports disk.txt "disk report text"
+musings message "ready for review"
+musings messages
+musings pop <messageId>
+musings clear
 musings eot --reason "all data delivered"
 ----
 
