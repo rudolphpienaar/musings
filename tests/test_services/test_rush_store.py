@@ -5,11 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 
-from app.models.rush import RushChunk, RushResult
+from app.models.rush import (
+    RushChunk,
+    RushResult,
+    SessionEvent,
+    SessionExit,
+    SessionOpenRequest,
+)
 from app.services.rush_store import (
     ExecutorBusyError,
     NoExecutorError,
     RushStore,
+    SessionUnsupportedError,
     UnclaimedSubmissionError,
     UnknownSubmissionError,
 )
@@ -492,3 +499,209 @@ def test_long_silent_executors_are_forgotten_except_the_last_of_each_name() -> N
     store.presence_sweep()
     assert sorted(store._executors) == ["muse-new", "unnamed-old"]
     assert store.executor_status("muse").executorId == "muse-new"
+
+
+# --- terminal sessions ---------------------------------------------------------
+
+OPEN = SessionOpenRequest(rows=30, cols=100, term="vt100")
+
+
+def test_session_needs_an_executor_that_can_host_a_terminal() -> None:
+    """Nobody: 503. Only older executors: unsupported, saying which and why."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        with pytest.raises(NoExecutorError):
+            store.session_create(OPEN)
+        store.executor_register("old", None, 1)
+        store.executor_register("mid", "muse", 2)
+        with pytest.raises(SessionUnsupportedError) as unsupported:
+            store.session_create(OPEN)
+        assert "cannot host a terminal session" in str(unsupported.value)
+        assert "needs 3" in str(unsupported.value)
+        with pytest.raises(SessionUnsupportedError) as named:
+            store.session_create(SessionOpenRequest(target="muse"))
+        assert "Executor muse (mid)" in str(named.value) and "protocol 2" in str(named.value)
+        with pytest.raises(NoExecutorError):
+            store.session_create(SessionOpenRequest(target="duet"))
+
+    asyncio.run(flow())
+
+
+def test_session_is_handed_only_to_protocol_3_executors() -> None:
+    """Older executors poll past a session and keep taking commands."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("old", None, 1)
+        store.executor_register("mid", None, 2)
+        store.executor_register("new", None, 3)
+        session = store.session_create(OPEN)
+        command = store.submission_create("ls", "")
+        assert (await store.submission_claim("old")).submissionId == command.submission.submissionId
+        assert await store.submission_claim("mid", protocol=2) is None
+        claimed = await store.submission_claim("new", protocol=3)
+        assert claimed.submissionId == session.submission.submissionId
+        assert (claimed.kind, claimed.rows, claimed.cols, claimed.term) == (
+            "session", 30, 100, "vt100",
+        )
+        assert store.executor_status().protocol == 3
+
+    asyncio.run(flow())
+
+
+def test_session_busy_counts_only_executors_that_can_host() -> None:
+    """A free old executor does not make a session possible; the refusal is busy."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("old", None, 1)
+        store.executor_register("new", None, 3)
+        running = store.session_create(OPEN)
+        await store.submission_claim("new", protocol=3)
+        with pytest.raises(ExecutorBusyError) as busy:
+            store.session_create(OPEN)
+        assert f"busy with terminal session {running.submission.submissionId}" in str(busy.value)
+        # A command can still go to the old executor.
+        store.submission_create("ls", "")
+
+    asyncio.run(flow())
+
+
+def test_session_events_arrive_in_order_and_wake_the_poll() -> None:
+    """Input, resize and hangup are delivered oldest first, and a parked poll returns at once."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("new", None, 3)
+        record = store.session_create(OPEN)
+        sessionId = record.submission.submissionId
+        # Typed before the claim: kept.
+        store.session_event_post(sessionId, SessionEvent(type="input", data="bHM="))
+        with pytest.raises(UnclaimedSubmissionError):
+            await store.session_events_wait("new", sessionId, 0.0)
+        await store.submission_claim("new", protocol=3)
+        store.session_event_post(sessionId, SessionEvent(type="resize", rows=40, cols=120))
+        events = await store.session_events_wait("new", sessionId, 0.0)
+        assert [(event.type, event.data, event.rows) for event in events] == [
+            ("input", "bHM=", None),
+            ("resize", None, 40),
+        ]
+        assert await store.session_events_wait("new", sessionId, 0.05) == []
+        with pytest.raises(UnclaimedSubmissionError):
+            await store.session_events_wait("other", sessionId, 0.0)
+        parked = asyncio.create_task(store.session_events_wait("new", sessionId, 30.0))
+        await asyncio.sleep(0.05)
+        assert not parked.done()
+        store.session_event_post(sessionId, SessionEvent(type="input", data="eA=="))
+        woken = await asyncio.wait_for(parked, timeout=1.0)
+        assert [event.data for event in woken] == ["eA=="]
+        # The poll holds presence, as the heartbeat does for a command.
+        store._executors["new"] -= 1000.0
+        await store.session_events_wait("new", sessionId, 0.0)
+        assert store.executor_present() is True
+
+    asyncio.run(flow())
+
+
+def test_session_output_and_exit_close_the_stream() -> None:
+    """Output lines stream in order and the exit line ends the session everywhere."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("new", None, 3)
+        record = store.session_create(OPEN)
+        sessionId = record.submission.submissionId
+        await store.submission_claim("new", protocol=3)
+        parked = asyncio.create_task(store.session_events_wait("new", sessionId, 30.0))
+        await asyncio.sleep(0.05)
+        store.session_output_post(sessionId, "aGk=")
+        store.session_exit_post(sessionId, SessionExit(returncode=7))
+        assert await collect_lines(store, sessionId) == [
+            {"type": "output", "data": "aGk="},
+            {"type": "exit", "returncode": 7, "signal": None, "errors": []},
+        ]
+        # The parked poll is released by the exit, with nothing to deliver.
+        assert await asyncio.wait_for(parked, timeout=1.0) == []
+        assert store.record_running("new") is None and sessionId not in store._records
+        for call in (
+            lambda: store.session_output_post(sessionId, "aGk="),
+            lambda: store.session_exit_post(sessionId, SessionExit(returncode=0)),
+            lambda: store.session_event_post(sessionId, SessionEvent(type="hangup")),
+            lambda: store.session_hangup(sessionId),
+        ):
+            with pytest.raises(UnknownSubmissionError):
+                call()
+
+    asyncio.run(flow())
+
+
+def test_hangup_reaches_the_executor_as_an_event() -> None:
+    """Unclaimed: withdrawn. Claimed: a hangup event, then the grace period applies."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("new", None, 3)
+        unclaimed = store.session_create(OPEN)
+        assert store.session_hangup(unclaimed.submission.submissionId) == "cancelled"
+        record = store.session_create(OPEN)
+        sessionId = record.submission.submissionId
+        await store.submission_claim("new", protocol=3)
+        assert store.session_hangup(sessionId) == "cancelling"
+        assert store.session_hangup(sessionId) == "cancelling"
+        events = await store.session_events_wait("new", sessionId, 0.0)
+        assert [event.type for event in events] == ["hangup"]
+        assert record.cancelRequestedAt is not None
+
+    asyncio.run(flow())
+
+
+def test_a_session_whose_submitter_leaves_is_hung_up() -> None:
+    """Closing the stream of a session is a hangup; a command's stream closing is not."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("new", None, 3)
+        record = store.session_create(OPEN)
+        sessionId = record.submission.submissionId
+        await store.submission_claim("new", protocol=3)
+        store.session_output_post(sessionId, "aGk=")
+        stream = store.stream_lines(sessionId)
+        await anext(stream)
+        await stream.aclose()
+        events = await store.session_events_wait("new", sessionId, 0.0)
+        assert [event.type for event in events] == ["hangup"]
+        # Still the executor's until it says the terminal has closed.
+        assert store.record_running("new") is record
+        store.session_exit_post(sessionId, SessionExit(returncode=129, signal=1))
+        assert sessionId not in store._records
+
+    asyncio.run(flow())
+
+
+def test_command_and_session_routes_do_not_cross() -> None:
+    """A session's identifier is unknown to a command's posts, and the reverse."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("a", None, 3)
+        store.executor_register("b", None, 3)
+        session = store.session_create(OPEN)
+        await store.submission_claim("a", protocol=3)
+        command = store.submission_create("ls", "")
+        await store.submission_claim("b", protocol=3)
+        sessionId, commandId = session.submission.submissionId, command.submission.submissionId
+        with pytest.raises(UnknownSubmissionError):
+            store.chunk_post(sessionId, RushChunk(stream="stdout", data="x"))
+        with pytest.raises(UnknownSubmissionError):
+            store.result_post(sessionId, RESULT_OK)
+        with pytest.raises(UnknownSubmissionError):
+            await store.heartbeat_wait("a", sessionId, 0.0)
+        with pytest.raises(UnknownSubmissionError):
+            store.session_output_post(commandId, "aGk=")
+        with pytest.raises(UnknownSubmissionError):
+            store.session_event_post(commandId, SessionEvent(type="hangup"))
+        with pytest.raises(UnknownSubmissionError):
+            await store.session_events_wait("b", commandId, 0.0)
+
+    asyncio.run(flow())

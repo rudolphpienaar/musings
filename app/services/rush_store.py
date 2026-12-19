@@ -20,6 +20,12 @@ target. A named executor takes submissions targeted at its name and
 untargeted ones; an unnamed executor takes only untargeted ones. Two
 executors under one name are a pool for that target, which is also
 what a restarted executor briefly is with its former self.
+
+A terminal session is a submission of another kind, held by the same
+record and the same rules of presence, target and busy. What it adds
+is a second queue, running the other way: input, resize and hangup
+events from the submitter, which the executor collects by long-poll
+and applies to the terminal in order.
 """
 
 from __future__ import annotations
@@ -40,11 +46,18 @@ from app.models.rush import (
     RushError,
     RushResult,
     RushSubmission,
+    SessionEvent,
+    SessionExit,
+    SessionExitLine,
+    SessionOpenRequest,
+    SessionOutputLine,
 )
 
 logger = logging.getLogger("musings.rush")
 
 PROTOCOL_HEARTBEAT = 2
+PROTOCOL_SESSION = 3
+STREAM_END_TYPES = ("result", "error", "exit")
 STREAM_CHECK_SECONDS = 1.0
 EXECUTOR_FORGET_SECONDS = 3600.0
 
@@ -55,6 +68,10 @@ class NoExecutorError(Exception):
 
 class ExecutorBusyError(Exception):
     """Raised when a submission arrives and every attached executor is running one."""
+
+
+class SessionUnsupportedError(Exception):
+    """Raised when a session is asked of executors that cannot host a terminal."""
 
 
 def seconds_describe(seconds: float) -> str:
@@ -102,6 +119,10 @@ class RushRecord:
             None.
         wake: Set when a cancel is requested or the envelope arrives,
             which is what a parked heartbeat waits for.
+        events: For a session, what the submitter has done since the
+            executor last asked, oldest first.
+        eventsWake: Set when an event is queued or the session ends,
+            which is what a parked events poll waits for.
     """
 
     submission: RushSubmission
@@ -115,6 +136,19 @@ class RushRecord:
     streamClosed: bool = False
     cancelRequestedAt: float | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    events: deque[SessionEvent] = field(default_factory=deque)
+    eventsWake: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def isSession(self) -> bool:
+        """True when the submission is a terminal session."""
+        return self.submission.kind == "session"
+
+    def finish(self) -> None:
+        """Mark the submission answered, and release whoever waits on it."""
+        self.finished = True
+        self.wake.set()
+        self.eventsWake.set()
 
 
 class RushStore:
@@ -147,6 +181,7 @@ class RushStore:
         self._pending: deque[str] = deque()
         self._executors: dict[str, float] = {}
         self._executorNames: dict[str, str | None] = {}
+        self._executorProtocols: dict[str, int] = {}
         self._attachedAnnounced: set[str] = set()
 
     def executor_touch(self, executorId: str) -> None:
@@ -165,14 +200,16 @@ class RushStore:
             self._attachedAnnounced.add(executorId)
             logger.info("rush executor %s attached", self.executor_describe(executorId))
 
-    def executor_register(self, executorId: str, name: str | None) -> None:
-        """Record a claim poll from an executor, and the name it claims under.
+    def executor_register(self, executorId: str, name: str | None, protocol: int = 1) -> None:
+        """Record a claim poll from an executor, with what it says of itself.
 
         Args:
             executorId: Executor identifier from the poll request.
             name: Name it claims under, or None for an unnamed one.
+            protocol: What it says it speaks; 1 when it said nothing.
         """
         self._executorNames[executorId] = name
+        self._executorProtocols[executorId] = protocol
         self.executor_touch(executorId)
 
     def executor_describe(self, executorId: str) -> str:
@@ -248,6 +285,7 @@ class RushStore:
             if now - seenAt > EXECUTOR_FORGET_SECONDS and executorId not in latest.values():
                 del self._executors[executorId]
                 self._executorNames.pop(executorId, None)
+                self._executorProtocols.pop(executorId, None)
 
     def executor_present(self, target: str | None = None) -> bool:
         """Report whether an executor has polled recently.
@@ -293,6 +331,7 @@ class RushStore:
             lastSeenSecondsAgo=elapsed,
             executorId=executorId,
             name=self._executorNames.get(executorId),
+            protocol=self._executorProtocols.get(executorId, 1),
             busy=running is not None,
             submissionId=running.submission.submissionId if running else None,
             busySeconds=now - (running.claimedAt or now) if running else None,
@@ -375,9 +414,10 @@ class RushStore:
             The executor, the submission it is running, and for how long.
         """
         running = time.monotonic() - (record.claimedAt or record.createdAt)
+        what = "terminal session" if record.isSession else "submission"
         return (
             f"Executor {self.executor_describe(record.executorId or '')} is attached but busy "
-            f"with submission {record.submission.submissionId} "
+            f"with {what} {record.submission.submissionId} "
             f"(running {seconds_describe(running)})."
         )
 
@@ -445,6 +485,63 @@ class RushStore:
         self._pending.append(submission.submissionId)
         return record
 
+    def session_create(self, request: SessionOpenRequest) -> RushRecord:
+        """Create a terminal session, or fail fast with nobody able to host it.
+
+        The rules are those of a command, with one more: only an
+        executor that claims with protocol 3 can host a terminal, so
+        the others do not count, and when none of the attached ones can
+        the refusal says so.
+
+        Args:
+            request: Where the session should run and the terminal it
+                should have.
+
+        Returns:
+            The new record, already queued for claiming.
+
+        Raises:
+            NoExecutorError: When no executor, or none of that name,
+                has polled recently.
+            SessionUnsupportedError: When executors are attached but
+                none of them can host a terminal.
+            ExecutorBusyError: When every one that can is running a
+                submission.
+        """
+        self.sweep_stale()
+        target = request.target
+        if not self.executor_present(target):
+            raise NoExecutorError(self.absence_describe(target))
+        attached = self.executors_attached(target)
+        capable = [
+            executorId
+            for executorId in attached
+            if self._executorProtocols.get(executorId, 1) >= PROTOCOL_SESSION
+        ]
+        if not capable:
+            raise SessionUnsupportedError(
+                f"Executor {self.executor_describe(attached[0])} is attached but cannot host a "
+                f"terminal session (protocol {self._executorProtocols.get(attached[0], 1)}, "
+                f"needs {PROTOCOL_SESSION}); upgrade it, or use line mode."
+            )
+        running = [self.record_running(executorId) for executorId in capable]
+        if all(record is not None for record in running):
+            raise ExecutorBusyError(self.busy_describe(running[0]))
+        submission = RushSubmission(
+            submissionId=uuid.uuid4().hex,
+            command=request.command,
+            cwd=request.cwd,
+            target=target,
+            kind="session",
+            rows=request.rows,
+            cols=request.cols,
+            term=request.term,
+        )
+        record = RushRecord(submission=submission)
+        self._records[submission.submissionId] = record
+        self._pending.append(submission.submissionId)
+        return record
+
     async def submission_claim(
         self,
         executorId: str,
@@ -474,7 +571,7 @@ class RushStore:
             The claimed submission, or None when the wait expires or
             the connection dropped.
         """
-        self.executor_register(executorId, name)
+        self.executor_register(executorId, name, protocol)
         self.sweep_stale()
         deadline = time.monotonic() + self.nextWaitSeconds
         while True:
@@ -495,6 +592,8 @@ class RushStore:
                     continue
                 if record.submission.target not in (None, name):
                     continue
+                if record.isSession and protocol < PROTOCOL_SESSION:
+                    continue
                 self._pending.remove(submissionId)
                 record.claimed = True
                 record.executorId = executorId
@@ -506,22 +605,25 @@ class RushStore:
                 return None
             await asyncio.sleep(min(remaining, 0.5))
 
-    def record_claimed(self, submissionId: str) -> RushRecord:
+    def record_claimed(self, submissionId: str, kind: str = "command") -> RushRecord:
         """Look up a submission an executor is entitled to post to.
 
         Args:
             submissionId: Target submission.
+            kind: The kind the caller's route is for. A command's
+                routes do not accept a session's identifier, nor a
+                session's a command's.
 
         Returns:
             The claimed, unfinished record.
 
         Raises:
-            UnknownSubmissionError: When the submission is unknown or
-                already answered.
+            UnknownSubmissionError: When the submission is unknown,
+                already answered, or of the other kind.
             UnclaimedSubmissionError: When it was never claimed.
         """
         record = self._records.get(submissionId)
-        if record is None or record.finished:
+        if record is None or record.finished or record.submission.kind != kind:
             raise UnknownSubmissionError(submissionId)
         if not record.claimed:
             raise UnclaimedSubmissionError(submissionId)
@@ -562,12 +664,129 @@ class RushStore:
             UnclaimedSubmissionError: When it was never claimed.
         """
         record = self.record_claimed(submissionId)
-        record.finished = True
-        record.wake.set()
+        record.finish()
         if record.streamClosed:
             self._records.pop(submissionId, None)
         else:
             record.streamQueue.put_nowait(result.model_dump())
+
+    def session_event_post(self, sessionId: str, event: SessionEvent) -> None:
+        """Queue something the submitter did, for the executor to apply.
+
+        Events are accepted before the session is claimed as well, so
+        that what is typed while an executor is on its way is not lost.
+
+        Args:
+            sessionId: Target session.
+            event: Input bytes, a resize, or a hangup.
+
+        Raises:
+            UnknownSubmissionError: When there is no such session, or
+                it has ended.
+        """
+        record = self._records.get(sessionId)
+        if record is None or record.finished or not record.isSession:
+            raise UnknownSubmissionError(sessionId)
+        record.events.append(event)
+        record.eventsWake.set()
+
+    async def session_events_wait(
+        self, executorId: str, sessionId: str, waitSeconds: float
+    ) -> list[SessionEvent]:
+        """Hand a session's executor what the submitter has done, waiting if nothing yet.
+
+        This is the executor's ear for the length of a session, and
+        each call stamps its presence on arrival and on return, so a
+        session needs no separate heartbeat.
+
+        Args:
+            executorId: Executor hosting the session.
+            sessionId: The session.
+            waitSeconds: Longest the call may park with nothing to
+                deliver.
+
+        Returns:
+            Events since the last call, oldest first; empty when the
+            wait expired.
+
+        Raises:
+            UnknownSubmissionError: When there is no such session, or
+                it has ended.
+            UnclaimedSubmissionError: When this executor does not hold
+                it.
+        """
+        self.executor_touch(executorId)
+        record = self.record_claimed(sessionId, "session")
+        if record.executorId != executorId:
+            raise UnclaimedSubmissionError(sessionId)
+        if waitSeconds > 0 and not record.events and not record.eventsWake.is_set():
+            try:
+                await asyncio.wait_for(record.eventsWake.wait(), timeout=waitSeconds)
+            except asyncio.TimeoutError:
+                pass
+        self.executor_touch(executorId)
+        events = list(record.events)
+        record.events.clear()
+        if not record.finished:
+            record.eventsWake.clear()
+        return events
+
+    def session_output_post(self, sessionId: str, data: str) -> None:
+        """Append terminal output to a session's stream.
+
+        Args:
+            sessionId: Target session.
+            data: Base64 bytes the terminal produced.
+
+        Raises:
+            UnknownSubmissionError: When there is no such session, or
+                it has ended.
+            UnclaimedSubmissionError: When it was never claimed.
+        """
+        record = self.record_claimed(sessionId, "session")
+        if not record.streamClosed:
+            record.streamQueue.put_nowait(SessionOutputLine(data=data).model_dump())
+
+    def session_exit_post(self, sessionId: str, exit: SessionExit) -> None:
+        """Close a session's stream with how its terminal ended.
+
+        Args:
+            sessionId: Target session.
+            exit: The exit status, or why the session never started.
+
+        Raises:
+            UnknownSubmissionError: When there is no such session, or
+                it has ended.
+            UnclaimedSubmissionError: When it was never claimed.
+        """
+        record = self.record_claimed(sessionId, "session")
+        record.finish()
+        if record.streamClosed:
+            self._records.pop(sessionId, None)
+        else:
+            record.streamQueue.put_nowait(SessionExitLine(**exit.model_dump()).model_dump())
+
+    def session_hangup(self, sessionId: str) -> str:
+        """Close a session from the submitter's side.
+
+        An unclaimed session is withdrawn. A claimed one is told
+        through its events, and the executor's exit closes the stream;
+        the cancel grace bounds the wait for that.
+
+        Args:
+            sessionId: Session to close.
+
+        Returns:
+            ``cancelled`` or ``cancelling``, as for a command.
+
+        Raises:
+            UnknownSubmissionError: When there is no such session, or
+                it has ended.
+        """
+        record = self._records.get(sessionId)
+        if record is None or record.finished or not record.isSession:
+            raise UnknownSubmissionError(sessionId)
+        return self.submission_cancel(sessionId)
 
     async def heartbeat_wait(self, executorId: str, submissionId: str, waitSeconds: float) -> bool:
         """Stamp a working executor's presence and tell it whether to stop.
@@ -627,6 +846,7 @@ class RushStore:
         if record is None or record.finished:
             raise UnknownSubmissionError(submissionId)
         if not record.claimed:
+            record.finish()
             record.streamQueue.put_nowait(
                 RushError(errors="Cancelled before an executor claimed it.").model_dump()
             )
@@ -636,6 +856,10 @@ class RushStore:
         if record.cancelRequestedAt is None:
             record.cancelRequestedAt = time.monotonic()
             record.wake.set()
+            if record.isSession:
+                # A session's executor listens on its events, not a heartbeat.
+                record.events.append(SessionEvent(type="hangup"))
+                record.eventsWake.set()
             if not confirmable:
                 record.streamQueue.put_nowait(
                     RushError(
@@ -706,12 +930,18 @@ class RushStore:
                         return
                     continue
                 yield json.dumps(item) + "\n"
-                if item.get("type") in ("result", "error"):
+                if item.get("type") in STREAM_END_TYPES:
                     return
         finally:
             record.streamClosed = True
             if record.finished or not record.claimed:
                 self._records.pop(submissionId, None)
+            elif record.isSession and record.cancelRequestedAt is None:
+                # Nobody is at the terminal any more: that is a hangup. A
+                # command, by contrast, runs on when its submitter leaves.
+                record.cancelRequestedAt = time.monotonic()
+                record.events.append(SessionEvent(type="hangup"))
+                record.eventsWake.set()
 
 
 _RUSH_STORE: RushStore | None = None

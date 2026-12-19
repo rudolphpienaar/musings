@@ -208,3 +208,43 @@ def test_targeting_a_name_the_legacy_executor_does_not_have_is_refused(live_serv
         "No executor named 'muse' attached (none seen since the server started). "
         "Attached: (unnamed)."
     )
+
+
+# --- terminal sessions ---------------------------------------------------------
+
+
+def test_legacy_executor_is_never_handed_a_terminal_session(live_server) -> None:
+    """Beside an executor that hosts terminals, the old one polls past the session untouched."""
+    live_server.attach("htch-runtime-1950")
+    live_server.attach("new-1", protocol=3)
+    loopErrors: list[httpx.HTTPError] = []
+    turn = legacy_turn(live_server, loopErrors=loopErrors)
+    session = live_server.session_open(command="")
+    time.sleep(1.0)
+    assert live_server.rushStore._records[session.sessionId].claimed is False
+    assert turn.is_alive() and loopErrors == []
+    # A command still reaches it while the session waits for someone who can host it.
+    command = live_server.submit("echo still-serving").finish()
+    turn.join(10.0)
+    assert command.final["stdout"] == "still-serving\n"
+    assert session.post("hangup").json() == {"status": "cancelled"}
+
+
+def test_session_on_the_legacy_executor_alone_is_refused_with_the_reason(live_server) -> None:
+    """With only the 0.2.1 executor attached, a session is a 501 that says to upgrade."""
+    live_server.attach("htch-runtime-1950")
+    refused = live_server.session_open(command="")
+    assert refused.status == 501
+    assert refused.detail == (
+        "Executor htch-runtime-1950 is attached but cannot host a terminal session "
+        "(protocol 1, needs 3); upgrade it, or use line mode."
+    )
+    with live_server.client() as client:
+        listed = client.get("/rush/executors").json()["executors"]
+    assert [(entry["executorId"], entry["protocol"]) for entry in listed] == [
+        ("htch-runtime-1950", 1)
+    ]
+    # And line mode is exactly as it was.
+    turn = legacy_turn(live_server)
+    assert live_server.submit("echo line-mode").finish().final["stdout"] == "line-mode\n"
+    turn.join(10.0)
