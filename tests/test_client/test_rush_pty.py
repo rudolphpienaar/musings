@@ -142,8 +142,10 @@ def test_ctrl_z_suspends_the_foreground_command_under_job_control(live_server) -
     session.expect(r"(?i)stopped")
     session.send(b"jobs\n")
     session.expect(r"(?i)\[1\].*stopped.*sleep 100")
-    session.send(b"kill %1; echo KILLED\n")
-    session.expect(r"KILLED")
+    # SIGKILL, since a stopped job does not act on SIGTERM until it is continued,
+    # and a shell with a stopped job left declines to exit.
+    session.send(b"kill -KILL %1; wait; echo KILLED\n")
+    session.expect(r"KILLED\r\n")
     session.send(b"exit 0\n")
     session.finish()
     turn.join(10.0)
