@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 
 import httpx
 
+import pytest
+
+from client import rush
 from client.rush import (
     CaptureResult,
     cd_remote,
@@ -18,6 +21,8 @@ from client.rush import (
     command_run,
     cwd_discover,
     cwd_join,
+    rush_run,
+    target_resolve,
 )
 from client.rush_executor import submission_execute
 
@@ -48,9 +53,11 @@ class StreamStub:
     body: dict = field(default_factory=lambda: {"detail": "No executor attached."})
     headers: dict = field(default_factory=dict)
     lineDelay: float = 0.0
+    payloads: list[dict] = field(default_factory=list)
 
     def stream(self, method: str, path: str, json: dict) -> "StreamStub":
         self.posted.append((json["command"], json["cwd"]))
+        self.payloads.append(json)
         return self
 
     def __enter__(self) -> "StreamStub":
@@ -243,3 +250,189 @@ def test_ctrl_c_with_nothing_to_cancel_just_interrupts(capsys) -> None:
         timer.cancel()
     assert time.monotonic() - started < 3
     assert "Interrupted before the server accepted the command." in capsys.readouterr().err
+
+
+# --- named targets -------------------------------------------------------------
+
+
+def status(name: str | None, executorId: str, attached: bool = True) -> dict:
+    """Build one executor status as the server lists it."""
+    return {
+        "attached": attached,
+        "lastSeenSecondsAgo": 1.0,
+        "executorId": executorId,
+        "name": name,
+        "busy": False,
+        "submissionId": None,
+        "busySeconds": None,
+    }
+
+
+def listing_client(statuses: list[dict] | None) -> httpx.Client:
+    """A client whose server lists these executors, or has no such route when None."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/rush/executors"
+        if statuses is None:
+            return httpx.Response(404, json={"detail": "Not Found"})
+        return httpx.Response(200, json={"executors": statuses})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test/api/v1")
+
+
+def test_every_submission_of_a_session_carries_the_target() -> None:
+    """Commands and both probes are addressed; nothing goes out untargeted."""
+    envelope = result_item(True)
+    out = {"stream": "stdout", "data": "/home/muse\n"}
+    stub = StreamStub(lines=[out, envelope])
+    assert cwd_discover(stub, "muse") == "/home/muse"
+    assert cd_remote(stub, "/home/muse", "work", "muse") == "/home/muse"
+    assert cd_remote(stub, "/home/muse", None, "muse") == "/home/muse"
+    command_run(stub, "ls", "/home/muse", target="muse")
+    command_capture(stub, "ls", "/home/muse", "muse")
+    assert [payload["target"] for payload in stub.payloads] == ["muse"] * 5
+
+
+def test_untargeted_session_sends_the_body_it_always_did() -> None:
+    """Without a target the field is absent, so an old server sees nothing new."""
+    stub = StreamStub(lines=[result_item(True)])
+    cwd_discover(stub)
+    command_run(stub, "ls", "")
+    assert stub.payloads == [{"command": "pwd", "cwd": ""}, {"command": "ls", "cwd": ""}]
+
+
+def test_bare_rush_with_nobody_attached_is_untargeted() -> None:
+    """Nothing to choose from: the session starts as it always did and reports the absence."""
+    assert target_resolve(listing_client([]), None) is None
+    assert target_resolve(listing_client([status("muse", "m1", attached=False)]), None) is None
+
+
+def test_bare_rush_with_one_unnamed_executor_is_untargeted() -> None:
+    """The unupgraded executor alone: exactly today's behaviour."""
+    assert target_resolve(listing_client([status(None, "htch-runtime-1950")]), None) is None
+
+
+def test_bare_rush_pins_to_the_one_named_executor() -> None:
+    """One named target is used and pinned, including when two processes share the name."""
+    assert target_resolve(listing_client([status("muse", "m1")]), None) == "muse"
+    both = [status("muse", "old-pid"), status("muse", "new-pid"), status("duet", "d1", False)]
+    assert target_resolve(listing_client(both), None) == "muse"
+
+
+def test_bare_rush_with_several_targets_lists_them_and_stops(capsys) -> None:
+    """Guessing would run commands on a machine nobody chose."""
+    several = [status("duet", "d1"), status("muse", "m1")]
+    with pytest.raises(SystemExit) as stop:
+        target_resolve(listing_client(several), None)
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert "Several executors are attached; say which one: rush <name>" in err
+    assert "duet" in err and "muse" in err and "unnamed executor cannot" not in err
+
+
+def test_bare_rush_explains_an_unnamed_executor_among_several(capsys) -> None:
+    """An unnamed executor beside a named one cannot be addressed, and rush says so."""
+    with pytest.raises(SystemExit):
+        target_resolve(listing_client([status("duet", "d1"), status(None, "htch-1950")]), None)
+    err = capsys.readouterr().err
+    assert "(unnamed)" in err and "restart it with --name" in err
+
+
+def test_a_given_name_is_the_target_whoever_is_attached() -> None:
+    """Naming a target needs no guessing; the server answers for an absent one."""
+    assert target_resolve(listing_client([status("duet", "d1"), status("muse", "m1")]), "muse") == "muse"
+    assert target_resolve(listing_client([]), "muse") == "muse"
+
+
+def test_a_name_is_refused_against_a_server_without_targets() -> None:
+    """An old server would ignore the target and run the command on anyone."""
+    with pytest.raises(SystemExit, match="does not support named targets"):
+        target_resolve(listing_client(None), "muse")
+    assert target_resolve(listing_client(None), None) is None
+
+
+def test_rush_refuses_a_bad_name_before_connecting(monkeypatch) -> None:
+    """The rule is checked locally, so a typo is not a 422 from the server."""
+    monkeypatch.setattr(rush, "client_build", lambda: pytest.fail("connected"))
+    with pytest.raises(SystemExit, match="Invalid name 'Muse'"):
+        rush_run(["Muse"])
+
+
+def test_rush_list_prints_the_attached_executors(monkeypatch, capsys) -> None:
+    """``rush --list`` shows who can be addressed and what each is doing."""
+    busy = status("muse", "m1") | {"busy": True, "submissionId": "abc", "busySeconds": 42.4}
+    statuses = [busy, status(None, "htch-1950"), status("duet", "d1", attached=False)]
+    monkeypatch.setattr(rush, "client_build", lambda: listing_client(statuses))
+    rush_run(["--list"])
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert lines[0].split() == ["muse", "m1", "busy", "with", "abc", "for", "42s"]
+    assert lines[1].split() == ["(unnamed)", "htch-1950", "idle"]
+
+
+def session_run(monkeypatch, live_server, argv: list[str], lines: list[str]) -> None:
+    """Run a whole rush session against the live server, typing ``lines``."""
+    typed = iter(lines)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    monkeypatch.setattr(
+        rush,
+        "client_build",
+        lambda: live_server.client(httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)),
+    )
+    rush_run(argv)
+
+
+def named_executor(live_server, name: str, baseDir, turns: int):
+    """Serve ``turns`` submissions as the executor ``name``, rooted at ``baseDir``."""
+
+    def execute(client: httpx.Client, submission: dict) -> None:
+        submission_execute(client, submission, str(baseDir), 30, 100_000, executorId=f"{name}-1")
+
+    return live_server.serve(f"{name}-1", execute, name=name, turns=turns)
+
+
+def test_rush_name_talks_only_to_that_executor(monkeypatch, live_server, tmp_path, capsys) -> None:
+    """``rush duet`` with muse also attached: probes and commands all land on duet."""
+    for name in ("muse", "duet"):
+        (tmp_path / name / "sub").mkdir(parents=True)
+        (tmp_path / name / "who.txt").write_text(f"i am {name}\n")
+        live_server.attach(f"{name}-1", protocol=2, name=name)
+    muse = named_executor(live_server, "muse", tmp_path / "muse", turns=1)
+    duet = named_executor(live_server, "duet", tmp_path / "duet", turns=4)
+    session_run(monkeypatch, live_server, ["duet"], ["cat who.txt", "cd sub", "pwd", "quit"])
+    duet.join(10.0)
+    assert not duet.is_alive()
+    out = capsys.readouterr().out
+    assert "i am duet" in out and "i am muse" not in out
+    assert f"{tmp_path / 'duet' / 'sub'}" in out
+    # muse was never handed anything: its one turn is still waiting.
+    assert muse.is_alive()
+
+
+def test_bare_rush_with_two_named_executors_lists_both(monkeypatch, live_server, capsys) -> None:
+    """The acceptance case from the issue: muse and duet attached, bare rush lists both."""
+    live_server.attach("muse-1", protocol=2, name="muse")
+    live_server.attach("duet-1", protocol=2, name="duet")
+    with pytest.raises(SystemExit):
+        session_run(monkeypatch, live_server, [], ["quit"])
+    err = capsys.readouterr().err
+    assert "duet" in err and "muse" in err and "say which one" in err
+
+
+def test_bare_rush_pins_a_session_to_the_single_named_executor(
+    monkeypatch, live_server, tmp_path, capsys
+) -> None:
+    """One named executor attached: bare rush uses it, and addresses it by name."""
+    (tmp_path / "who.txt").write_text("i am muse\n")
+    live_server.attach("muse-1", protocol=2, name="muse")
+    seen: list[str | None] = []
+
+    def execute(client: httpx.Client, submission: dict) -> None:
+        seen.append(submission["target"])
+        submission_execute(client, submission, str(tmp_path), 30, 100_000, executorId="muse-1")
+
+    turn = live_server.serve("muse-1", execute, name="muse", turns=2)
+    session_run(monkeypatch, live_server, [], ["cat who.txt", "quit"])
+    turn.join(10.0)
+    assert seen == ["muse", "muse"]
+    assert "i am muse" in capsys.readouterr().out

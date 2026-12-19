@@ -12,7 +12,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from client.rush_executor import SubmissionWatch, cwd_resolve, result_post, submission_execute
+from client import rush_executor
+from client.rush_executor import (
+    SubmissionWatch,
+    claim_params,
+    cwd_resolve,
+    executor_run,
+    name_check,
+    result_post,
+    submission_execute,
+)
 from tests.processes import GROUP_COMMAND, process_awaitGone
 
 
@@ -253,3 +262,73 @@ def test_watch_ends_quietly_against_a_server_without_heartbeats(capsys) -> None:
     watch = watch_run(lambda request: httpx.Response(404, json={"detail": "Not Found"}))
     assert not watch.gone.is_set() and not watch.cancelRequested.is_set()
     assert "no heartbeat route" in capsys.readouterr().err
+
+
+# --- names ---------------------------------------------------------------------
+
+
+def test_name_check_applies_the_servers_rule() -> None:
+    """A name the server would refuse is refused before anything is sent."""
+    assert name_check(None) is None and name_check("") is None
+    for good in ("muse", "duet-2", "a", "x.y_z", "9lives"):
+        assert name_check(good) == good
+    for bad in ("Muse", "has space", "-lead", "a" * 64, "x/y"):
+        with pytest.raises(ValueError, match="Invalid name"):
+            name_check(bad)
+
+
+def test_claim_params_leave_an_unnamed_claim_as_it_was() -> None:
+    """Only a named executor sends a name."""
+    assert claim_params("host-1", None) == {"executorId": "host-1", "protocol": 2}
+    assert claim_params("host-1", "muse") == {"executorId": "host-1", "protocol": 2, "name": "muse"}
+
+
+def claims_record(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> list[dict]:
+    """Run the executor loop for one claim poll and return the queries it sent."""
+    claims: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        claims.append(dict(request.url.params))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        rush_executor,
+        "client_build",
+        lambda timeout=30.0: httpx.Client(
+            transport=httpx.MockTransport(handler), base_url="http://test/api/v1"
+        ),
+    )
+    monkeypatch.setattr(rush_executor, "env_load", lambda: None)
+    monkeypatch.setenv("MUSINGS_RUSH_EXECUTOR_ID", "host-1")
+    executor_run(argv)
+    return claims
+
+
+def test_executor_claims_under_its_name_from_the_flag(monkeypatch, capsys) -> None:
+    """``--name`` is sent on the claim and shown at startup."""
+    monkeypatch.delenv("MUSINGS_RUSH_EXECUTOR_NAME", raising=False)
+    assert claims_record(monkeypatch, ["--name", "muse"]) == [
+        {"executorId": "host-1", "protocol": "2", "name": "muse"}
+    ]
+    assert "Executor muse (host-1) attached" in capsys.readouterr().out
+
+
+def test_executor_claims_under_its_name_from_the_environment(monkeypatch) -> None:
+    """``MUSINGS_RUSH_EXECUTOR_NAME`` names it too, and the flag wins over it."""
+    monkeypatch.setenv("MUSINGS_RUSH_EXECUTOR_NAME", "duet")
+    assert claims_record(monkeypatch, [])[0]["name"] == "duet"
+    assert claims_record(monkeypatch, ["--name", "muse"])[0]["name"] == "muse"
+
+
+def test_unnamed_executor_sends_no_name(monkeypatch, capsys) -> None:
+    """Without either, the claim carries no name at all."""
+    monkeypatch.delenv("MUSINGS_RUSH_EXECUTOR_NAME", raising=False)
+    assert claims_record(monkeypatch, []) == [{"executorId": "host-1", "protocol": "2"}]
+    assert "Executor host-1 attached" in capsys.readouterr().out
+
+
+def test_executor_refuses_to_start_under_a_bad_name(monkeypatch) -> None:
+    """A name the server would reject stops the executor with the rule, not a 422 loop."""
+    monkeypatch.setattr(rush_executor, "env_load", lambda: None)
+    with pytest.raises(SystemExit, match="Invalid name 'Muse VM'"):
+        executor_run(["--name", "Muse VM"])

@@ -29,6 +29,7 @@
 == Since v0.2.1 -- done, unreleased
 
 * `rush` busy state, heartbeat and cancel (issue #2, stages 1 to 3): an executor stays attached while a command runs and reports `busy` with the submission it is running; a second submission is refused with a 409; `POST /rush/{submissionId}/cancel` stops a command, and Ctrl-C in `rush` maps to it; each command runs in its own process group, stopped as a group on cancel and on timeout, which needed `newSession` and `cancel` in hostlib 1.4. The executor shipped in 0.2.1 is still served unchanged, as protocol 1.
+* `rush` named targets (issue #4): `musings-rush-executor --name` and `MUSINGS_RUSH_EXECUTOR_NAME`; an optional `target` on `POST /rush`; a named executor takes its own and untargeted work, an unnamed one only untargeted; presence, 503 and 409 per name; `GET /rush/executors`; `rush <name>`, `rush --list`, and bare `rush` using the one attached executor or listing several. This settles the executor-selection point left open in `docs/comms.adoc`.
 
 == v0.3.0 -- ChRIS wrapper and hosted-ChRIS poll mode
 

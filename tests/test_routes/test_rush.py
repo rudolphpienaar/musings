@@ -77,6 +77,7 @@ def test_executor_status_follows_polls(test_client, auth_headers) -> None:
         "attached": False,
         "lastSeenSecondsAgo": None,
         "executorId": None,
+        "name": None,
         "busy": False,
         "submissionId": None,
         "busySeconds": None,
@@ -257,3 +258,111 @@ def test_submitter_leaving_does_not_stop_the_command(live_server) -> None:
         ).raise_for_status()
         assert client.get("/rush/executor").json()["busy"] is False
         assert submissionId not in live_server.rushStore._records
+
+
+# --- named targets -------------------------------------------------------------
+
+
+def test_names_are_validated_everywhere_they_enter(test_client, auth_headers) -> None:
+    """A name is short, lowercase and URL-safe, on the claim, the target and the query."""
+    for bad in ("Muse", "has space", "-lead", "a" * 64, "x/y"):
+        assert (
+            test_client.get(
+                "/api/v1/rush/next", params={"executorId": "e", "name": bad}, headers=auth_headers
+            ).status_code
+            == 422
+        ), bad
+        assert (
+            test_client.post(
+                "/api/v1/rush", json={"command": "ls", "target": bad}, headers=auth_headers
+            ).status_code
+            == 422
+        ), bad
+        assert (
+            test_client.get(
+                "/api/v1/rush/executor", params={"name": bad}, headers=auth_headers
+            ).status_code
+            == 422
+        ), bad
+    for good in ("muse", "duet-2", "a", "x.y_z", "9lives"):
+        assert (
+            test_client.get(
+                "/api/v1/rush/next", params={"executorId": "e", "name": good}, headers=auth_headers
+            ).status_code
+            == 204
+        ), good
+
+
+def test_executors_list_requires_auth_and_names_who_is_there(test_client, auth_headers) -> None:
+    """The list is protected, empty at first, and carries each executor's name."""
+    assert test_client.get("/api/v1/rush/executors").status_code == 401
+    assert test_client.get("/api/v1/rush/executors", headers=auth_headers).json() == {
+        "executors": []
+    }
+    test_client.get(
+        "/api/v1/rush/next", params={"executorId": "m1", "name": "muse"}, headers=auth_headers
+    )
+    test_client.get("/api/v1/rush/next", params={"executorId": "u1"}, headers=auth_headers)
+    listed = test_client.get("/api/v1/rush/executors", headers=auth_headers).json()["executors"]
+    assert [(entry["name"], entry["executorId"], entry["attached"]) for entry in listed] == [
+        ("muse", "m1", True),
+        (None, "u1", True),
+    ]
+    assert set(listed[0]) == {
+        "attached", "lastSeenSecondsAgo", "executorId", "name", "busy", "submissionId", "busySeconds",
+    }
+    one = test_client.get(
+        "/api/v1/rush/executor", params={"name": "muse"}, headers=auth_headers
+    ).json()
+    assert one["attached"] is True and one["executorId"] == "m1" and one["name"] == "muse"
+    missing = test_client.get(
+        "/api/v1/rush/executor", params={"name": "duet"}, headers=auth_headers
+    ).json()
+    assert missing["attached"] is False and missing["name"] == "duet"
+
+
+def test_targeted_submission_without_that_executor_is_503_naming_it(test_client, auth_headers) -> None:
+    """The refusal says which target is missing and which are there."""
+    test_client.get(
+        "/api/v1/rush/next", params={"executorId": "m1", "name": "muse"}, headers=auth_headers
+    )
+    response = test_client.post(
+        "/api/v1/rush", json={"command": "ls", "target": "duet"}, headers=auth_headers
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "No executor named 'duet' attached (none seen since the server started). Attached: muse."
+    )
+
+
+def test_each_target_reaches_only_its_own_executor(live_server) -> None:
+    """With muse and duet attached, each name's work is claimed by that name alone."""
+    ran: dict[str, list[str]] = {"muse": [], "duet": []}
+
+    def executor(name: str):
+        def execute(client: httpx.Client, submission: dict) -> None:
+            ran[name].append(submission["command"])
+            assert submission["target"] == name
+            client.post(
+                f"/rush/{submission['submissionId']}/result",
+                json={"status": True, "returncode": 0, "stdout": name, "stderr": ""},
+            ).raise_for_status()
+
+        return live_server.serve(f"{name}-1", execute, name=name, turns=2)
+
+    live_server.attach("muse-1", protocol=2, name="muse")
+    live_server.attach("duet-1", protocol=2, name="duet")
+    threads = [executor("muse"), executor("duet")]
+    results = [
+        live_server.submit(command, target=target).finish()
+        for command, target in (
+            ("for-duet-1", "duet"),
+            ("for-muse-1", "muse"),
+            ("for-muse-2", "muse"),
+            ("for-duet-2", "duet"),
+        )
+    ]
+    for thread in threads:
+        thread.join(10.0)
+    assert [result.final["stdout"] for result in results] == ["duet", "muse", "muse", "duet"]
+    assert ran == {"muse": ["for-muse-1", "for-muse-2"], "duet": ["for-duet-1", "for-duet-2"]}

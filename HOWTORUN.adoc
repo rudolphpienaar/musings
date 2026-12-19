@@ -201,6 +201,21 @@ export MUSINGS_TOKEN=<same token>
 rush
 ----
 
+To run executors on several machines, give each a name and say which one a session is for. The name goes on the executor, by flag or by environment, and on the `rush` command line:
+
+----
+musings-rush-executor --name muse                     # on the Muse VM
+MUSINGS_RUSH_EXECUTOR_NAME=duet musings-rush-executor # on Duet's machine
+----
+
+----
+rush --list      # who is attached
+rush muse        # a session on muse, and only muse
+rush duet
+----
+
+Bare `rush` still works when exactly one executor is attached; with several it prints the list and asks for a name. An executor started without a name keeps working for bare `rush` as long as it is the only one attached, which is how an executor from an older musings carries on unchanged. The supervisor script passes its arguments through, so `scripts/rush_executor_supervise.sh --name muse` is the long-running form.
+
 The executor runs one command at a time. Ctrl-C at a running command cancels it on the executor, along with anything it started, and the prompt returns with `[cancelled]` once the executor confirms; a second Ctrl-C stops waiting and prints the submission's identifier, in case the executor is not answering. From another terminal, `GET /rush/executor` shows whether the executor is busy and with which submission, and a submission can be cancelled by its identifier:
 
 ----

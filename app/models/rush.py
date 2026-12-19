@@ -9,6 +9,10 @@ The contract is versioned by what the executor says of itself. An
 executor that claims with ``protocol=2`` heartbeats while it runs a
 submission and honours a cancel; one that says nothing is protocol 1,
 the executor as first shipped, and is served exactly as it always was.
+
+An executor may also carry a name, and a submission a target. A name is
+an address a person types, ``muse`` or ``duet``; the executor's
+identifier stays what it was, the identity of one process.
 """
 
 from __future__ import annotations
@@ -16,6 +20,10 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+# An executor's name, and so a submission's target: short, lowercase, and safe
+# to type at a prompt or put in a URL.
+NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 
 
 class RushSubmitRequest(BaseModel):
@@ -27,10 +35,13 @@ class RushSubmitRequest(BaseModel):
             interpret it: an absolute path on the executor's machine,
             or a path relative to the executor's base directory. Empty
             means the base itself. The server relays it unjudged.
+        target: Name of the executor that must run the command. None
+            leaves it to whichever attached executor claims it first.
     """
 
     command: str = Field(min_length=1)
     cwd: str = ""
+    target: str | None = Field(default=None, pattern=NAME_PATTERN)
 
 
 class RushSubmission(BaseModel):
@@ -40,11 +51,13 @@ class RushSubmission(BaseModel):
         submissionId: Server-assigned identifier for this submission.
         command: Command string to run.
         cwd: Working directory, as submitted.
+        target: The executor name the submitter asked for, or None.
     """
 
     submissionId: str
     command: str
     cwd: str
+    target: str | None = None
 
 
 class RushChunk(BaseModel):
@@ -120,6 +133,8 @@ class ExecutorStatus(BaseModel):
             executor, or None when none has polled this run.
         executorId: Identifier of the most recently seen executor, or
             None when none has polled this run.
+        name: The name that executor claims under, or None for one
+            that has none; when a name was asked about, that name.
         busy: True when that executor is attached and running a
             submission, so that a new one would be refused.
         submissionId: The submission it is running, or None when idle.
@@ -130,9 +145,22 @@ class ExecutorStatus(BaseModel):
     attached: bool
     lastSeenSecondsAgo: float | None = None
     executorId: str | None = None
+    name: str | None = None
     busy: bool = False
     submissionId: str | None = None
     busySeconds: float | None = None
+
+
+class ExecutorList(BaseModel):
+    """Every executor the server has heard from recently.
+
+    Attributes:
+        executors: One status per executor process, attached ones
+            first. Two processes may share a name: they are then two
+            hands for the same target.
+    """
+
+    executors: list[ExecutorStatus]
 
 
 class RushHeartbeat(BaseModel):

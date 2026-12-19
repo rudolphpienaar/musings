@@ -21,15 +21,26 @@ keeps reading until its envelope arrives, so the prompt returns with
 the truth about how it ended. A second Ctrl-C stops waiting and prints
 the submission's identifier. At the prompt, Ctrl-C only clears the line.
 
+A session talks to one executor. ``rush muse`` addresses the executor
+named ``muse``, and every submission of the session carries that
+target, the ``pwd`` and ``cd`` probes included, so a directory learned
+from one machine is never used on another. Bare ``rush`` asks the
+server who is attached: with one target it uses it, with several it
+lists them and stops, since guessing would run commands on a machine
+nobody chose.
+
 Run with::
 
     export MUSINGS_URL=http://127.0.0.1:8000/api/v1
     export MUSINGS_TOKEN=<token>
-    rush
+    rush                # the one attached executor
+    rush muse           # the executor named muse
+    rush --list         # who is attached
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import posixpath
@@ -42,6 +53,7 @@ from dataclasses import dataclass
 import httpx
 
 from client import transport
+from client.rush_executor import name_check
 
 SUBMISSION_HEADER = "X-Rush-Submission-Id"
 REFUSAL_STATUSES = (409, 503)
@@ -121,6 +133,7 @@ def items_stream(
     command: str,
     cwd: str,
     onSubmitted: Callable[[str], None] | None = None,
+    target: str | None = None,
 ) -> Iterator[dict]:
     """Post one command and yield the stream's JSON items as they arrive.
 
@@ -135,12 +148,17 @@ def items_stream(
         onSubmitted: Called with the submission's identifier as soon as
             the server has accepted it, before any output; not called
             when the server sends none.
+        target: Name of the executor that must run the command, or None
+            to leave the field out, as a client without targets does.
 
     Yields:
         Decoded JSON items from the response stream.
     """
+    payload = {"command": command, "cwd": cwd}
+    if target:
+        payload["target"] = target
     try:
-        with client.stream("POST", "/rush", json={"command": command, "cwd": cwd}) as response:
+        with client.stream("POST", "/rush", json=payload) as response:
             if response.status_code in REFUSAL_STATUSES:
                 yield {"type": "error", "errors": refusal_describe(response)}
                 return
@@ -250,6 +268,7 @@ def command_run(
     command: str,
     cwd: str,
     cancelClientBuild: Callable[[], httpx.Client] = cancelClient_build,
+    target: str | None = None,
 ) -> None:
     """Post one command and print its streamed output live.
 
@@ -261,6 +280,7 @@ def command_run(
         command: Command string for the executor to run.
         cwd: Working directory, as the executor should interpret it.
         cancelClientBuild: Builds the client a cancel is sent with.
+        target: Name of the executor that must run the command, or None.
     """
     state = RunState()
 
@@ -269,7 +289,7 @@ def command_run(
 
     try:
         with interrupt_route(state, cancelClientBuild):
-            for item in items_stream(client, command, cwd, submission_note):
+            for item in items_stream(client, command, cwd, submission_note, target):
                 if "stream" in item:
                     target = sys.stdout if item["stream"] == "stdout" else sys.stderr
                     print(item["data"], end="", file=target, flush=True)
@@ -293,13 +313,16 @@ def command_run(
             )
 
 
-def command_capture(client: httpx.Client, command: str, cwd: str) -> CaptureResult:
+def command_capture(
+    client: httpx.Client, command: str, cwd: str, target: str | None = None
+) -> CaptureResult:
     """Post one command and collect its output instead of printing it.
 
     Args:
         client: Authenticated client.
         command: Command string for the executor to run.
         cwd: Working directory, as the executor should interpret it.
+        target: Name of the executor that must run the command, or None.
 
     Returns:
         The collected output and outcome.
@@ -308,7 +331,7 @@ def command_capture(client: httpx.Client, command: str, cwd: str) -> CaptureResu
     stderrParts: list[str] = []
     errors: list[str] = []
     ok = False
-    for item in items_stream(client, command, cwd):
+    for item in items_stream(client, command, cwd, target=target):
         if "stream" in item:
             (stdoutParts if item["stream"] == "stdout" else stderrParts).append(item["data"])
         elif item.get("type") == "result":
@@ -319,18 +342,19 @@ def command_capture(client: httpx.Client, command: str, cwd: str) -> CaptureResu
     return CaptureResult(ok=ok, stdout="".join(stdoutParts), stderr="".join(stderrParts), errors=errors)
 
 
-def cwd_discover(client: httpx.Client) -> str:
+def cwd_discover(client: httpx.Client, target: str | None = None) -> str:
     """Learn where the executor starts, by running ``pwd`` there.
 
     Args:
         client: Authenticated client.
+        target: Name of the executor to ask, or None.
 
     Returns:
         The executor's starting directory, or "" when it could not be
         learned (no executor attached, or the probe failed), in which
         case the problem is printed.
     """
-    probe = command_capture(client, "pwd", "")
+    probe = command_capture(client, "pwd", "", target)
     if probe.ok and probe.stdout.strip():
         return probe.stdout.strip()
     for message in probe.errors or [probe.stderr.strip() or "pwd probe failed"]:
@@ -338,7 +362,7 @@ def cwd_discover(client: httpx.Client) -> str:
     return ""
 
 
-def cd_remote(client: httpx.Client, cwd: str, arg: str | None) -> str:
+def cd_remote(client: httpx.Client, cwd: str, arg: str | None, target: str | None = None) -> str:
     """Change directory by asking the executor whether the target works.
 
     The candidate path is sent as the working directory of a ``pwd``,
@@ -353,12 +377,13 @@ def cd_remote(client: httpx.Client, cwd: str, arg: str | None) -> str:
         cwd: Current directory, or "" when unknown.
         arg: ``cd`` argument, or None for a bare ``cd`` (the executor's
             base directory).
+        target: Name of the executor to ask, or None.
 
     Returns:
         The new current directory.
     """
     candidate = "" if arg is None else cwd_join(cwd, arg)
-    probe = command_capture(client, "pwd", candidate)
+    probe = command_capture(client, "pwd", candidate, target)
     if probe.ok and probe.stdout.strip():
         return probe.stdout.strip()
     shown = arg if arg is not None else "~"
@@ -367,18 +392,145 @@ def cd_remote(client: httpx.Client, cwd: str, arg: str | None) -> str:
     return cwd
 
 
+def executors_fetch(client: httpx.Client) -> list[dict] | None:
+    """Ask the server which executors it has heard from.
+
+    Args:
+        client: Authenticated client.
+
+    Returns:
+        One status per executor, or None when the server has no such
+        route, which is a server from before named targets.
+
+    Raises:
+        httpx.HTTPError: When the server cannot be reached or refuses.
+    """
+    response = client.get("/rush/executors")
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.json()["executors"]
+
+
+def executor_describe(status: dict) -> str:
+    """Render one executor for a listing.
+
+    Args:
+        status: An executor status from the server.
+
+    Returns:
+        Its name or ``(unnamed)``, its identifier, and what it is doing.
+    """
+    doing = "idle"
+    if status.get("busy"):
+        doing = f"busy with {status.get('submissionId')} for {int(status.get('busySeconds') or 0)}s"
+    return f"{status.get('name') or '(unnamed)':<16} {status.get('executorId')}  {doing}"
+
+
+def executors_print(statuses: list[dict], stream=None) -> None:
+    """Print the attached executors, one per line.
+
+    Args:
+        statuses: Executor statuses from the server.
+        stream: Where to print; standard output by default.
+    """
+    attached = [status for status in statuses if status.get("attached")]
+    if not attached:
+        print("No executor attached.", file=stream)
+    for status in attached:
+        print(executor_describe(status), file=stream)
+
+
+def target_resolve(client: httpx.Client, name: str | None) -> str | None:
+    """Decide which executor a session talks to.
+
+    A name given on the command line is the target. Without one, the
+    server's list decides: a single target is used, and when its
+    executor has a name the session is pinned to that name, so an
+    executor attaching later cannot take a command meant for it.
+    Executors sharing a name are one target.
+
+    Args:
+        client: Authenticated client.
+        name: The name given on the command line, or None.
+
+    Returns:
+        The target every submission of the session carries, or None for
+        untargeted submissions: nobody attached yet, a single unnamed
+        executor, or a server from before named targets.
+
+    Raises:
+        SystemExit: When several targets are attached and none was
+            chosen, or a name was given to a server that cannot honour
+            one.
+    """
+    try:
+        statuses = executors_fetch(client)
+    except httpx.HTTPError as error:
+        # Unreachable now; the first submission will report it as it always did.
+        print(f"Could not list executors: {error}", file=sys.stderr)
+        return name
+    if statuses is None:
+        if name:
+            raise SystemExit(
+                "This server does not support named targets; it would run the command on "
+                "whichever executor claimed it. Run plain 'rush', or upgrade the server."
+            )
+        return None
+    if name:
+        return name
+    attached = [status for status in statuses if status.get("attached")]
+    targets = {status.get("name") for status in attached}
+    if len(targets) > 1:
+        print("Several executors are attached; say which one: rush <name>", file=sys.stderr)
+        executors_print(attached, sys.stderr)
+        if None in targets:
+            print(
+                "An unnamed executor cannot be addressed while others are attached; "
+                "restart it with --name.",
+                file=sys.stderr,
+            )
+        raise SystemExit(2)
+    return next(iter(targets)) if targets else None
+
+
 def rush_run(argv: list[str] | None = None) -> None:
     """Run the read-eval-print loop until quit or EOF.
 
     Args:
-        argv: Unused; accepted for console-script symmetry.
+        argv: Argument list; None means sys.argv.
     """
+    parser = argparse.ArgumentParser(
+        prog="rush", description="A shell-like prompt over the musings rush rendezvous."
+    )
+    parser.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="The executor to talk to. Without it, the one attached executor is used.",
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="List the attached executors and exit."
+    )
+    args = parser.parse_args(argv)
+    try:
+        name = name_check(args.name)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     client = client_build()
-    cwd = cwd_discover(client)
+    if args.list:
+        statuses = executors_fetch(client)
+        if statuses is None:
+            raise SystemExit("This server cannot list executors; try GET /rush/executor.")
+        executors_print(statuses)
+        return
+    target = target_resolve(client, name)
+    cwd = cwd_discover(client, target)
+    label = f"rush@{target}" if target else "rush"
     while True:
         display = cwd if cwd else "?"
         try:
-            line = input(f"rush:{display}$ ")
+            line = input(f"{label}:{display}$ ")
         except EOFError:
             print()
             break
@@ -392,9 +544,9 @@ def rush_run(argv: list[str] | None = None) -> None:
             break
         if stripped == "cd" or stripped.startswith("cd "):
             arg = stripped[2:].strip() or None
-            cwd = cd_remote(client, cwd, arg)
+            cwd = cd_remote(client, cwd, arg, target)
             continue
-        command_run(client, stripped, cwd)
+        command_run(client, stripped, cwd, target=target)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ from fastapi.responses import Response, StreamingResponse
 
 from app.core.security import token_verify
 from app.models.rush import (
+    NAME_PATTERN,
+    ExecutorList,
     ExecutorStatus,
     RushCancelReply,
     RushChunk,
@@ -67,13 +69,16 @@ async def rush_post(
     The working directory is relayed as written. Whether it is allowed
     is the executor's decision, made on the machine it refers to.
 
+    A ``target`` in the payload names the executor that must run the
+    command; both refusals are then about executors of that name.
+
     Raises:
         HTTPException: 503 when no executor is attached; 409 when
             every attached executor is busy, naming the executor and
             the submission it is running.
     """
     try:
-        record = store.submission_create(payload.command, payload.cwd)
+        record = store.submission_create(payload.command, payload.cwd, payload.target)
     except NoExecutorError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ExecutorBusyError as error:
@@ -90,6 +95,7 @@ async def rush_next(
     request: Request,
     executorId: str = "default",
     protocol: int = 1,
+    name: str | None = Query(default=None, pattern=NAME_PATTERN),
     store: RushStore = Depends(rush_store_get),
     _token: str = Depends(token_verify),
 ):
@@ -107,13 +113,18 @@ async def rush_next(
         protocol: What the executor speaks. An executor that omits it
             is protocol 1; from 2 up it heartbeats while it runs a
             submission and honours a cancel.
+        name: The name the executor claims under. It is handed
+            submissions targeted at that name and untargeted ones; an
+            executor that omits it is handed only untargeted ones.
         store: Rendezvous store.
         _token: Verified bearer token (unused beyond verification).
 
     Returns:
         The claimed submission, or an empty 204 response.
     """
-    submission = await store.submission_claim(executorId, request.is_disconnected, protocol)
+    submission = await store.submission_claim(
+        executorId, request.is_disconnected, protocol, name
+    )
     if submission is None:
         return Response(status_code=204)
     return submission
@@ -121,6 +132,7 @@ async def rush_next(
 
 @router.get("/rush/executor", response_model=ExecutorStatus)
 async def executor_status_get(
+    name: str | None = Query(default=None, pattern=NAME_PATTERN),
     store: RushStore = Depends(rush_store_get),
     _token: str = Depends(token_verify),
 ) -> ExecutorStatus:
@@ -132,13 +144,36 @@ async def executor_status_get(
     executor gone for hours.
 
     Args:
+        name: A name to ask about; omitted, the most recently seen
+            executor of any name answers.
         store: Rendezvous store.
         _token: Verified bearer token (unused beyond verification).
 
     Returns:
         The executor attachment status.
     """
-    return store.executor_status()
+    return store.executor_status(name)
+
+
+@router.get("/rush/executors", response_model=ExecutorList)
+async def executors_list_get(
+    store: RushStore = Depends(rush_store_get),
+    _token: str = Depends(token_verify),
+) -> ExecutorList:
+    """List the rush executors the server has heard from, attached ones first.
+
+    This is what tells a submitter which targets exist: each entry
+    carries the name its executor claims under, whether it is attached,
+    and what it is running.
+
+    Args:
+        store: Rendezvous store.
+        _token: Verified bearer token (unused beyond verification).
+
+    Returns:
+        One status per executor process.
+    """
+    return store.executors_list()
 
 
 @router.post("/rush/heartbeat", response_model=RushHeartbeatReply)
