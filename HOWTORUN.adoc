@@ -201,6 +201,15 @@ export MUSINGS_TOKEN=<same token>
 rush
 ----
 
+The executor runs one command at a time. Ctrl-C at a running command cancels it on the executor, along with anything it started, and the prompt returns with `[cancelled]` once the executor confirms; a second Ctrl-C stops waiting and prints the submission's identifier, in case the executor is not answering. From another terminal, `GET /rush/executor` shows whether the executor is busy and with which submission, and a submission can be cancelled by its identifier:
+
+----
+curl -H "Authorization: Bearer $MUSINGS_TOKEN" $MUSINGS_URL/rush/executor
+curl -X POST -H "Authorization: Bearer $MUSINGS_TOKEN" $MUSINGS_URL/rush/<submissionId>/cancel
+----
+
+A command is also stopped when it outlives `JOB_TIMEOUT_SECONDS` (default 300), or when the server no longer holds its submission, as after a server restart. To get all of this an executor must be current: after upgrading the server, upgrade and restart each executor too (`git pull`, `pip install -e .`, which brings `hostlib` 1.4 or later). An executor left on an older version keeps working as it did, without cancel.
+
 == 6. Docker
 
 The image listens on every interface, as a container must, so it needs either TLS files mounted in and an `https` `MUSINGS_URL`, or an explicit `--insecure` when a TLS-terminating proxy sits in front of it. Plain:

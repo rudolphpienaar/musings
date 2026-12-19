@@ -26,6 +26,10 @@
 * Communication contracts documented in `docs/comms.adoc`.
 * ChRONOS Python style throughout; ruff-clean; 31 tests.
 
+== Since v0.2.1 -- done, unreleased
+
+* `rush` busy state, heartbeat and cancel (issue #2, stages 1 to 3): an executor stays attached while a command runs and reports `busy` with the submission it is running; a second submission is refused with a 409; `POST /rush/{submissionId}/cancel` stops a command, and Ctrl-C in `rush` maps to it; each command runs in its own process group, stopped as a group on cancel and on timeout, which needed `newSession` and `cancel` in hostlib 1.4. The executor shipped in 0.2.1 is still served unchanged, as protocol 1.
+
 == v0.3.0 -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

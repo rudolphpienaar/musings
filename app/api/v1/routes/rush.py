@@ -4,16 +4,30 @@ A submitter POSTs a command and holds the response open while an
 attached executor runs it; output streams back as JSON lines, and
 the final line is the execution envelope. Executors claim work
 through a long-poll, so they only need outbound connections.
+
+An executor runs one submission at a time. While it does, a protocol 2
+executor keeps a heartbeat long-poll open, which holds its presence
+and carries a cancel request to it; the submitter learns its
+submission's identifier from a response header and cancels by it.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
 from app.core.security import token_verify
-from app.models.rush import ExecutorStatus, RushChunk, RushResult, RushSubmitRequest
+from app.models.rush import (
+    ExecutorStatus,
+    RushCancelReply,
+    RushChunk,
+    RushHeartbeat,
+    RushHeartbeatReply,
+    RushResult,
+    RushSubmitRequest,
+)
 from app.services.rush_store import (
+    ExecutorBusyError,
     NoExecutorError,
     RushStore,
     UnclaimedSubmissionError,
@@ -22,6 +36,9 @@ from app.services.rush_store import (
 )
 
 router = APIRouter()
+
+SUBMISSION_HEADER = "X-Rush-Submission-Id"
+HEARTBEAT_WAIT_CAP_SECONDS = 30.0
 
 
 @router.post("/rush")
@@ -34,7 +51,10 @@ async def rush_post(
 
     The response stays open until the executor finishes: JSON lines
     for output chunks, closed by the result envelope. When no
-    executor is attached the request fails fast instead of hanging.
+    executor is attached, or every attached executor is already
+    running a submission, the request fails fast instead of hanging.
+    The submission's identifier travels in the ``X-Rush-Submission-Id``
+    response header, ahead of the stream, so the submitter can cancel.
 
     Args:
         payload: Command string and working directory.
@@ -48,15 +68,20 @@ async def rush_post(
     is the executor's decision, made on the machine it refers to.
 
     Raises:
-        HTTPException: 503 when no executor is attached.
+        HTTPException: 503 when no executor is attached; 409 when
+            every attached executor is busy, naming the executor and
+            the submission it is running.
     """
     try:
         record = store.submission_create(payload.command, payload.cwd)
     except NoExecutorError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+    except ExecutorBusyError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     return StreamingResponse(
         store.stream_lines(record.submission.submissionId),
         media_type="application/x-ndjson",
+        headers={SUBMISSION_HEADER: record.submission.submissionId},
     )
 
 
@@ -64,6 +89,7 @@ async def rush_post(
 async def rush_next(
     request: Request,
     executorId: str = "default",
+    protocol: int = 1,
     store: RushStore = Depends(rush_store_get),
     _token: str = Depends(token_verify),
 ):
@@ -78,13 +104,16 @@ async def rush_next(
     Args:
         request: The incoming request, watched for disconnection.
         executorId: Executor identifier, for presence tracking.
+        protocol: What the executor speaks. An executor that omits it
+            is protocol 1; from 2 up it heartbeats while it runs a
+            submission and honours a cancel.
         store: Rendezvous store.
         _token: Verified bearer token (unused beyond verification).
 
     Returns:
         The claimed submission, or an empty 204 response.
     """
-    submission = await store.submission_claim(executorId, request.is_disconnected)
+    submission = await store.submission_claim(executorId, request.is_disconnected, protocol)
     if submission is None:
         return Response(status_code=204)
     return submission
@@ -110,6 +139,77 @@ async def executor_status_get(
         The executor attachment status.
     """
     return store.executor_status()
+
+
+@router.post("/rush/heartbeat", response_model=RushHeartbeatReply)
+async def rush_heartbeat_post(
+    payload: RushHeartbeat,
+    wait: float = Query(default=0.0, ge=0.0),
+    store: RushStore = Depends(rush_store_get),
+    _token: str = Depends(token_verify),
+) -> RushHeartbeatReply:
+    """Keep a working executor attached, and tell it whether to stop.
+
+    An executor makes no ``/rush/next`` call while it runs a command,
+    so this is what holds its presence for the length of one. The call
+    parks for up to ``wait`` seconds and returns early when a cancel is
+    requested for the submission.
+
+    Args:
+        payload: The executor and the submission it is running.
+        wait: Seconds the call may park, capped at 30.
+        store: Rendezvous store.
+        _token: Verified bearer token (unused beyond verification).
+
+    Returns:
+        Whether the submission should be stopped.
+
+    Raises:
+        HTTPException: 410 when the submission is gone, which tells
+            the executor nobody is waiting for it; 409 when this
+            executor does not hold the claim.
+    """
+    try:
+        cancel = await store.heartbeat_wait(
+            payload.executorId, payload.submissionId, min(wait, HEARTBEAT_WAIT_CAP_SECONDS)
+        )
+    except UnknownSubmissionError as error:
+        raise HTTPException(status_code=410, detail=str(error)) from error
+    except UnclaimedSubmissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return RushHeartbeatReply(cancel=cancel)
+
+
+@router.post("/rush/{submissionId}/cancel", response_model=RushCancelReply)
+async def rush_cancel_post(
+    submissionId: str,
+    response: Response,
+    store: RushStore = Depends(rush_store_get),
+    _token: str = Depends(token_verify),
+) -> RushCancelReply:
+    """Ask for a submission to be stopped.
+
+    Args:
+        submissionId: Submission to stop.
+        response: The outgoing response, whose status is set here.
+        store: Rendezvous store.
+        _token: Verified bearer token (unused beyond verification).
+
+    Returns:
+        ``cancelled`` with 200 when nothing had claimed it;
+        ``cancelling`` with 202 when its executor has been told;
+        ``unconfirmed`` with 202 when its executor cannot be told.
+
+    Raises:
+        HTTPException: 404 for a submission that is unknown or already
+            answered.
+    """
+    try:
+        status = store.submission_cancel(submissionId)
+    except UnknownSubmissionError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    response.status_code = 200 if status == "cancelled" else 202
+    return RushCancelReply(status=status)
 
 
 @router.post("/rush/{submissionId}/chunk", status_code=202)

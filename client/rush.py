@@ -16,6 +16,11 @@ reported and the prompt stays where it was. The executor, not this
 client and not the server, decides what may be entered; rush only
 reflects the answer. When nothing is known yet the prompt shows ``?``.
 
+Ctrl-C while a command runs cancels that command on the executor and
+keeps reading until its envelope arrives, so the prompt returns with
+the truth about how it ended. A second Ctrl-C stops waiting and prints
+the submission's identifier. At the prompt, Ctrl-C only clears the line.
+
 Run with::
 
     export MUSINGS_URL=http://127.0.0.1:8000/api/v1
@@ -25,15 +30,22 @@ Run with::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import posixpath
+import signal
 import sys
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import httpx
 
 from client import transport
+
+SUBMISSION_HEADER = "X-Rush-Submission-Id"
+REFUSAL_STATUSES = (409, 503)
+CANCEL_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass
@@ -86,7 +98,30 @@ def client_build() -> httpx.Client:
     )
 
 
-def items_stream(client: httpx.Client, command: str, cwd: str) -> Iterator[dict]:
+def refusal_describe(response: httpx.Response) -> str:
+    """Put a fail-fast refusal into the server's own words.
+
+    Args:
+        response: A 503 (no executor attached) or 409 (executor busy)
+            response, not yet read.
+
+    Returns:
+        The server's reason, or a plain one when it sent none.
+    """
+    fallback = "Executor busy." if response.status_code == 409 else "No executor attached."
+    response.read()
+    try:
+        return response.json().get("detail", fallback)
+    except ValueError:
+        return fallback
+
+
+def items_stream(
+    client: httpx.Client,
+    command: str,
+    cwd: str,
+    onSubmitted: Callable[[str], None] | None = None,
+) -> Iterator[dict]:
     """Post one command and yield the stream's JSON items as they arrive.
 
     Rendezvous failures are turned into ``error`` items so callers see
@@ -97,21 +132,22 @@ def items_stream(client: httpx.Client, command: str, cwd: str) -> Iterator[dict]
         client: Authenticated client.
         command: Command string for the executor to run.
         cwd: Working directory, as the executor should interpret it.
+        onSubmitted: Called with the submission's identifier as soon as
+            the server has accepted it, before any output; not called
+            when the server sends none.
 
     Yields:
         Decoded JSON items from the response stream.
     """
     try:
         with client.stream("POST", "/rush", json={"command": command, "cwd": cwd}) as response:
-            if response.status_code == 503:
-                response.read()
-                try:
-                    detail = response.json().get("detail", "No executor attached.")
-                except ValueError:
-                    detail = "No executor attached."
-                yield {"type": "error", "errors": detail}
+            if response.status_code in REFUSAL_STATUSES:
+                yield {"type": "error", "errors": refusal_describe(response)}
                 return
             response.raise_for_status()
+            submissionId = response.headers.get(SUBMISSION_HEADER)
+            if submissionId and onSubmitted is not None:
+                onSubmitted(submissionId)
             for line in response.iter_lines():
                 if line:
                     yield json.loads(line)
@@ -121,25 +157,140 @@ def items_stream(client: httpx.Client, command: str, cwd: str) -> Iterator[dict]
         yield {"type": "error", "errors": f"Connection failed: {error}"}
 
 
-def command_run(client: httpx.Client, command: str, cwd: str) -> None:
+def cancel_post(submissionId: str, cancelClientBuild: Callable[[], httpx.Client]) -> None:
+    """Ask the server to stop a submission, from a thread of its own.
+
+    Args:
+        submissionId: Submission to stop.
+        cancelClientBuild: Builds the client the request is sent with.
+            It is not the client whose stream is being read: that one
+            is in the middle of a read on the interrupted thread.
+    """
+    try:
+        with cancelClientBuild() as cancelClient:
+            response = cancelClient.post(f"/rush/{submissionId}/cancel")
+        if response.status_code == 404:
+            # Already answered: the envelope is on its way down the stream.
+            return
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        print(f"Cancel failed: {error}", file=sys.stderr)
+
+
+def cancelClient_build() -> httpx.Client:
+    """Build the short-lived client a cancel request is sent with.
+
+    Returns:
+        An authenticated client with an ordinary timeout.
+    """
+    return transport.client_build(timeout=CANCEL_TIMEOUT_SECONDS)
+
+
+@dataclass
+class RunState:
+    """What a running command's interrupt handler needs to know.
+
+    Attributes:
+        submissionId: The submission's identifier once the server has
+            accepted it, or None before that and against a server that
+            sends none.
+        cancelSent: True once a cancel has been requested.
+    """
+
+    submissionId: str | None = None
+    cancelSent: bool = False
+
+
+@contextlib.contextmanager
+def interrupt_route(
+    state: RunState, cancelClientBuild: Callable[[], httpx.Client]
+) -> Iterator[None]:
+    """Route Ctrl-C to a cancel of the running submission, for the length of a block.
+
+    The first Ctrl-C asks the server to stop the submission and lets
+    the interrupted read carry on, so the stream can still deliver the
+    envelope. The handler must not raise for that to work, since an
+    exception inside the read would close the stream. It must not make
+    the request itself either, being run in the middle of that read, so
+    it hands the request to a thread. A second Ctrl-C, or a first one
+    with nothing to cancel, raises ``KeyboardInterrupt`` as usual.
+
+    Off the main thread no handler can be installed, and Ctrl-C keeps
+    its ordinary meaning.
+
+    Args:
+        state: The running command's state, shared with the handler.
+        cancelClientBuild: Builds the client a cancel is sent with.
+
+    Yields:
+        Nothing; the handler is in place for the duration of the block.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt_handle(signalNumber: int, frame: object) -> None:
+        if state.submissionId is None or state.cancelSent:
+            raise KeyboardInterrupt
+        state.cancelSent = True
+        print("\nCancelling; Ctrl-C again to stop waiting.", file=sys.stderr, flush=True)
+        threading.Thread(
+            target=cancel_post, args=(state.submissionId, cancelClientBuild), daemon=True
+        ).start()
+
+    previous = signal.signal(signal.SIGINT, interrupt_handle)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def command_run(
+    client: httpx.Client,
+    command: str,
+    cwd: str,
+    cancelClientBuild: Callable[[], httpx.Client] = cancelClient_build,
+) -> None:
     """Post one command and print its streamed output live.
+
+    Ctrl-C cancels the command and the output keeps printing until its
+    envelope arrives; a second Ctrl-C abandons the wait.
 
     Args:
         client: Authenticated client.
         command: Command string for the executor to run.
         cwd: Working directory, as the executor should interpret it.
+        cancelClientBuild: Builds the client a cancel is sent with.
     """
-    for item in items_stream(client, command, cwd):
-        if "stream" in item:
-            target = sys.stdout if item["stream"] == "stdout" else sys.stderr
-            print(item["data"], end="", file=target, flush=True)
-        elif item.get("type") == "result":
-            if not item["status"]:
-                print(f"[exit {item['returncode']}]", file=sys.stderr)
-                for message in item.get("errors", []):
-                    print(message, file=sys.stderr)
-        elif item.get("type") == "error":
-            print(f"Error: {item['errors']}", file=sys.stderr)
+    state = RunState()
+
+    def submission_note(submissionId: str) -> None:
+        state.submissionId = submissionId
+
+    try:
+        with interrupt_route(state, cancelClientBuild):
+            for item in items_stream(client, command, cwd, submission_note):
+                if "stream" in item:
+                    target = sys.stdout if item["stream"] == "stdout" else sys.stderr
+                    print(item["data"], end="", file=target, flush=True)
+                elif item.get("type") == "result":
+                    if item.get("cancelled"):
+                        print("[cancelled]", file=sys.stderr)
+                    elif not item["status"]:
+                        print(f"[exit {item['returncode']}]", file=sys.stderr)
+                        for message in item.get("errors", []):
+                            print(message, file=sys.stderr)
+                elif item.get("type") == "error":
+                    print(f"Error: {item['errors']}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        if state.submissionId is None:
+            print("Interrupted before the server accepted the command.", file=sys.stderr)
+        else:
+            print(
+                f"Stopped waiting for submission {state.submissionId}; it may still be running.",
+                file=sys.stderr,
+            )
 
 
 def command_capture(client: httpx.Client, command: str, cwd: str) -> CaptureResult:

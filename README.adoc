@@ -189,9 +189,11 @@ All routes live under `/api/v1` except the public root. Every route except `GET 
 | `POST /api/v1/save` | Save content to `dir`/`file` under the base directory. Traversal outside the base is a 400.
 | `PUT /api/v1/files/{path}` | Store the raw request body (any bytes) at `path` under the base directory, replacing the file atomically. Answers with the stored path, byte count, and SHA-256. Traversal outside the base is a 400; a directory target is a 409.
 | `GET /api/v1/files/{path}` | Return the file's raw bytes, or a JSON listing when `path` is a directory (`GET /api/v1/files` lists the base). 404 when nothing is there.
-| `POST /api/v1/rush` | Post a signal to the mailbox; the request blocks until an attached executor claims it, runs it outside the instance, and streams the response back as JSON lines closed by an execution envelope. 503 when no executor is attached.
-| `GET /api/v1/rush/next` | Executor long-poll: claim the next pending submission. 204 when the wait expires with nothing pending.
-| `GET /api/v1/rush/executor` | Whether an executor is attached, and how long ago one was last heard from.
+| `POST /api/v1/rush` | Post a signal to the mailbox; the request blocks until an attached executor claims it, runs it outside the instance, and streams the response back as JSON lines closed by an execution envelope. The `X-Rush-Submission-Id` response header carries the submission's identifier. 503 when no executor is attached; 409 when every attached executor is already running a submission, naming the executor and that submission.
+| `GET /api/v1/rush/next` | Executor long-poll: claim the next pending submission. 204 when the wait expires with nothing pending. `protocol=2` says the executor heartbeats and can be cancelled; an executor that omits it is served as before.
+| `GET /api/v1/rush/executor` | Whether an executor is attached, how long ago one was last heard from, and whether it is `busy`, with the `submissionId` it is running and for how long.
+| `POST /api/v1/rush/heartbeat` | Executor post while a submission runs. Body: `executorId`, `submissionId`. Holds the executor's presence, parks for up to `wait` seconds (capped at 30), and answers `{"cancel": true}` the moment a cancel is requested. 410 when the submission is gone.
+| `POST /api/v1/rush/{submissionId}/cancel` | Ask for a submission to be stopped. `cancelled` (200) when nothing had claimed it; `cancelling` (202) when its executor has been told and will close the stream with its envelope; `unconfirmed` (202) when its executor predates cancel, in which case the stream ends with an error and the command may still be running. 404 when unknown or already answered.
 | `POST /api/v1/rush/{submissionId}/chunk` | Executor post: one output chunk for a claimed submission.
 | `POST /api/v1/rush/{submissionId}/result` | Executor post: the final execution envelope for a claimed submission.
 | `POST /api/v1/eot` | Write the EOT marker file and exit. Body must confirm with `confirm: "EOT"`.
@@ -273,6 +275,10 @@ rush:/home/muse/reports$ quit
 
 Attaching an executor exposes its machine to whoever holds the token, so the executor is the party that decides how much of it: by default any directory may be named, as in a shell session, and `--clamp` confines every command to `MUSINGS_RUSH_BASE_DIR` and refuses escapes. The server never judges a directory; it relays what the submitter wrote and the executor rules on it. Rush holds the working directory and intercepts `cd` itself, but honestly: at startup it runs `pwd` through the rendezvous to learn where the executor starts, and every `cd` is a probe of the candidate directory, so a path that does not exist or that a clamped executor refuses is reported and the prompt stays put. Because commands genuinely run on the executor's machine, the ordinary Unix vocabulary comes for free. See link:docs/comms.adoc[the communication contracts] for the full design, including the streaming envelope and the fail-fast rule when no executor is attached.
 
+An executor runs one command at a time, and stays attached for as long as that command takes: while it runs, the executor keeps a heartbeat open to the server, so a build that prints nothing for ten minutes is a busy executor and not a lost one. A second submission in that time is refused at once with the reason, for example `Executor muse is attached but busy with submission 3f2a... (running 42s)`, and `GET /api/v1/rush/executor` says the same. Ctrl-C in `rush` cancels the running command: the executor stops it and everything it started, since each command runs in a process group of its own, and the prompt returns when the executor confirms, with `[cancelled]`. A second Ctrl-C stops waiting and prints the submission's identifier. A command that outlives `JOB_TIMEOUT_SECONDS` is stopped the same way, as a group, so a shell cannot leave a child behind that holds the executor.
+
+Rush has no terminal yet. A program that needs one, an editor or a pager, waits for input that cannot arrive; Ctrl-C now ends that wait from the `rush` side.
+
 === The ChRIS mortal mode
 
 Wrapped as a thin plugin, the service base directory is the plugin output directory. The workflow runs the plugin node; the node serves until an external entity sends the EOT signal; the EOT marker lands in the output directory; the process exits; CUBE harvests the outputs; the DAG continues. Downstream nodes gate on the EOT file. If the external data never arrives, the plugin wrapper's wait timeout (a wrapper parameter, not a server feature) must end the node visibly instead of stalling the DAG -- see link:docs/roadmap.adoc[the roadmap].
@@ -283,6 +289,9 @@ Wrapped as a thin plugin, the service base directory is the plugin output direct
 * A claimed job whose poller dies stays claimed; there is no claim expiry or requeue yet.
 * A per-job `timeoutSeconds` is accepted and stored, but the poller and the `rush` executor currently run every command with `JOB_TIMEOUT_SECONDS` (default 300), not the per-job value.
 * The poller executes commands as the user it runs as, with no allowlist and no sandboxing of its own. An allowlist is a roadmap item.
+* A `rush` executor runs one submission at a time; a second is refused with a 409, not queued.
+* Cancel, and attachment that survives a long silent command, need an executor that heartbeats. An executor from musings 0.2.1 or earlier still works unchanged, but a cancel sent to it can only close the submitter's stream (`unconfirmed`), and a command of its own that stays silent past the 60-second presence window is still reported lost.
+* A submitter that disconnects without cancelling leaves its command running on the executor until it ends or times out.
 * Client proxy support is absent (see Whoa -- security above).
 * TLS protects the token and the traffic, not the host: mutual TLS decides who may connect, and the token who may act, but a job still runs unconfined as the poller's user.
 * A client certificate cannot be revoked short of reissuing the CA; the 90-day client lifetime from `scripts/pki_make.sh` is the mitigation.
