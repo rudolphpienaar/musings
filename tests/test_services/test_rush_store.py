@@ -352,3 +352,143 @@ def test_lost_executor_frees_its_record_even_after_a_cancel() -> None:
         assert record.submission.submissionId not in store._records
 
     asyncio.run(flow())
+
+
+# --- named targets -------------------------------------------------------------
+
+
+def test_named_executor_takes_its_own_and_untargeted_work() -> None:
+    """A name is an address: targeted work goes only there, untargeted work anywhere."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("m1", "muse")
+        store.executor_register("d1", "duet")
+        store.executor_register("u1", None)
+        forDuet = store.submission_create("ls", "", "duet")
+        assert forDuet.submission.target == "duet"
+        # Neither the other name nor the unnamed executor may take it.
+        assert await store.submission_claim("m1", name="muse") is None
+        assert await store.submission_claim("u1") is None
+        claimed = await store.submission_claim("d1", name="duet")
+        assert claimed.submissionId == forDuet.submission.submissionId and claimed.target == "duet"
+        untargeted = store.submission_create("ls", "")
+        assert (await store.submission_claim("m1", name="muse")).submissionId == (
+            untargeted.submission.submissionId
+        )
+
+    asyncio.run(flow())
+
+
+def test_claim_passes_over_work_for_others_and_keeps_the_order() -> None:
+    """An executor takes the oldest submission it may, without disturbing the rest."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("m1", "muse")
+        store.executor_register("d1", "duet")
+        first = store.submission_create("one", "", "duet")
+        second = store.submission_create("two", "", "muse")
+        third = store.submission_create("three", "")
+        assert (await store.submission_claim("m1", name="muse")).command == "two"
+        assert list(store._pending) == [first.submission.submissionId, third.submission.submissionId]
+        store.result_post(second.submission.submissionId, RESULT_OK)
+        assert (await store.submission_claim("m1", name="muse")).command == "three"
+        assert (await store.submission_claim("d1", name="duet")).command == "one"
+
+    asyncio.run(flow())
+
+
+def test_refusals_are_about_the_target() -> None:
+    """503 and 409 for a targeted submission name the target, not just anyone."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("m1", "muse")
+        with pytest.raises(NoExecutorError) as absent:
+            store.submission_create("ls", "", "duet")
+        assert str(absent.value) == (
+            "No executor named 'duet' attached (none seen since the server started). "
+            "Attached: muse."
+        )
+        store.executor_register("d1", "duet")
+        running = store.submission_create("sleep 60", "", "duet")
+        await store.submission_claim("d1", name="duet")
+        with pytest.raises(ExecutorBusyError) as busy:
+            store.submission_create("ls", "", "duet")
+        assert "Executor duet (d1) is attached but busy with submission" in str(busy.value)
+        assert running.submission.submissionId in str(busy.value)
+        # muse is idle: its own work and untargeted work still flow.
+        store.submission_create("ls", "", "muse")
+        store.submission_create("ls", "")
+        store._executors["d1"] -= 1000.0
+        with pytest.raises(NoExecutorError) as lost:
+            store.submission_create("ls", "", "duet")
+        assert "No executor named 'duet' attached (last seen 16m ago)." in str(lost.value)
+
+    asyncio.run(flow())
+
+
+def test_executors_sharing_a_name_are_a_pool() -> None:
+    """A restarted executor and its former self serve one target between them."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        store.executor_register("old-pid", "muse")
+        store.executor_register("new-pid", "muse")
+        store.submission_create("sleep 60", "", "muse")
+        await store.submission_claim("old-pid", name="muse")
+        second = store.submission_create("ls", "", "muse")
+        assert (await store.submission_claim("new-pid", name="muse")).submissionId == (
+            second.submission.submissionId
+        )
+        with pytest.raises(ExecutorBusyError):
+            store.submission_create("ls", "", "muse")
+
+    asyncio.run(flow())
+
+
+def test_status_and_list_are_per_name() -> None:
+    """Presence is tracked per name, and the list shows every executor."""
+    store = RushStore(nextWaitSeconds=0.05)
+
+    async def flow() -> None:
+        never = store.executor_status("muse")
+        assert never.attached is False and never.name == "muse" and never.executorId is None
+        assert never.lastSeenSecondsAgo is None
+        store.executor_register("m1", "muse")
+        store.executor_register("u1", None)
+        store.executor_register("d1", "duet")
+        store._executors["d1"] -= 1000.0
+        running = store.submission_create("sleep 60", "", "muse")
+        await store.submission_claim("m1", name="muse")
+        muse = store.executor_status("muse")
+        assert muse.attached and muse.executorId == "m1" and muse.name == "muse"
+        assert muse.busy and muse.submissionId == running.submission.submissionId
+        duet = store.executor_status("duet")
+        assert duet.attached is False and duet.executorId == "d1" and duet.busy is False
+        listed = store.executors_list().executors
+        assert [(status.name, status.executorId, status.attached) for status in listed] == [
+            ("muse", "m1", True),
+            (None, "u1", True),
+            ("duet", "d1", False),
+        ]
+        # A heartbeat stamps presence without touching the name.
+        await store.heartbeat_wait("m1", running.submission.submissionId, 0.0)
+        assert store.executor_status("muse").executorId == "m1"
+
+    asyncio.run(flow())
+
+
+def test_long_silent_executors_are_forgotten_except_the_last_of_each_name() -> None:
+    """Every restart leaves an identifier behind; only the latest per name is kept for good."""
+    store = RushStore()
+    store.executor_register("muse-old", "muse")
+    store.executor_register("muse-new", "muse")
+    store.executor_register("unnamed-old", None)
+    store._executors["muse-old"] -= 8000.0
+    store._executors["muse-new"] -= 7000.0
+    store._executors["unnamed-old"] -= 9000.0
+    store.presence_sweep()
+    assert sorted(store._executors) == ["muse-new", "unnamed-old"]
+    assert store.executor_status("muse").executorId == "muse-new"

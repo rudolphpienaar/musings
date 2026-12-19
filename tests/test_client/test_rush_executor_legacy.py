@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 
+from client import rush
 from tests.legacy import rush_executor_v021 as legacy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,8 @@ def legacy_turn(
     executorId: str = "htch-runtime-1950",
     timeoutSeconds: int = 30,
     loopErrors: list[httpx.HTTPError] | None = None,
+    turns: int = 1,
+    baseDir: str = ".",
 ):
     """Start one turn of the 0.2.1 executor, claiming exactly as it does.
 
@@ -35,13 +38,13 @@ def legacy_turn(
 
     def execute(client: httpx.Client, submission: dict) -> None:
         try:
-            legacy.submission_execute(client, submission, ".", timeoutSeconds, 100_000)
+            legacy.submission_execute(client, submission, baseDir, timeoutSeconds, 100_000)
         except httpx.HTTPError as error:
             if loopErrors is None:
                 raise
             loopErrors.append(error)
 
-    return live.serve(executorId, execute, protocol=None)
+    return live.serve(executorId, execute, protocol=None, turns=turns)
 
 
 def test_frozen_copy_is_the_shipped_file() -> None:
@@ -141,3 +144,67 @@ def test_legacy_executor_is_lost_only_when_it_stops_polling(live_server) -> None
     assert not turn.is_alive()
     # Its late envelope meets a 404, which its loop logs and survives, as in 0.2.1.
     assert [error.response.status_code for error in loopErrors] == [404]
+
+
+# --- named targets -------------------------------------------------------------
+
+
+def test_bare_rush_session_on_the_legacy_executor_alone(monkeypatch, live_server, tmp_path, capsys) -> None:
+    """The Muse VM as it is today: bare ``rush``, one unnamed executor, nothing addressed."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "note.txt").write_text("still here\n")
+    live_server.attach("htch-runtime-1950")
+    listed = live_server.client().get("/rush/executors").json()["executors"]
+    assert [(entry["name"], entry["executorId"]) for entry in listed] == [(None, "htch-runtime-1950")]
+    turn = legacy_turn(live_server, turns=4, baseDir=str(tmp_path))
+    typed = iter(["cat note.txt", "cd sub", "pwd", "quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    monkeypatch.setattr(
+        rush,
+        "client_build",
+        lambda: live_server.client(httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)),
+    )
+    rush.rush_run([])
+    turn.join(10.0)
+    assert not turn.is_alive()
+    out = capsys.readouterr().out
+    assert "still here" in out and f"{tmp_path / 'sub'}" in out
+    # Nothing it was handed carried a target.
+    assert all(record.submission.target is None for record in live_server.rushStore._records.values())
+
+
+def test_legacy_executor_never_takes_targeted_work(live_server) -> None:
+    """Beside a named executor, the unnamed one is handed only untargeted submissions."""
+    live_server.attach("htch-runtime-1950")
+    live_server.attach("duet-1", protocol=2, name="duet")
+    turn = legacy_turn(live_server, turns=1)
+    targeted = live_server.submit("echo for-duet", target="duet")
+    time.sleep(1.0)
+    # The legacy executor is polling the whole time and has not been given it.
+    assert turn.is_alive() and not targeted.done.is_set()
+    assert live_server.rushStore._records[targeted.submissionId].claimed is False
+
+    def duet(client: httpx.Client, submission: dict) -> None:
+        client.post(
+            f"/rush/{submission['submissionId']}/result",
+            json={"status": True, "returncode": 0, "stdout": "duet ran it", "stderr": ""},
+        ).raise_for_status()
+
+    served = live_server.serve("duet-1", duet, name="duet")
+    assert targeted.finish().final["stdout"] == "duet ran it"
+    served.join(10.0)
+    # Untargeted work still reaches the legacy executor.
+    untargeted = live_server.submit("echo for-anyone").finish()
+    turn.join(10.0)
+    assert untargeted.final["stdout"] == "for-anyone\n"
+
+
+def test_targeting_a_name_the_legacy_executor_does_not_have_is_refused(live_server) -> None:
+    """With only the unnamed executor attached, ``rush muse`` is told there is no muse."""
+    live_server.attach("htch-runtime-1950")
+    refused = live_server.submit("ls", target="muse")
+    assert refused.status == 503
+    assert refused.detail == (
+        "No executor named 'muse' attached (none seen since the server started). "
+        "Attached: (unnamed)."
+    )

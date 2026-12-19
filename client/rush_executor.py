@@ -24,11 +24,19 @@ shell session would. ``--clamp`` confines every command to
 escapes it. The server never judges directories; this is where that
 decision lives, on the disk it concerns.
 
+An executor may be given a name, with ``--name`` or
+``MUSINGS_RUSH_EXECUTOR_NAME``. A named executor is one a submitter can
+address: ``rush muse`` reaches the executor named ``muse`` and no
+other. It still takes untargeted submissions as well. The name is
+separate from the executor's identifier, which names one process and
+changes at every restart.
+
 Run with::
 
     export MUSINGS_URL=http://127.0.0.1:8000/api/v1
     export MUSINGS_TOKEN=<token>
     musings-rush-executor                 # whole machine, starting here
+    musings-rush-executor --name muse     # addressable as "rush muse"
     MUSINGS_RUSH_BASE_DIR=/work musings-rush-executor --clamp
 """
 
@@ -36,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import socket
 import sys
 import threading
@@ -62,6 +71,49 @@ HEARTBEAT_RETRY_SECONDS = 2.0
 HEARTBEAT_JOIN_SECONDS = 2.0
 WAIT_SLICE_SECONDS = 0.2
 EXIT_TIMED_OUT = 124
+
+# The same rule the server applies to a name and to a submission's target.
+NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,62}$"
+NAME_RULE = (
+    "a name is 1 to 63 characters, lowercase letters, digits, '.', '_' and '-', "
+    "starting with a letter or digit"
+)
+
+
+def name_check(name: str | None) -> str | None:
+    """Validate an executor name, or a submission's target.
+
+    Args:
+        name: The name as given, or None or empty for none.
+
+    Returns:
+        The name, or None when none was given.
+
+    Raises:
+        ValueError: When the name breaks the rule, with the rule in words.
+    """
+    if not name:
+        return None
+    if not re.fullmatch(NAME_PATTERN, name):
+        raise ValueError(f"Invalid name {name!r}: {NAME_RULE}.")
+    return name
+
+
+def claim_params(executorId: str, name: str | None) -> dict[str, str | int]:
+    """Build the query an executor claims with.
+
+    Args:
+        executorId: This executor's identifier.
+        name: The name it claims under, or None.
+
+    Returns:
+        The identifier and protocol, and the name when there is one, so
+        that an unnamed executor's claim is what it always was.
+    """
+    params: dict[str, str | int] = {"executorId": executorId, "protocol": PROTOCOL}
+    if name:
+        params["name"] = name
+    return params
 
 
 class SubmissionWatch(threading.Thread):
@@ -417,8 +469,18 @@ def executor_run(argv: list[str] | None = None) -> None:
         help="Confine every command to MUSINGS_RUSH_BASE_DIR; by default any "
         "directory on this machine may be named.",
     )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help="Name this executor, so that 'rush <name>' reaches it and no other. "
+        "Defaults to MUSINGS_RUSH_EXECUTOR_NAME; unnamed when neither is set.",
+    )
     args = parser.parse_args(argv)
     env_load()
+    try:
+        name = name_check(args.name or os.environ.get("MUSINGS_RUSH_EXECUTOR_NAME"))
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     baseDir = os.environ.get("MUSINGS_RUSH_BASE_DIR", ".")
     executorId = os.environ.get(
         "MUSINGS_RUSH_EXECUTOR_ID", f"{socket.gethostname()}-{os.getpid()}"
@@ -431,11 +493,12 @@ def executor_run(argv: list[str] | None = None) -> None:
     client = client_build(timeout=35.0)
     watchClient = client_build(timeout=HEARTBEAT_WAIT_SECONDS + 15.0)
     baseShown = str(Path(baseDir).resolve())
+    shown = f"{name} ({executorId})" if name else executorId
     if args.clamp:
-        print(f"Executor {executorId} attached, confined to {baseShown}.", flush=True)
+        print(f"Executor {shown} attached, confined to {baseShown}.", flush=True)
     else:
         print(
-            f"Executor {executorId} attached, unconfined; commands may run anywhere on "
+            f"Executor {shown} attached, unconfined; commands may run anywhere on "
             f"this machine as this user, starting in {baseShown}.",
             flush=True,
         )
@@ -443,9 +506,7 @@ def executor_run(argv: list[str] | None = None) -> None:
     try:
         while True:
             try:
-                response = client.get(
-                    "/rush/next", params={"executorId": executorId, "protocol": PROTOCOL}
-                )
+                response = client.get("/rush/next", params=claim_params(executorId, name))
                 if response.status_code == 204:
                     now = time.monotonic()
                     if now - lastHeartbeat >= HEARTBEAT_INTERVAL_SECONDS:

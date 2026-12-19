@@ -171,23 +171,27 @@ class LiveServer:
             trust_env=False,
         )
 
-    def submit(self, command: str, cwd: str = "") -> Submitted:
+    def submit(self, command: str, cwd: str = "", target: str | None = None) -> Submitted:
         """Post a command from a thread and collect its stream.
 
         Args:
             command: Command for the executor.
             cwd: Working directory, as submitted.
+            target: Executor name to address, or None to send no target.
 
         Returns:
             The collecting object; ``accepted`` is already set.
         """
         submitted = Submitted()
+        payload = {"command": command, "cwd": cwd}
+        if target is not None:
+            payload["target"] = target
 
         def run() -> None:
             try:
                 timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
                 with self.client(timeout) as client, client.stream(
-                    "POST", "/rush", json={"command": command, "cwd": cwd}
+                    "POST", "/rush", json=payload
                 ) as response:
                     submitted.status = response.status_code
                     submitted.submissionId = response.headers.get("X-Rush-Submission-Id")
@@ -209,29 +213,43 @@ class LiveServer:
         assert submitted.accepted.wait(10.0), "POST /rush was not answered in time"
         return submitted
 
-    def attach(self, executorId: str, protocol: int | None = None) -> None:
+    def attach(
+        self, executorId: str, protocol: int | None = None, name: str | None = None
+    ) -> None:
         """Make an executor present, as one empty long-poll does.
 
         Args:
             executorId: Executor identifier.
             protocol: Protocol to announce, or None to say nothing, as
                 the first executor did.
+            name: Name to claim under, or None to send none.
         """
         params: dict[str, str | int] = {"executorId": executorId}
         if protocol is not None:
             params["protocol"] = protocol
+        if name is not None:
+            params["name"] = name
         with self.client() as client:
             assert client.get("/rush/next", params=params).status_code == 204
 
     def serve(
-        self, executorId: str, execute: Callable[[httpx.Client, dict], None], protocol: int | None = 2
+        self,
+        executorId: str,
+        execute: Callable[[httpx.Client, dict], None],
+        protocol: int | None = 2,
+        name: str | None = None,
+        turns: int = 1,
+        patience: float = 20.0,
     ) -> threading.Thread:
-        """Run one executor turn in a thread: claim a submission, then execute it.
+        """Run executor turns in a thread: claim a submission, then execute it.
 
         Args:
             executorId: Executor identifier.
             execute: Called with a client and the claimed submission.
             protocol: Protocol to announce on the claim, or None.
+            name: Name to claim under, or None to send none.
+            turns: How many submissions to serve before the thread ends.
+            patience: Seconds to keep polling for work.
 
         Returns:
             The thread, which ends when the submission has been executed.
@@ -239,15 +257,22 @@ class LiveServer:
         params: dict[str, str | int] = {"executorId": executorId}
         if protocol is not None:
             params["protocol"] = protocol
+        if name is not None:
+            params["name"] = name
 
         def run() -> None:
+            served = 0
             with self.client(35.0) as client:
-                deadline = time.monotonic() + 20.0
-                while time.monotonic() < deadline:
-                    response = client.get("/rush/next", params=params)
+                deadline = time.monotonic() + patience
+                while served < turns and time.monotonic() < deadline:
+                    try:
+                        response = client.get("/rush/next", params=params)
+                    except httpx.TransportError:
+                        # The test is over and took the server with it.
+                        return
                     if response.status_code == 200:
                         execute(client, response.json())
-                        return
+                        served += 1
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()

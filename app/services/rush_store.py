@@ -14,6 +14,12 @@ posts the envelope, and the store knows that from its own records, so
 it holds for every executor. What a protocol 2 executor adds is the
 heartbeat: a long-poll it keeps open while a command runs, which
 stamps its presence and is how a cancel request reaches it.
+
+An executor may claim under a name, and a submission may carry a
+target. A named executor takes submissions targeted at its name and
+untargeted ones; an unnamed executor takes only untargeted ones. Two
+executors under one name are a pool for that target, which is also
+what a restarted executor briefly is with its former self.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from app.models.rush import (
+    ExecutorList,
     ExecutorStatus,
     RushChunk,
     RushError,
@@ -39,6 +46,7 @@ logger = logging.getLogger("musings.rush")
 
 PROTOCOL_HEARTBEAT = 2
 STREAM_CHECK_SECONDS = 1.0
+EXECUTOR_FORGET_SECONDS = 3600.0
 
 
 class NoExecutorError(Exception):
@@ -138,22 +146,68 @@ class RushStore:
         self._records: dict[str, RushRecord] = {}
         self._pending: deque[str] = deque()
         self._executors: dict[str, float] = {}
+        self._executorNames: dict[str, str | None] = {}
         self._attachedAnnounced: set[str] = set()
 
     def executor_touch(self, executorId: str) -> None:
-        """Record a poll from an executor.
+        """Record a sign of life from an executor.
 
-        The first poll from an executor, or the first after it was
-        reported lost, is logged as an attachment, so the server's own
-        log carries the timeline of executors coming and going.
+        The first from an executor, or the first after it was reported
+        lost, is logged as an attachment, so the server's own log
+        carries the timeline of executors coming and going.
+
+        Args:
+            executorId: Executor identifier from the request.
+        """
+        self._executors[executorId] = time.monotonic()
+        self._executorNames.setdefault(executorId, None)
+        if executorId not in self._attachedAnnounced:
+            self._attachedAnnounced.add(executorId)
+            logger.info("rush executor %s attached", self.executor_describe(executorId))
+
+    def executor_register(self, executorId: str, name: str | None) -> None:
+        """Record a claim poll from an executor, and the name it claims under.
 
         Args:
             executorId: Executor identifier from the poll request.
+            name: Name it claims under, or None for an unnamed one.
         """
-        self._executors[executorId] = time.monotonic()
-        if executorId not in self._attachedAnnounced:
-            self._attachedAnnounced.add(executorId)
-            logger.info("rush executor %s attached", executorId)
+        self._executorNames[executorId] = name
+        self.executor_touch(executorId)
+
+    def executor_describe(self, executorId: str) -> str:
+        """Name an executor for a log line or a refusal.
+
+        Args:
+            executorId: Executor identifier.
+
+        Returns:
+            ``muse (host-123)`` for a named executor, the bare
+            identifier for an unnamed one.
+        """
+        name = self._executorNames.get(executorId)
+        return f"{name} ({executorId})" if name else executorId
+
+    def executors_attached(self, target: str | None = None) -> list[str]:
+        """List the executors within the presence window, most recent first.
+
+        Args:
+            target: A name to restrict the list to, or None for all.
+
+        Returns:
+            Executor identifiers.
+        """
+        now = time.monotonic()
+        attached = sorted(
+            (
+                (seenAt, executorId)
+                for executorId, seenAt in self._executors.items()
+                if now - seenAt <= self.presenceWindowSeconds
+                and (target is None or self._executorNames.get(executorId) == target)
+            ),
+            reverse=True,
+        )
+        return [executorId for _, executorId in attached]
 
     def presence_sweep(self) -> None:
         """Log executors that have fallen silent since they were announced.
@@ -168,18 +222,44 @@ class RushStore:
             if elapsed > self.presenceWindowSeconds:
                 self._attachedAnnounced.discard(executorId)
                 logger.warning(
-                    "rush executor %s lost; last poll %.0fs ago", executorId, elapsed
+                    "rush executor %s lost; last poll %.0fs ago",
+                    self.executor_describe(executorId),
+                    elapsed,
                 )
+        self.executors_forget(now)
 
-    def executor_present(self) -> bool:
-        """Report whether any executor has polled recently.
+    def executors_forget(self, now: float) -> None:
+        """Drop executors silent for an hour, keeping the last one of each name.
+
+        An executor's identifier is the identity of one process, so
+        every restart leaves one behind. The most recent of each name,
+        and of the unnamed, is kept however old, because "last seen two
+        days ago" is the thing a refusal has to be able to say.
+
+        Args:
+            now: Current monotonic time.
+        """
+        latest: dict[str | None, str] = {}
+        for executorId, seenAt in self._executors.items():
+            name = self._executorNames.get(executorId)
+            if name not in latest or seenAt > self._executors[latest[name]]:
+                latest[name] = executorId
+        for executorId, seenAt in list(self._executors.items()):
+            if now - seenAt > EXECUTOR_FORGET_SECONDS and executorId not in latest.values():
+                del self._executors[executorId]
+                self._executorNames.pop(executorId, None)
+
+    def executor_present(self, target: str | None = None) -> bool:
+        """Report whether an executor has polled recently.
+
+        Args:
+            target: A name to ask about, or None for any executor.
 
         Returns:
-            True when at least one executor is within the window.
+            True when at least one such executor is within the window.
         """
         self.presence_sweep()
-        now = time.monotonic()
-        return any(now - seen <= self.presenceWindowSeconds for seen in self._executors.values())
+        return bool(self.executors_attached(target))
 
     def record_running(self, executorId: str) -> RushRecord | None:
         """Find the submission an executor has claimed and not yet answered.
@@ -195,44 +275,95 @@ class RushStore:
                 return record
         return None
 
-    def executor_status(self) -> ExecutorStatus:
-        """Report the most recently seen executor and how long ago that was.
+    def status_build(self, executorId: str) -> ExecutorStatus:
+        """Describe one executor.
+
+        Args:
+            executorId: Executor identifier, known to the store.
 
         Returns:
-            Attachment status; ``lastSeenSecondsAgo`` and ``executorId``
-            are None when no executor has ever polled this run. The busy
-            fields describe the submission that executor is running.
+            Its attachment, its name, and what it is running.
         """
-        self.presence_sweep()
-        if not self._executors:
-            return ExecutorStatus(attached=False)
-        executorId, seenAt = max(self._executors.items(), key=lambda item: item[1])
         now = time.monotonic()
-        elapsed = now - seenAt
+        elapsed = now - self._executors[executorId]
         attached = elapsed <= self.presenceWindowSeconds
         running = self.record_running(executorId) if attached else None
         return ExecutorStatus(
             attached=attached,
             lastSeenSecondsAgo=elapsed,
             executorId=executorId,
+            name=self._executorNames.get(executorId),
             busy=running is not None,
             submissionId=running.submission.submissionId if running else None,
             busySeconds=now - (running.claimedAt or now) if running else None,
         )
 
-    def absence_describe(self) -> str:
-        """Describe a missing executor for a fail-fast refusal.
+    def executor_status(self, name: str | None = None) -> ExecutorStatus:
+        """Report the most recently seen executor and how long ago that was.
+
+        Args:
+            name: A name to ask about, or None for any executor.
 
         Returns:
-            "No executor attached" followed by how long ago one was
-            last heard from, or that none was seen this run.
+            Attachment status; ``lastSeenSecondsAgo`` and ``executorId``
+            are None when no such executor has polled this run. The busy
+            fields describe the submission that executor is running.
         """
-        status = self.executor_status()
-        if status.lastSeenSecondsAgo is None:
-            return "No executor attached (none seen since the server started)."
-        return (
-            f"No executor attached (last seen {seconds_describe(status.lastSeenSecondsAgo)} ago)."
+        self.presence_sweep()
+        known = [
+            executorId
+            for executorId in self._executors
+            if name is None or self._executorNames.get(executorId) == name
+        ]
+        if not known:
+            return ExecutorStatus(attached=False, name=name)
+        return self.status_build(max(known, key=lambda executorId: self._executors[executorId]))
+
+    def executors_list(self) -> ExecutorList:
+        """List every executor the store still remembers.
+
+        Returns:
+            One status per executor process, attached ones first, then
+            by name, then most recently seen.
+        """
+        self.presence_sweep()
+        statuses = [self.status_build(executorId) for executorId in self._executors]
+        statuses.sort(
+            key=lambda status: (
+                not status.attached,
+                status.name is None,
+                status.name or "",
+                status.lastSeenSecondsAgo or 0.0,
+            )
         )
+        return ExecutorList(executors=statuses)
+
+    def absence_describe(self, target: str | None = None) -> str:
+        """Describe a missing executor for a fail-fast refusal.
+
+        Args:
+            target: The name that was asked for, or None for any.
+
+        Returns:
+            That no executor, or none of that name, is attached, and
+            how long ago one was last heard from; for a name, also
+            which names are attached.
+        """
+        status = self.executor_status(target)
+        subject = f"No executor named '{target}' attached" if target else "No executor attached"
+        if status.lastSeenSecondsAgo is None:
+            reason = f"{subject} (none seen since the server started)."
+        else:
+            reason = f"{subject} (last seen {seconds_describe(status.lastSeenSecondsAgo)} ago)."
+        if target is None:
+            return reason
+        names = sorted(
+            {
+                self._executorNames.get(executorId) or "(unnamed)"
+                for executorId in self.executors_attached()
+            }
+        )
+        return f"{reason} Attached: {', '.join(names) if names else 'none'}."
 
     def busy_describe(self, record: RushRecord) -> str:
         """Describe a busy executor for a refusal.
@@ -245,8 +376,9 @@ class RushStore:
         """
         running = time.monotonic() - (record.claimedAt or record.createdAt)
         return (
-            f"Executor {record.executorId} is attached but busy with submission "
-            f"{record.submission.submissionId} (running {seconds_describe(running)})."
+            f"Executor {self.executor_describe(record.executorId or '')} is attached but busy "
+            f"with submission {record.submission.submissionId} "
+            f"(running {seconds_describe(running)})."
         )
 
     def sweep_stale(self) -> None:
@@ -273,44 +405,40 @@ class RushStore:
                 )
                 del self._records[submissionId]
 
-    def submission_create(self, command: str, cwd: str) -> RushRecord:
+    def submission_create(self, command: str, cwd: str, target: str | None = None) -> RushRecord:
         """Create a submission, or fail fast with nobody free to run it.
 
         An executor runs one submission at a time, so a submission that
-        arrives while every attached executor is running one is refused
-        with the name of what is in the way, not queued behind it.
+        arrives while every executor that could take it is running one
+        is refused with the name of what is in the way, not queued
+        behind it. With a target, only executors of that name count.
 
         Args:
             command: Command string for the executor to run.
             cwd: Working directory, passed through to the executor.
+            target: Name of the executor that must run it, or None for
+                any.
 
         Returns:
             The new record, already queued for claiming.
 
         Raises:
-            NoExecutorError: When no executor has polled recently.
-            ExecutorBusyError: When every attached executor is running
-                a submission.
+            NoExecutorError: When no executor, or none of that name,
+                has polled recently.
+            ExecutorBusyError: When every such executor is running a
+                submission.
         """
         self.sweep_stale()
-        if not self.executor_present():
-            raise NoExecutorError(self.absence_describe())
-        now = time.monotonic()
-        attached = sorted(
-            (
-                (seenAt, executorId)
-                for executorId, seenAt in self._executors.items()
-                if now - seenAt <= self.presenceWindowSeconds
-            ),
-            reverse=True,
-        )
-        running = [self.record_running(executorId) for _, executorId in attached]
+        if not self.executor_present(target):
+            raise NoExecutorError(self.absence_describe(target))
+        running = [self.record_running(executorId) for executorId in self.executors_attached(target)]
         if all(record is not None for record in running):
             raise ExecutorBusyError(self.busy_describe(running[0]))
         submission = RushSubmission(
             submissionId=uuid.uuid4().hex,
             command=command,
             cwd=cwd,
+            target=target,
         )
         record = RushRecord(submission=submission)
         self._records[submission.submissionId] = record
@@ -322,6 +450,7 @@ class RushStore:
         executorId: str,
         isDisconnected: Callable[[], Awaitable[bool]] | None = None,
         protocol: int = 1,
+        name: str | None = None,
     ) -> RushSubmission | None:
         """Claim the next pending submission, waiting if necessary.
 
@@ -337,28 +466,36 @@ class RushStore:
                 connection having dropped; None means never.
             protocol: What the executor says it speaks. From 2 up it
                 heartbeats while running and can be cancelled.
+            name: The name the executor claims under. It takes
+                submissions targeted at that name and untargeted ones;
+                None takes only untargeted ones.
 
         Returns:
             The claimed submission, or None when the wait expires or
             the connection dropped.
         """
-        self.executor_touch(executorId)
+        self.executor_register(executorId, name)
         self.sweep_stale()
         deadline = time.monotonic() + self.nextWaitSeconds
         while True:
             if isDisconnected is not None and await isDisconnected():
                 return None
-            while self._pending:
-                submissionId = self._pending.popleft()
+            # Oldest first, passing over what is addressed to someone else.
+            for submissionId in list(self._pending):
                 record = self._records.get(submissionId)
                 if record is None:
+                    self._pending.remove(submissionId)
                     continue
                 if time.monotonic() - record.createdAt > self.claimTimeoutSeconds:
                     record.streamQueue.put_nowait(
                         RushError(errors="No executor claimed in time").model_dump()
                     )
                     del self._records[submissionId]
+                    self._pending.remove(submissionId)
                     continue
+                if record.submission.target not in (None, name):
+                    continue
+                self._pending.remove(submissionId)
                 record.claimed = True
                 record.executorId = executorId
                 record.claimedAt = time.monotonic()
