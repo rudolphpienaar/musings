@@ -146,7 +146,9 @@ def test_ctrl_z_suspends_the_foreground_command_under_job_control(live_server) -
     # and a shell with a stopped job left declines to exit.
     session.send(b"kill -KILL %1; wait; echo KILLED\n")
     session.expect(r"KILLED\r\n")
-    session.send(b"exit 0\n")
+    # Shells differ on whether a first "exit" is honoured just after a job was
+    # stopped, so the session is closed from this side: the test is about ^Z.
+    session.post("hangup")
     session.finish()
     turn.join(10.0)
 
