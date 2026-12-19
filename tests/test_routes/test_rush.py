@@ -1,6 +1,11 @@
-"""Tests for rush routes: auth, validation, fail-fast, long-poll."""
+"""Tests for rush routes: auth, validation, fail-fast, long-poll, heartbeat, cancel."""
 
 from __future__ import annotations
+
+import threading
+import time
+
+import httpx
 
 
 def test_rush_requires_auth(test_client) -> None:
@@ -68,11 +73,19 @@ def test_executor_status_requires_auth(test_client) -> None:
 def test_executor_status_follows_polls(test_client, auth_headers) -> None:
     """Presence flips to attached once an executor long-polls."""
     before = test_client.get("/api/v1/rush/executor", headers=auth_headers).json()
-    assert before == {"attached": False, "lastSeenSecondsAgo": None, "executorId": None}
+    assert before == {
+        "attached": False,
+        "lastSeenSecondsAgo": None,
+        "executorId": None,
+        "busy": False,
+        "submissionId": None,
+        "busySeconds": None,
+    }
     test_client.get("/api/v1/rush/next", params={"executorId": "muse-1"}, headers=auth_headers)
     after = test_client.get("/api/v1/rush/executor", headers=auth_headers).json()
     assert after["attached"] is True
     assert after["executorId"] == "muse-1"
+    assert after["busy"] is False and after["submissionId"] is None
 
 
 def test_fail_fast_detail_says_how_long_ago(test_client, auth_headers) -> None:
@@ -80,3 +93,167 @@ def test_fail_fast_detail_says_how_long_ago(test_client, auth_headers) -> None:
     response = test_client.post("/api/v1/rush", json={"command": "ls"}, headers=auth_headers)
     assert response.status_code == 503
     assert "none seen since the server started" in response.json()["detail"]
+
+
+def test_heartbeat_and_cancel_require_auth(test_client) -> None:
+    """The two new routes are protected like every other."""
+    body = {"executorId": "e1", "submissionId": "s1"}
+    assert test_client.post("/api/v1/rush/heartbeat", json=body).status_code == 401
+    assert test_client.post("/api/v1/rush/s1/cancel").status_code == 401
+
+
+def test_heartbeat_for_a_gone_submission_is_410(test_client, auth_headers) -> None:
+    """410, not 404: a 404 is what a server without the route answers."""
+    response = test_client.post(
+        "/api/v1/rush/heartbeat",
+        json={"executorId": "e1", "submissionId": "nope"},
+        headers=auth_headers,
+    )
+    assert response.status_code == 410
+    # Even a heartbeat about nothing is a sign of life.
+    status = test_client.get("/api/v1/rush/executor", headers=auth_headers).json()
+    assert status["attached"] is True and status["executorId"] == "e1"
+
+
+def test_heartbeat_validates_its_body_and_wait(test_client, auth_headers) -> None:
+    """Both identifiers are required, and a negative wait is refused."""
+    assert (
+        test_client.post(
+            "/api/v1/rush/heartbeat", json={"executorId": "e1"}, headers=auth_headers
+        ).status_code
+        == 422
+    )
+    assert (
+        test_client.post(
+            "/api/v1/rush/heartbeat",
+            params={"wait": -1},
+            json={"executorId": "e1", "submissionId": "s1"},
+            headers=auth_headers,
+        ).status_code
+        == 422
+    )
+
+
+def test_cancel_unknown_submission_is_404(test_client, auth_headers) -> None:
+    """Cancelling what the server does not hold is a 404."""
+    assert test_client.post("/api/v1/rush/nope/cancel", headers=auth_headers).status_code == 404
+
+
+def test_submission_carries_its_id_in_a_header(test_client, auth_headers) -> None:
+    """The identifier travels in a header; the stream's lines are unchanged."""
+    test_client.get("/api/v1/rush/next", params={"executorId": "e1"}, headers=auth_headers)
+    # Nothing claims it, so the stream ends when the claim timeout does.
+    response = test_client.post("/api/v1/rush", json={"command": "ls"}, headers=auth_headers)
+    assert response.status_code == 200
+    assert len(response.headers["X-Rush-Submission-Id"]) == 32
+    assert response.json() == {"type": "error", "errors": "No executor claimed in time"}
+
+
+def test_cancel_before_a_claim_removes_the_submission(live_server) -> None:
+    """An unclaimed submission is simply withdrawn, and its stream says so."""
+    live_server.attach("e1", protocol=2)
+    submitted = live_server.submit("echo never")
+    with live_server.client() as client:
+        reply = client.post(f"/rush/{submitted.submissionId}/cancel")
+        assert reply.status_code == 200 and reply.json() == {"status": "cancelled"}
+        submitted.finish(5.0)
+        assert submitted.items == [
+            {"type": "error", "errors": "Cancelled before an executor claimed it."}
+        ]
+        # Nothing is left to claim.
+        assert client.get("/rush/next", params={"executorId": "e1"}).status_code == 204
+
+
+def test_heartbeat_parks_until_a_cancel_and_holds_presence(live_server) -> None:
+    """A parked heartbeat returns the moment a cancel is requested, and stamps presence."""
+    live_server.rushStore.presenceWindowSeconds = 1.0
+    live_server.attach("e1", protocol=2)
+    submitted = live_server.submit("sleep 60")
+    with live_server.client() as client, live_server.client() as other:
+        claimed = client.get("/rush/next", params={"executorId": "e1", "protocol": 2}).json()
+        assert claimed["submissionId"] == submitted.submissionId
+        body = {"executorId": "e1", "submissionId": claimed["submissionId"]}
+        # Heartbeats across more than one presence window: still attached, not lost.
+        for _ in range(4):
+            reply = client.post("/rush/heartbeat", params={"wait": 0.4}, json=body)
+            assert reply.status_code == 200 and reply.json() == {"cancel": False}
+        assert other.get("/rush/executor").json()["attached"] is True
+        assert not submitted.done.is_set()
+        # Another executor may not heartbeat a submission it does not hold.
+        stranger = {"executorId": "e2", "submissionId": claimed["submissionId"]}
+        assert client.post("/rush/heartbeat", json=stranger).status_code == 409
+        threading.Timer(
+            0.3, lambda: other.post(f"/rush/{claimed['submissionId']}/cancel")
+        ).start()
+        started = time.monotonic()
+        reply = client.post("/rush/heartbeat", params={"wait": 20}, json=body)
+        assert reply.json() == {"cancel": True}
+        assert time.monotonic() - started < 3
+        client.post(
+            f"/rush/{claimed['submissionId']}/result",
+            json={
+                "status": False,
+                "returncode": -15,
+                "stdout": "",
+                "stderr": "",
+                "errors": ["cancelled"],
+                "cancelled": True,
+            },
+        ).raise_for_status()
+        submitted.finish(5.0)
+        assert submitted.final["cancelled"] is True
+        # Answered: the heartbeat and the cancel both say it is over.
+        assert client.post("/rush/heartbeat", json=body).status_code == 410
+        assert other.post(f"/rush/{claimed['submissionId']}/cancel").status_code == 404
+
+
+def test_cancel_unanswered_within_grace_ends_the_stream(live_server) -> None:
+    """An executor that was told and never answers does not hold the submitter forever."""
+    live_server.rushStore.cancelGraceSeconds = 0.5
+    live_server.attach("e1", protocol=2)
+    submitted = live_server.submit("sleep 60")
+    with live_server.client() as client:
+        claimed = client.get("/rush/next", params={"executorId": "e1", "protocol": 2}).json()
+        reply = client.post(f"/rush/{claimed['submissionId']}/cancel")
+        assert reply.json() == {"status": "cancelling"}
+        # Asking twice changes nothing.
+        assert client.post(f"/rush/{claimed['submissionId']}/cancel").json() == {"status": "cancelling"}
+        submitted.finish(6.0)
+        assert submitted.final["type"] == "error"
+        assert "did not confirm within 0s" in submitted.final["errors"]
+        # The command may still be running, so the executor is still busy.
+        assert client.get("/rush/executor").json()["busy"] is True
+
+
+def test_submitter_leaving_does_not_stop_the_command(live_server) -> None:
+    """A dropped submitter changes nothing for the executor: its posts are still taken."""
+    live_server.attach("e1", protocol=2)
+    timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+    with live_server.client() as client:
+        leaving = live_server.client(timeout)
+        stream = leaving.stream("POST", "/rush", json={"command": "sleep 60", "cwd": ""})
+        response = stream.__enter__()
+        submissionId = response.headers["X-Rush-Submission-Id"]
+        claimed = client.get("/rush/next", params={"executorId": "e1", "protocol": 2}).json()
+        assert claimed["submissionId"] == submissionId
+        stream.__exit__(None, None, None)
+        leaving.close()
+        deadline = time.monotonic() + 5.0
+        while not live_server.rushStore._records[submissionId].streamClosed:
+            assert time.monotonic() < deadline, "the server did not notice the submitter leave"
+            time.sleep(0.05)
+        body = {"executorId": "e1", "submissionId": submissionId}
+        assert client.post("/rush/heartbeat", json=body).json() == {"cancel": False}
+        assert (
+            client.post(
+                f"/rush/{submissionId}/chunk", json={"stream": "stdout", "data": "unread"}
+            ).status_code
+            == 202
+        )
+        assert client.get("/rush/executor").json()["busy"] is True
+        client.post(
+            f"/rush/{submissionId}/result",
+            json={"status": True, "returncode": 0, "stdout": "unread", "stderr": ""},
+        ).raise_for_status()
+        assert client.get("/rush/executor").json()["busy"] is False
+        assert submissionId not in live_server.rushStore._records

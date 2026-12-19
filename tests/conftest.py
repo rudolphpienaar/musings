@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Generator
+import socket
+import threading
+import time
+from collections.abc import Callable, Generator
+from dataclasses import dataclass, field
+from pathlib import Path
 
+import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 os.environ["MUSINGS_TOKEN"] = "test-token-123"
@@ -65,3 +73,226 @@ def settings() -> object:
         The settings instance.
     """
     return settings_get()
+
+
+TEST_TOKEN = "test-token-123"
+
+
+@dataclass
+class Submitted:
+    """One ``POST /rush`` made from a thread, collected as it streams.
+
+    Attributes:
+        status: HTTP status of the response, once known.
+        detail: The refusal reason for a non-200 response.
+        submissionId: Value of the ``X-Rush-Submission-Id`` header.
+        items: Stream items received so far, in order.
+        accepted: Set once the status line and headers have arrived.
+        done: Set once the stream has ended.
+    """
+
+    status: int | None = None
+    detail: str | None = None
+    submissionId: str | None = None
+    items: list[dict] = field(default_factory=list)
+    accepted: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+
+    @property
+    def final(self) -> dict:
+        """The item that closed the stream."""
+        return self.items[-1]
+
+    @property
+    def stdout(self) -> str:
+        """Standard output received as chunks."""
+        return "".join(item["data"] for item in self.items if item.get("stream") == "stdout")
+
+    def finish(self, limit: float = 20.0) -> "Submitted":
+        """Wait for the stream to end.
+
+        Args:
+            limit: Seconds to wait before failing the test.
+
+        Returns:
+            This object, for chaining.
+        """
+        assert self.done.wait(limit), "the /rush stream did not end in time"
+        return self
+
+    def stdout_await(self, limit: float = 10.0) -> str:
+        """Wait for the first line of standard output.
+
+        Args:
+            limit: Seconds to wait before failing the test.
+
+        Returns:
+            The first line, without its newline.
+        """
+        deadline = time.monotonic() + limit
+        while "\n" not in self.stdout:
+            assert time.monotonic() < deadline, "the command printed nothing in time"
+            time.sleep(0.02)
+        return self.stdout.splitlines()[0]
+
+
+@dataclass
+class LiveServer:
+    """A musings server on a loopback port, with its rendezvous store in reach.
+
+    The in-process test client buffers a response until the app has
+    finished it, so nothing that depends on a stream being open, a
+    long-poll being parked or two requests overlapping can be tested
+    through it. This is the real server, reached with real clients.
+
+    Attributes:
+        url: Base URL including ``/api/v1``.
+        rushStore: The server's rendezvous store, for shortening its
+            windows and for looking at its records.
+    """
+
+    url: str
+    rushStore: RushStore
+
+    def client(self, timeout: float | httpx.Timeout = 30.0) -> httpx.Client:
+        """Build an authenticated client for this server.
+
+        Args:
+            timeout: httpx timeout.
+
+        Returns:
+            A new client; the caller closes it or lets the test end.
+        """
+        return httpx.Client(
+            base_url=self.url,
+            headers={"Authorization": f"Bearer {TEST_TOKEN}"},
+            timeout=timeout,
+            trust_env=False,
+        )
+
+    def submit(self, command: str, cwd: str = "") -> Submitted:
+        """Post a command from a thread and collect its stream.
+
+        Args:
+            command: Command for the executor.
+            cwd: Working directory, as submitted.
+
+        Returns:
+            The collecting object; ``accepted`` is already set.
+        """
+        submitted = Submitted()
+
+        def run() -> None:
+            try:
+                timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+                with self.client(timeout) as client, client.stream(
+                    "POST", "/rush", json={"command": command, "cwd": cwd}
+                ) as response:
+                    submitted.status = response.status_code
+                    submitted.submissionId = response.headers.get("X-Rush-Submission-Id")
+                    if response.status_code != 200:
+                        response.read()
+                        submitted.detail = response.json().get("detail")
+                        submitted.accepted.set()
+                        return
+                    submitted.accepted.set()
+                    for line in response.iter_lines():
+                        if line:
+                            submitted.items.append(json.loads(line))
+            finally:
+                submitted.accepted.set()
+                submitted.done.set()
+
+        submitted.thread = threading.Thread(target=run, daemon=True)
+        submitted.thread.start()
+        assert submitted.accepted.wait(10.0), "POST /rush was not answered in time"
+        return submitted
+
+    def attach(self, executorId: str, protocol: int | None = None) -> None:
+        """Make an executor present, as one empty long-poll does.
+
+        Args:
+            executorId: Executor identifier.
+            protocol: Protocol to announce, or None to say nothing, as
+                the first executor did.
+        """
+        params: dict[str, str | int] = {"executorId": executorId}
+        if protocol is not None:
+            params["protocol"] = protocol
+        with self.client() as client:
+            assert client.get("/rush/next", params=params).status_code == 204
+
+    def serve(
+        self, executorId: str, execute: Callable[[httpx.Client, dict], None], protocol: int | None = 2
+    ) -> threading.Thread:
+        """Run one executor turn in a thread: claim a submission, then execute it.
+
+        Args:
+            executorId: Executor identifier.
+            execute: Called with a client and the claimed submission.
+            protocol: Protocol to announce on the claim, or None.
+
+        Returns:
+            The thread, which ends when the submission has been executed.
+        """
+        params: dict[str, str | int] = {"executorId": executorId}
+        if protocol is not None:
+            params["protocol"] = protocol
+
+        def run() -> None:
+            with self.client(35.0) as client:
+                deadline = time.monotonic() + 20.0
+                while time.monotonic() < deadline:
+                    response = client.get("/rush/next", params=params)
+                    if response.status_code == 200:
+                        execute(client, response.json())
+                        return
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+
+@pytest.fixture
+def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
+    """Yield a real musings server on a loopback port, with fresh stores.
+
+    Args:
+        tmp_path: Pytest temporary directory, used as the file base.
+
+    Yields:
+        The running server.
+    """
+    rushStore = RushStore(
+        presenceWindowSeconds=60.0,
+        claimTimeoutSeconds=5.0,
+        nextWaitSeconds=0.3,
+        cancelGraceSeconds=15.0,
+    )
+    jobStore = JobStore()
+    messageStore = MessageStore()
+    fileStore = FileStore(tmp_path)
+    app = app_create()
+    app.dependency_overrides[store_get] = lambda: jobStore
+    app.dependency_overrides[message_store_get] = lambda: messageStore
+    app.dependency_overrides[file_store_get] = lambda: fileStore
+    app.dependency_overrides[rush_store_get] = lambda: rushStore
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while not server.started:
+        assert time.monotonic() < deadline, "the live server did not start"
+        time.sleep(0.02)
+    try:
+        yield LiveServer(url=f"http://127.0.0.1:{port}/api/v1", rushStore=rushStore)
+    finally:
+        server.should_exit = True
+        thread.join(10.0)
+        app.dependency_overrides.clear()

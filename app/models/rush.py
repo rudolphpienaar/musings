@@ -4,6 +4,11 @@ The ``/rush`` contract pairs one submitter POST with one attached
 executor. The submitter's request stays open while the executor runs
 the command; output arrives as JSON lines, and the final line is the
 execution envelope. See ``docs/comms.adoc`` for the full contract.
+
+The contract is versioned by what the executor says of itself. An
+executor that claims with ``protocol=2`` heartbeats while it runs a
+submission and honours a cancel; one that says nothing is protocol 1,
+the executor as first shipped, and is served exactly as it always was.
 """
 
 from __future__ import annotations
@@ -68,6 +73,9 @@ class RushResult(BaseModel):
         errors: Why a failed run failed, in words.
         truncated: True when output was capped by the executor.
         durationSeconds: How long the command ran.
+        cancelled: True when the command was stopped on request before
+            it ended. Absent from a protocol 1 executor, which cannot
+            cancel, and so False.
     """
 
     type: Literal["result"] = "result"
@@ -78,6 +86,7 @@ class RushResult(BaseModel):
     errors: list[str] = []
     truncated: bool = False
     durationSeconds: float = 0.0
+    cancelled: bool = False
 
 
 class RushError(BaseModel):
@@ -111,8 +120,55 @@ class ExecutorStatus(BaseModel):
             executor, or None when none has polled this run.
         executorId: Identifier of the most recently seen executor, or
             None when none has polled this run.
+        busy: True when that executor is attached and running a
+            submission, so that a new one would be refused.
+        submissionId: The submission it is running, or None when idle.
+        busySeconds: How long it has been running that submission, or
+            None when idle.
     """
 
     attached: bool
     lastSeenSecondsAgo: float | None = None
     executorId: str | None = None
+    busy: bool = False
+    submissionId: str | None = None
+    busySeconds: float | None = None
+
+
+class RushHeartbeat(BaseModel):
+    """An executor's sign of life while it runs a submission.
+
+    Attributes:
+        executorId: The executor sending it.
+        submissionId: The submission it is running.
+    """
+
+    executorId: str = Field(min_length=1)
+    submissionId: str = Field(min_length=1)
+
+
+class RushHeartbeatReply(BaseModel):
+    """What the server tells a heartbeating executor.
+
+    Attributes:
+        cancel: True when the submitter asked for the submission to be
+            stopped; the executor kills the command and posts its
+            envelope.
+    """
+
+    cancel: bool = False
+
+
+class RushCancelReply(BaseModel):
+    """The outcome of a cancel request.
+
+    Attributes:
+        status: ``cancelled`` when the submission had not been claimed
+            and is now gone; ``cancelling`` when the executor running
+            it has been told and its envelope will close the stream;
+            ``unconfirmed`` when a protocol 1 executor is running it,
+            which cannot be told, so the stream is closed with an error
+            and the command may still be running.
+    """
+
+    status: Literal["cancelled", "cancelling", "unconfirmed"]
