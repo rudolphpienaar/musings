@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import re
 import shutil
 import sys
@@ -39,11 +40,19 @@ def host(
     clamp: bool = False,
     turns: int = 1,
     pollSeconds: float = 20.0,
+    streams: bool = True,
 ):
-    """Attach a current executor and serve ``turns`` submissions, sessions included."""
+    """Attach a current executor and serve ``turns`` submissions, sessions included.
+
+    With ``streams`` False the executor is shown a submission without the
+    server's offer of streamed routes, as an older server would send it,
+    and so serves the session with a request per piece.
+    """
     live.attach(executorId, protocol=3)
 
     def execute(client: httpx.Client, submission: dict) -> None:
+        if not streams:
+            submission = {key: value for key, value in submission.items() if key != "streams"}
         with live.client(35.0) as second:
             submission_execute(
                 client,
@@ -295,9 +304,11 @@ def test_long_running_command_interrupted_midway(live_server) -> None:
     turn.join(10.0)
 
 
-def test_session_keeps_the_executor_busy_and_attached(live_server) -> None:
+def test_session_keeps_the_executor_busy_and_attached(live_server, monkeypatch) -> None:
     """A session occupies its executor like a command, and holds its presence with no heartbeat."""
     live_server.rushStore.presenceWindowSeconds = 1.0
+    # The events stream renews presence at each keepalive, so it must beat the window.
+    monkeypatch.setattr("app.api.v1.routes.rush_sessions.STREAM_KEEPALIVE_SECONDS", 0.3)
     turn = host(live_server, pollSeconds=0.3)
     session = live_server.session_open()
     session.send(b"echo UP\n")
@@ -321,7 +332,9 @@ def test_session_obeys_the_executors_directory_rules(live_server, tmp_path: Path
     (tmp_path / "inside").mkdir()
     turn = host(live_server, baseDir=str(tmp_path), clamp=True, turns=3)
     escaped = live_server.session_open(cwd="/etc").finish()
-    assert escaped["returncode"] is None and escaped["errors"] == ["Working directory escapes base."]
+    assert escaped["returncode"] is None and escaped["errors"] == [
+        "Working directory escapes base."
+    ]
     missing = live_server.session_open(cwd="nowhere").finish()
     assert missing["errors"] == [f"No such directory: {tmp_path / 'nowhere'}"]
     inside = live_server.session_open(command="pwd", cwd="inside")
@@ -432,3 +445,178 @@ def test_pty_session_reports_a_program_that_cannot_start(tmp_path: Path) -> None
         pass
     assert session.wait() != 0
     session.hangup()
+
+
+def routes_record(monkeypatch) -> list[str]:
+    """Record the name of each session route the store is reached through."""
+    from app.services.rush_store import RushStore
+
+    seen: list[str] = []
+    for name in ("session_events_since", "session_events_wait"):
+        original = getattr(RushStore, name)
+
+        async def wrapped(self, *args, _original=original, _name=name, **kwargs):
+            seen.append(_name)
+            return await _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(RushStore, name, wrapped)
+    return seen
+
+
+def test_a_session_is_carried_on_streams_when_the_server_offers_them(
+    live_server, monkeypatch
+) -> None:
+    """Offered streams, the executor listens on the events stream and never long-polls."""
+    seen = routes_record(monkeypatch)
+    turn = host(live_server)
+    session = live_server.session_open()
+    session.send(b"echo STREAMED-$((6*7))\n")
+    session.expect(r"STREAMED-42")
+    session.send(b"exit 3\n")
+    assert session.finish()["returncode"] == 3
+    turn.join(10.0)
+    assert "session_events_since" in seen and "session_events_wait" not in seen
+
+
+def test_a_session_without_the_offer_uses_a_request_per_piece(live_server, monkeypatch) -> None:
+    """Against a server that does not offer streams the same executor long-polls, as before."""
+    seen = routes_record(monkeypatch)
+    turn = host(live_server, streams=False, pollSeconds=0.3)
+    session = live_server.session_open()
+    session.send(b"echo CLASSIC-$((6*7))\n")
+    session.expect(r"CLASSIC-42")
+    session.resize(40, 120)
+    session.send(b"stty size\n")
+    session.expect(r"40 120")
+    session.send(b"exit 4\n")
+    assert session.finish()["returncode"] == 4
+    turn.join(10.0)
+    assert "session_events_wait" in seen and "session_events_since" not in seen
+
+
+def test_streamed_session_carries_resize_hangup_and_signal_exit(live_server) -> None:
+    """Every kind of event crosses the stream, and a hangup's exit comes back on the upload."""
+    turn = host(live_server)
+    session = live_server.session_open()
+    session.resize(33, 111)
+    session.send(b"stty size; echo READY\n")
+    session.expect(r"33 111")
+    session.expect(r"READY")
+    assert session.post("hangup").status_code == 202
+    ended = session.finish()
+    assert ended["returncode"] is not None
+    turn.join(10.0)
+    assert not turn.is_alive()
+
+
+class FakeTerminal:
+    """Stands in for a PtySession: records what the relay does to it."""
+
+    def __init__(self) -> None:
+        self.written: list[bytes] = []
+        self.resized: list[tuple[int, int]] = []
+        self.closed = threading.Event()
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+
+    def resize(self, rows: int, cols: int) -> None:
+        self.resized.append((rows, cols))
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def line(**fields: object) -> bytes:
+    """One JSON line of an events stream."""
+    return json.dumps(fields).encode() + b"\n"
+
+
+def keys(text: bytes) -> str:
+    """Base64 of some typed bytes, as the wire carries them."""
+    return base64.b64encode(text).decode("ascii")
+
+
+def relay_build(handler, terminal: FakeTerminal) -> rush_pty.SessionRelay:
+    """A relay talking to a scripted server, with streams on."""
+    client = httpx.Client(base_url="http://server.invalid", transport=httpx.MockTransport(handler))
+    return rush_pty.SessionRelay(client, client, "exec-1", "s1", terminal, streams=True)
+
+
+def test_events_stream_that_is_cut_is_reopened_from_the_last_event() -> None:
+    """A stream ending without ``end`` is reopened with ``after``; no event is applied twice."""
+    asked: list[str] = []
+    bodies = [
+        line(type="input", seq=1, data=keys(b"a")) + line(type="input", seq=2, data=keys(b"b")),
+        line(type="keepalive") + line(type="resize", seq=3, rows=9, cols=9) + line(type="end"),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["after"])
+        return httpx.Response(200, content=bodies[len(asked) - 1])
+
+    terminal = FakeTerminal()
+    relay = relay_build(handler, terminal)
+    assert relay.events_stream() is True
+    assert asked == ["0", "2"]
+    assert terminal.written == [b"a", b"b"]
+    assert terminal.resized == [(9, 9)]
+
+
+def test_events_stream_applies_a_hangup_by_closing_the_terminal() -> None:
+    """A hangup event closes the terminal, and ``end`` finishes the stream."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=line(type="hangup", seq=1) + line(type="end"))
+
+    terminal = FakeTerminal()
+    assert relay_build(handler, terminal).events_stream() is True
+    assert terminal.closed.is_set()
+
+
+def test_events_stream_gives_up_after_repeated_failures(monkeypatch) -> None:
+    """Three failures in a row with nothing received hand the session back to long-polling."""
+    monkeypatch.setattr(rush_pty, "RETRY_SECONDS", 0.01)
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(502)
+
+    assert relay_build(handler, FakeTerminal()).events_stream() is False
+    assert len(calls) == rush_pty.STREAM_FAILURE_LIMIT
+
+
+def test_events_stream_failures_do_not_add_up_across_good_lines(monkeypatch) -> None:
+    """A line received resets the count: a stream cut now and then is not given up."""
+    monkeypatch.setattr(rush_pty, "RETRY_SECONDS", 0.01)
+    served: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        served.append(1)
+        if len(served) <= 5:
+            return httpx.Response(200, content=line(type="input", seq=len(served), data=keys(b"x")))
+        return httpx.Response(200, content=line(type="end"))
+
+    terminal = FakeTerminal()
+    assert relay_build(handler, terminal).events_stream() is True
+    assert terminal.written == [b"x"] * 5
+
+
+def test_events_stream_treats_a_gone_session_as_over() -> None:
+    """410 on opening means the session ended: finished, with no fallback."""
+    relay = relay_build(lambda request: httpx.Response(410), FakeTerminal())
+    assert relay.events_stream() is True
+
+
+def test_terminal_read_times_out_while_open_and_silent(tmp_path: Path) -> None:
+    """A read with a timeout returns None when nothing was produced, and bytes when something was."""
+    session = PtySession(
+        ["/bin/sh", "-c", "sleep 0.6; echo LATE"], cwd=str(tmp_path), rows=24, cols=80
+    )
+    assert session.read(0.1) is None
+    seen = b""
+    while (chunk := session.read(5.0)) not in (b"", None):
+        seen += chunk
+    session.wait()
+    assert b"LATE" in seen

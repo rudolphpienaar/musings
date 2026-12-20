@@ -89,6 +89,10 @@ class RushSubmission(BaseModel):
         rows: Terminal height for a session, else None.
         cols: Terminal width for a session, else None.
         term: Terminal type for a session, else None.
+        streams: True on a session when this server offers the streamed
+            session routes, so an executor that knows them (protocol 4)
+            can use them without first asking. An older executor ignores
+            the field and uses the request-per-piece routes.
     """
 
     submissionId: str
@@ -99,6 +103,7 @@ class RushSubmission(BaseModel):
     rows: int | None = None
     cols: int | None = None
     term: str | None = None
+    streams: bool = False
 
 
 class RushChunk(BaseModel):
@@ -316,6 +321,28 @@ class SessionEvent(BaseModel):
     cols: int | None = None
 
 
+class SessionStreamLine(BaseModel):
+    """One line of the executor's events stream.
+
+    Attributes:
+        type: ``input``, ``resize`` or ``hangup`` for an event from the
+            submitter; ``keepalive`` for a line that only shows the stream
+            is alive; ``end`` as the last line, when the session is over.
+        seq: Position of an event in the session, from 1. An executor
+            that loses the stream reopens it with ``after`` set to the
+            last one it received. None on ``keepalive`` and ``end``.
+        data: Base64 bytes of an ``input`` event.
+        rows: Height of a ``resize`` event.
+        cols: Width of a ``resize`` event.
+    """
+
+    type: Literal["input", "resize", "hangup", "keepalive", "end"]
+    seq: int | None = None
+    data: str | None = None
+    rows: int | None = None
+    cols: int | None = None
+
+
 class SessionEvents(BaseModel):
     """What an executor's events long-poll returns.
 
@@ -340,6 +367,33 @@ class SessionExit(BaseModel):
     returncode: int | None
     signal: int | None = None
     errors: list[str] = []
+
+
+class SessionUploadLine(BaseModel):
+    """One line of the executor's streamed output.
+
+    Exactly one field is set on a meaningful line. A line with neither
+    is a keepalive.
+
+    Attributes:
+        data: Base64 bytes the terminal produced.
+        exit: How the terminal ended; the last line of the stream.
+    """
+
+    data: str | None = None
+    exit: SessionExit | None = None
+
+
+class SessionUploadReply(BaseModel):
+    """What the server answers when a streamed output body ends.
+
+    Attributes:
+        pieces: How many pieces of output it relayed.
+        exited: Whether the body carried the exit line.
+    """
+
+    pieces: int
+    exited: bool
 
 
 class SessionExitLine(SessionExit):

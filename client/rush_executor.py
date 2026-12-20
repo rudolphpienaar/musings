@@ -25,8 +25,10 @@ escapes it. The server never judges directories; this is where that
 decision lives, on the disk it concerns.
 
 A submission may also be a terminal session, which this executor hosts
-because it claims with protocol 3: a shell in a pseudo-terminal, with
-bytes relayed both ways until it exits. ``client.rush_pty`` does that;
+because it claims with protocol 3 or above: a shell in a pseudo-terminal,
+with bytes relayed both ways until it exits. It claims with protocol 4,
+which adds carrying a session on two long-lived streams when the server
+offers them. ``client.rush_pty`` does that;
 the working-directory rules, clamp included, are the same.
 
 An executor may be given a name, with ``--name`` or
@@ -72,7 +74,7 @@ ERROR_BACKOFF_SECONDS = 10.0
 # What this executor tells the server it speaks on every claim: from 2 up
 # the server expects a heartbeat while a submission runs and may cancel it;
 # from 3 up it may be handed a terminal session.
-PROTOCOL = 3
+PROTOCOL = 4
 HEARTBEAT_WAIT_SECONDS = 20.0
 HEARTBEAT_RETRY_SECONDS = 2.0
 HEARTBEAT_JOIN_SECONDS = 2.0
