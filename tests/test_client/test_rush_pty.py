@@ -22,7 +22,8 @@ import httpx
 import pytest
 
 from client.rush_executor import submission_execute
-from client.rush_pty import PtySession, shell_argv
+from client import rush_pty
+from client.rush_pty import PtySession, shell_argv, shell_find, shell_usable
 from tests.processes import process_awaitGone, process_isGone
 
 CTRL_C = b"\x03"
@@ -331,11 +332,97 @@ def test_session_obeys_the_executors_directory_rules(live_server, tmp_path: Path
 
 def test_shell_argv_uses_the_users_shell(monkeypatch) -> None:
     """No command means an interactive shell; a command is run by that shell."""
-    monkeypatch.setenv("SHELL", "/bin/zsh")
+    monkeypatch.setattr(rush_pty, "shell_find", lambda: "/bin/zsh")
     assert shell_argv("") == ["/bin/zsh", "-i"]
     assert shell_argv("vi x") == ["/bin/zsh", "-c", "vi x"]
-    monkeypatch.delenv("SHELL")
-    assert shell_argv("") == ["/bin/sh", "-i"]
+
+
+def shell_make(directory: Path, name: str, executable: bool = True) -> str:
+    """Create a stand-in shell file and return its path."""
+    path = directory / name
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755 if executable else 0o644)
+    return str(path)
+
+
+def test_shell_find_prefers_the_environment(tmp_path: Path, monkeypatch) -> None:
+    """A usable SHELL wins over the account's login shell."""
+    fromEnv = shell_make(tmp_path, "envshell")
+    monkeypatch.setenv("SHELL", fromEnv)
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: shell_make(tmp_path, "loginshell"))
+    assert shell_find() == fromEnv
+
+
+def test_shell_find_uses_the_login_shell_when_the_environment_has_none(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A daemon started without SHELL gets the account's login shell, as sshd gives."""
+    fromLogin = shell_make(tmp_path, "loginshell")
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: fromLogin)
+    assert shell_find() == fromLogin
+
+
+def test_shell_find_skips_a_shell_that_is_not_there(tmp_path: Path, monkeypatch) -> None:
+    """A SHELL naming a missing or non-executable file is passed over."""
+    fromLogin = shell_make(tmp_path, "loginshell")
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: fromLogin)
+    monkeypatch.setenv("SHELL", str(tmp_path / "gone"))
+    assert shell_find() == fromLogin
+    monkeypatch.setenv("SHELL", shell_make(tmp_path, "notexec", executable=False))
+    assert shell_find() == fromLogin
+
+
+def test_shell_find_prefers_bash_to_sh_for_an_account_that_refuses_logins(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A service account with nologin still gets bash when bash is installed."""
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: shell_make(tmp_path, "nologin"))
+    bash = shell_make(tmp_path, "bash")
+    monkeypatch.setattr(rush_pty.shutil, "which", lambda name: bash if name == "bash" else None)
+    assert shell_find() == bash
+
+
+def test_shell_find_falls_back_to_sh(tmp_path: Path, monkeypatch) -> None:
+    """With nothing better on the machine the shell is /bin/sh."""
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: "")
+    monkeypatch.setattr(rush_pty.shutil, "which", lambda name: None)
+    assert shell_find() == "/bin/sh"
+
+
+def test_shell_usable_refuses_login_placeholders(tmp_path: Path) -> None:
+    """nologin and false are not shells to work in, even when executable."""
+    assert not shell_usable(shell_make(tmp_path, "nologin"))
+    assert not shell_usable(shell_make(tmp_path, "false"))
+    assert not shell_usable("")
+    assert shell_usable(shell_make(tmp_path, "zsh"))
+
+
+def test_login_shell_is_read_from_the_password_database(monkeypatch) -> None:
+    """The login shell is the account's own entry, and absent when there is no entry."""
+    assert rush_pty.loginShell_read() == rush_pty.pwd.getpwuid(rush_pty.os.getuid()).pw_shell
+
+    def entry_missing(uid: int) -> None:
+        raise KeyError(uid)
+
+    monkeypatch.setattr(rush_pty.pwd, "getpwuid", entry_missing)
+    assert rush_pty.loginShell_read() == ""
+
+
+def test_a_session_without_shell_in_the_environment_runs_the_login_shell(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """End to end: SHELL unset, the terminal runs the chosen shell and exports it as SHELL."""
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(rush_pty, "loginShell_read", lambda: "/bin/sh")
+    session = PtySession(shell_argv("echo SHELL_IS=$SHELL"), cwd=str(tmp_path), rows=24, cols=80)
+    seen = b""
+    while chunk := session.read():
+        seen += chunk
+    session.wait()
+    assert b"SHELL_IS=/bin/sh" in seen
 
 
 def test_pty_session_reports_a_program_that_cannot_start(tmp_path: Path) -> None:
