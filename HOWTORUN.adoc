@@ -56,6 +56,8 @@ For a persistent setup, copy `.env.example` to `.env` and fill it in. Never comm
 musings-server
 ----
 
+Before it serves, the server prints a banner on stderr: the name in figlet lettering, then one line with the running version, the git revision in parentheses when the server runs from a checkout, the address it listens on, and `poller: in process` when `--with-poller` is in effect. A start that is refused prints only its error.
+
 Then visit:
 
 * API root: http://127.0.0.1:8000

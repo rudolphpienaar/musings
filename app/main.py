@@ -40,11 +40,13 @@ import asyncio
 import logging
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -226,6 +228,85 @@ def poller_thread_start(port: int, scheme: str) -> threading.Thread:
     return thread
 
 
+SPLASH_ART: str = r"""
+                         _
+   ____ ___  __  _______(_)___  ____ ______
+  / __ `__ \/ / / / ___/ / __ \/ __ `/ ___/
+ / / / / / / /_/ (__  ) / / / / /_/ (__  )
+/_/ /_/ /_/\__,_/____/_/_/ /_/\__, /____/
+                             /____/
+"""
+
+
+REVISION_TIMEOUT_SECONDS: float = 2.0
+
+
+def revision_read(checkout: Path | None = None) -> str | None:
+    """Read the short git revision of the checkout the server runs from.
+
+    The banner shows it so that a server run from a working tree, as an
+    editable install is, says exactly which commit it is serving.
+
+    Args:
+        checkout: Directory to ask git about; None means the directory
+            holding this package's source.
+
+    Returns:
+        The abbreviated commit hash of ``HEAD``, or None when the source is
+        not inside a git checkout, git is not installed, or git does not
+        answer within ``REVISION_TIMEOUT_SECONDS``.
+
+    Example:
+        >>> revision_read(Path("/"))  # doctest: +SKIP
+    """
+    directory: Path = checkout if checkout is not None else Path(__file__).resolve().parent
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=REVISION_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision: str = completed.stdout.strip()
+    if completed.returncode != 0 or not revision:
+        return None
+    return revision
+
+
+def splash_render(version: str, address: str, withPoller: bool, revision: str | None = None) -> str:
+    """Build the banner the server prints once, before it starts serving.
+
+    The name is the ``slant`` figlet font, kept here as a literal so the
+    banner needs no figlet library at run time.
+
+    Args:
+        version: Version of the running service, as in ``app.__version__``.
+        address: Where the server is about to listen, as ``scheme://host:port``.
+        withPoller: True when a job poller runs inside this process, which
+            makes this host an execution target and is worth saying up front.
+        revision: Short git revision of the running source, shown in
+            parentheses after the version; None leaves it out.
+
+    Returns:
+        The banner: the name in figlet lettering, then one line with the
+        version, the revision if known, and the listening address, with no
+        trailing newline.
+
+    Example:
+        >>> banner = splash_render("0.3.0", "http://127.0.0.1:8000", False, "3dedc75")
+        >>> banner.splitlines()[-1]
+        '  version 0.3.0 (3dedc75)   listening on http://127.0.0.1:8000'
+    """
+    release: str = version if revision is None else f"{version} ({revision})"
+    detail = f"  version {release}   listening on {address}"
+    if withPoller:
+        detail += "   poller: in process"
+    return f"{SPLASH_ART.strip(chr(10))}\n\n{detail}"
+
+
 def server_run(argv: list[str] | None = None) -> None:
     """Run the musings server with uvicorn.
 
@@ -279,4 +360,8 @@ def server_run(argv: list[str] | None = None) -> None:
     if args.with_poller:
         poller_thread_start(port, scheme)
     tlsKwargs = tlsConfig.uvicornKwargs_get() if tlsConfig is not None else {}
+    banner = splash_render(
+        __version__, f"{scheme}://{host}:{port}", args.with_poller, revision_read()
+    )
+    print(f"\n{banner}\n", file=sys.stderr, flush=True)
     uvicorn.run(app, host=host, port=port, **tlsKwargs)

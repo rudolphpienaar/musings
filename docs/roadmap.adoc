@@ -26,13 +26,14 @@
 * Communication contracts documented in `docs/comms.adoc`.
 * ChRONOS Python style throughout; ruff-clean; 31 tests.
 
-== Since v0.2.1 -- done, unreleased
+== v0.3.0 -- done
 
 * `rush` busy state, heartbeat and cancel (issue #2, stages 1 to 3): an executor stays attached while a command runs and reports `busy` with the submission it is running; a second submission is refused with a 409; `POST /rush/{submissionId}/cancel` stops a command, and Ctrl-C in `rush` maps to it; each command runs in its own process group, stopped as a group on cancel and on timeout, which needed `newSession` and `cancel` in hostlib 1.4. The executor shipped in 0.2.1 is still served unchanged, as protocol 1.
 * `rush` named targets (issue #4): `musings-rush-executor --name` and `MUSINGS_RUSH_EXECUTOR_NAME`; an optional `target` on `POST /rush`; a named executor takes its own and untargeted work, an unnamed one only untargeted; presence, 503 and 409 per name; `GET /rush/executors`; `rush <name>`, `rush --list`, and bare `rush` using the one attached executor or listing several. This settles the executor-selection point left open in `docs/comms.adoc`.
 * `rush` terminal sessions (issue #4): a pseudo-terminal per session on the executor, with the shell as session leader; input, resize and hangup as ordered events over a long-poll, output as a stream; Ctrl-C, Ctrl-Z, Ctrl-\ and Ctrl-D as bytes for the far terminal to act on; the exit status back; hangup on request or when the submitter goes away. `rush` at a terminal is a session, with `~.` as the local escape; `rush --line` and non-terminal use keep line mode. Protocol 3; older executors are never handed a session and `rush` falls back to line mode on them.
+* `musings-server` prints a banner before it serves: the name in figlet lettering, the version, the git revision when run from a checkout, the listening address, and whether a poller runs in process.
 
-== v0.3.0 -- ChRIS wrapper and hosted-ChRIS poll mode
+== Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
 * Thin `pl-musings` plugin (chris_plugin): server mode -- start the service with the plugin output directory as base directory, block until terminate, exit so the DAG continues.
