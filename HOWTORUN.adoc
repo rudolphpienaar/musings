@@ -75,6 +75,14 @@ The server alone only relays: it queues jobs, stores messages, and writes `/save
 musings-server --with-poller
 ----
 
+How much the console says is set with `--log-level`:
+
+----
+musings-server --log-level quiet
+----
+
+`info`, the default, logs one line per request, the empty long-polls (204) included, since those are how an attached executor or poller shows it is still there. `quiet` drops the per-request lines and everything else below a warning, leaving the banner, uvicorn's start and stop lines, warnings and errors. `debug` adds the debug output of uvicorn, of `httpx` and of musings itself. At `info` and `quiet` the `httpx` request line of the in-process poller is left out, because uvicorn already logs the same request from the server's side.
+
 Listening beyond loopback over plain `http` is refused: the bearer token would cross the network in the clear. Either make the service `https` (next section) or state the acceptance with `musings-server --public --insecure`.
 
 == 2a. TLS with a private CA

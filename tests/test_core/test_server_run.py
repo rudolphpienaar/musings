@@ -5,13 +5,22 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
+import logging
 import subprocess
 
 import pytest
 
 from app.core.config import settings_get
 from app import __version__
-from app.main import SPLASH_ART, pollerUrl_derive, revision_read, server_run, splash_render
+from app.main import (
+    LOG_PLANS,
+    SPLASH_ART,
+    logging_apply,
+    pollerUrl_derive,
+    revision_read,
+    server_run,
+    splash_render,
+)
 
 
 @pytest.fixture
@@ -244,3 +253,82 @@ def test_revision_is_none_when_git_does_not_answer(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("app.main.subprocess.run", run_hang)
     assert revision_read() is None
+
+
+@pytest.fixture
+def logging_levels() -> Generator[None, None, None]:
+    """Put the root and httpx logger levels back after a test changes them."""
+    root = logging.getLogger()
+    httpxLogger = logging.getLogger("httpx")
+    saved = (root.level, httpxLogger.level)
+    yield
+    root.setLevel(saved[0])
+    httpxLogger.setLevel(saved[1])
+
+
+def test_default_log_level_is_info_with_request_lines(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    logging_levels: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no flag the server logs each request, and httpx does not repeat the poller's."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    server_run([])
+    assert uvicorn_calls[0]["log_level"] == "info"
+    assert uvicorn_calls[0]["access_log"] is True
+    assert logging.getLogger().level == logging.INFO
+    assert logging.getLogger("httpx").level == logging.WARNING
+
+
+def test_quiet_drops_request_lines_but_keeps_start_and_stop(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    logging_levels: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--log-level quiet turns the access log off and raises musings' loggers to warning."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    server_run(["--log-level", "quiet"])
+    assert uvicorn_calls[0]["access_log"] is False
+    assert uvicorn_calls[0]["log_level"] == "info"
+    assert logging.getLogger().level == logging.WARNING
+    assert not logging.getLogger("musings.rush").isEnabledFor(logging.INFO)
+    assert "version" in capsys.readouterr().err
+
+
+def test_debug_opens_every_logger(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    logging_levels: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--log-level debug asks uvicorn, httpx and musings for their debug output."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    server_run(["--log-level", "debug"])
+    assert uvicorn_calls[0]["log_level"] == "debug"
+    assert uvicorn_calls[0]["access_log"] is True
+    assert logging.getLogger().level == logging.DEBUG
+    assert logging.getLogger("httpx").isEnabledFor(logging.DEBUG)
+
+
+def test_unknown_log_level_is_refused_by_the_parser(
+    uvicorn_calls: list[dict[str, object]], fresh_settings: None, logging_levels: None
+) -> None:
+    """A level outside the three choices is a usage error, and nothing starts."""
+    with pytest.raises(SystemExit) as refusal:
+        server_run(["--log-level", "loud"])
+    assert refusal.value.code == 2
+    assert uvicorn_calls == []
+
+
+def test_logging_apply_rejects_an_unknown_level(logging_levels: None) -> None:
+    """Called directly with a name that is not a plan, it raises instead of guessing."""
+    with pytest.raises(ValueError, match="unknown log level"):
+        logging_apply("loud")
+
+
+def test_log_plans_are_the_three_documented_levels() -> None:
+    """The flag offers exactly quiet, info and debug."""
+    assert sorted(LOG_PLANS) == ["debug", "info", "quiet"]
