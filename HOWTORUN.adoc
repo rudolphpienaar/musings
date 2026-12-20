@@ -211,7 +211,7 @@ export MUSINGS_TOKEN=<same token>
 rush
 ----
 
-Run from a terminal, `rush` gives a local prompt, `rush@name:/directory$`, where you type and edit with no delay. Each command you enter runs on the executor in a real pseudo-terminal, so `vim`, `less`, a password prompt and Ctrl-C all behave, and when it ends the prompt is back. `cd` is remembered between commands; exported variables and aliases are not, because each command is a separate process. `quit`, `exit` or Ctrl-D leaves.
+Run from a terminal, `rush` gives a local prompt, `rush@name:/directory$`, where you type and edit with no delay. Each command you enter runs on the executor in a real pseudo-terminal, so `vim`, `less`, a password prompt and Ctrl-C all behave, and when it ends the prompt is back. The up arrow recalls earlier commands, including those of earlier runs: history is saved per executor under `~/.local/state/musings`. `cd` is remembered between commands; exported variables and aliases are not, because each command is a separate process. `quit`, `exit` or Ctrl-D leaves.
 
 For one continuous shell on the executor, with its own prompt, history and tab completion, use `rush --tty`. Every key then crosses the network, which on a slow path is felt on each keystroke. `rush --tty` opens a terminal session: your shell on the executor's machine, in a real pseudo-terminal, with this window wired to it. Editors, pagers and job control work as they do over ssh, the window size follows this window, and `rush` exits with the far shell's status. Three things to know:
 

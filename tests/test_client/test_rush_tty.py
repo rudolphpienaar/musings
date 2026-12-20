@@ -65,6 +65,8 @@ class Screen:
             "MUSINGS_TOKEN": TEST_TOKEN,
             "PYTHONPATH": str(REPO_ROOT),
             "TERM": "xterm",
+            # Keeps the prompt's saved history out of the real home directory.
+            "XDG_STATE_HOME": str(tmp_path / "state"),
         }
         saved = {name: os.environ.get(name) for name in environment}
         cleared = {
@@ -476,3 +478,26 @@ def test_hybrid_prompt_recalls_the_previous_command_with_the_up_arrow(
     assert screen.exit_status() == 0
     turn.join(10.0)
     assert kinds == ["command", "session", "session"]
+
+
+def test_hybrid_history_survives_to_the_next_run(live_server, monkeypatch, tmp_path) -> None:
+    """A command typed in one run is recalled with the up arrow in the next."""
+    turn, _ = host_turns(live_server, monkeypatch, tmp_path, turns=4)
+    prompt = rf"rush:{re.escape(str(tmp_path))}\$ "
+    first = Screen(live_server, tmp_path)
+    first.expect(prompt)
+    first.type(b"echo saved-$((30+3))\n")
+    prompt_awaitAfter(first, r"saved-33", prompt)
+    first.type(b"quit\n")
+    assert first.exit_status() == 0
+    saved = tmp_path / "state" / "musings" / "rush.history"
+    assert "echo saved-$((30+3))" in saved.read_text()
+    assert saved.stat().st_mode & 0o777 == 0o600
+    second = Screen(live_server, tmp_path)
+    second.expect(prompt)
+    # Up twice: the newest entry is the "quit" that ended the first run.
+    second.type(b"\x1b[A\x1b[A\n")
+    prompt_awaitAfter(second, r"saved-33", prompt)
+    second.type(b"quit\n")
+    assert second.exit_status() == 0
+    turn.join(10.0)
