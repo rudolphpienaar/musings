@@ -257,6 +257,17 @@ class InputPump(threading.Thread):
         """Ask the pump to end; the caller wakes it through the pipe."""
         self._stopped.set()
 
+    def client_close(self) -> None:
+        """Close the pump's HTTP client, once its thread has ended.
+
+        One rush can run many sessions, one per command at its prompt, and
+        each builds a client for its pump. Without this they would pile up
+        for as long as rush runs. A thread still alive is left its client:
+        closing it mid-request would raise inside the thread.
+        """
+        if not self.is_alive():
+            self._client.close()
+
 
 def refusal_read(response: httpx.Response, fallback: str) -> str:
     """Read the server's reason from a refusal.
@@ -377,6 +388,7 @@ def session_run(
                 with contextlib.suppress(OSError):
                     os.write(wakeWrite, b"x")
                 pump.join(DISCONNECT_GRACE_SECONDS)
+                pump.client_close()
                 os.close(wakeRead)
                 os.close(wakeWrite)
             if pump.disconnected.is_set():

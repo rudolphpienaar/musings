@@ -211,11 +211,13 @@ export MUSINGS_TOKEN=<same token>
 rush
 ----
 
-Run from a terminal, `rush` opens a terminal session: your shell on the executor's machine, in a real pseudo-terminal, with this window wired to it. Editors, pagers and job control work as they do over ssh, the window size follows this window, and `rush` exits with the far shell's status. Three things to know:
+Run from a terminal, `rush` gives a local prompt, `rush@name:/directory$`, where you type and edit with no delay. Each command you enter runs on the executor in a real pseudo-terminal, so `vim`, `less`, a password prompt and Ctrl-C all behave, and when it ends the prompt is back. `cd` is remembered between commands; exported variables and aliases are not, because each command is a separate process. `quit`, `exit` or Ctrl-D leaves.
+
+For one continuous shell on the executor, with its own prompt, history and tab completion, use `rush --tty`. Every key then crosses the network, which on a slow path is felt on each keystroke. `rush --tty` opens a terminal session: your shell on the executor's machine, in a real pseudo-terminal, with this window wired to it. Editors, pagers and job control work as they do over ssh, the window size follows this window, and `rush` exits with the far shell's status. Three things to know:
 
 * `~.` at the start of a line disconnects, as in ssh. Ctrl-C does not, since it goes to the far side.
 * Closing the window or losing the network hangs the session up. For work that must survive, run `tmux` inside the session.
-* `rush --line` gives the line-at-a-time prompt instead, which is also what `rush` uses in a pipe or script and against an executor too old to host a terminal.
+* `rush --line` runs each command without a terminal and prints its captured output, which is also what `rush` uses in a pipe or script and against an executor too old to host a terminal.
 
 To run executors on several machines, give each a name and say which one a session is for. The name goes on the executor, by flag or by environment, and on the `rush` command line:
 

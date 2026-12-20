@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.6.0, 2026-12-20
+v0.7.0, 2026-12-20
 :toc:
 :sectnums:
 
@@ -298,10 +298,22 @@ rush@duet:/home/duet$ ls
 
 A name is 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit. It is separate from the executor's identifier, which names one process and changes at every restart; two executors under one name are two hands for the same target. A named executor still takes untargeted submissions. An executor without a name, which includes any executor from musings 0.2.1, takes only untargeted ones and so cannot be addressed: alone it serves bare `rush` exactly as before, and beside a named executor it should be restarted with `--name`.
 
-At a terminal, `rush` is a terminal. It opens a session on the executor, which allocates a pseudo-terminal and runs your shell there in it, and from then on this window is that one: the far shell's own prompt, tab completion and history, job control, and anything full-screen, an editor, a pager, `top`. Keys are sent as they are pressed and nothing is interpreted on the way, so Ctrl-C interrupts the far command, Ctrl-Z suspends it, Ctrl-\ quits it and Ctrl-D ends the shell, each because the far terminal says so. The window size goes across when the session opens and again whenever the window is resized. When the far shell exits, `rush` exits with its status.
+At a terminal, `rush` gives a prompt that is typed at locally and a real terminal for every command. The line is edited here, with this machine's line editing and history, so typing costs nothing however slow the path to the executor is; a link through an intercepting proxy can add a quarter of a second to every key that has to cross it. On Enter the command runs on the executor in a pseudo-terminal of its own, and until it ends this window is wired to that terminal: an editor or a pager takes over the screen, a program that asks a question gets the answer typed here, colors arrive as drawn, and Ctrl-C is a real interrupt on the far side. Then the local prompt returns.
 
 ----
 rush muse
+rush@muse:/home/hatch$ ls --color          # typed locally, run in a terminal there
+rush@muse:/home/hatch$ vim notes.txt       # full screen until vim exits
+rush@muse:/home/hatch$ cd workspace
+rush@muse:/home/hatch/workspace$ quit
+----
+
+Keys typed while a command is still running go to that command, as its input, and are not held for the next prompt. Each command is its own process on the far side. The directory carries from line to line, because `rush` tracks it and starts every command there, but a variable exported or an alias defined in one line is gone in the next, and Tab cannot complete a far filename, since the line is edited here. Where those matter, `rush --tty` is the other choice: one continuous shell on the executor, every key sent to it.
+
+With `--tty`, `rush` is a terminal. It opens a session on the executor, which allocates a pseudo-terminal and runs your shell there in it, and from then on this window is that one: the far shell's own prompt, tab completion and history, job control, and anything full-screen, an editor, a pager, `top`. Keys are sent as they are pressed and nothing is interpreted on the way, so Ctrl-C interrupts the far command, Ctrl-Z suspends it, Ctrl-\ quits it and Ctrl-D ends the shell, each because the far terminal says so. The window size goes across when the session opens and again whenever the window is resized. When the far shell exits, `rush` exits with its status.
+
+----
+rush --tty muse
 muse$ vim notes.txt          # full screen, as over ssh
 muse$ make 2>&1 | less
 muse$ exit
