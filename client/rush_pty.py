@@ -37,7 +37,9 @@ import base64
 import contextlib
 import fcntl
 import os
+import pwd
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -57,6 +59,8 @@ RETRY_SECONDS = 1.0
 # nobody can be at a terminal whose every byte has failed to travel for this long.
 UNREACHABLE_LIMIT_SECONDS = 120.0
 EXIT_CANNOT_START = 127
+FALLBACK_SHELL = "/bin/sh"
+REFUSING_SHELLS = frozenset({"nologin", "false"})
 
 # Run in the child between fork and exec, by a fresh interpreter and not by
 # this process: make the PTY, already on its standard streams, the controlling
@@ -68,6 +72,53 @@ CONTROLLING_TTY_EXEC = (
 )
 
 
+def shell_usable(path: str) -> bool:
+    """Say whether a path names a shell a person can work in.
+
+    Args:
+        path: Candidate shell, as an absolute path; may be empty.
+
+    Returns:
+        True when the path is an executable file and is not one of the
+        placeholders an account is given to refuse logins.
+    """
+    if not path or Path(path).name in REFUSING_SHELLS:
+        return False
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def loginShell_read() -> str:
+    """Read the running account's login shell from the password database.
+
+    Returns:
+        The shell field of the account's entry, or "" when the account
+        has no entry, as a numeric uid in a container may not.
+    """
+    try:
+        return pwd.getpwuid(os.getuid()).pw_shell
+    except KeyError:
+        return ""
+
+
+def shell_find() -> str:
+    """Choose the shell a session's terminal runs.
+
+    The order is the one a login follows, with a step added for a daemon
+    started with a bare environment: ``SHELL`` when it names a usable
+    shell; else the account's login shell from the password database, as
+    ``sshd`` uses; else ``bash`` if it is on the path, because a person
+    typing at the terminal wants line editing and history; else
+    ``/bin/sh``, which POSIX guarantees.
+
+    Returns:
+        Absolute path of the shell to run.
+    """
+    for candidate in (os.environ.get("SHELL", ""), loginShell_read(), shutil.which("bash") or ""):
+        if shell_usable(candidate):
+            return candidate
+    return FALLBACK_SHELL
+
+
 def shell_argv(command: str) -> list[str]:
     """Decide what runs in a session's terminal.
 
@@ -75,11 +126,10 @@ def shell_argv(command: str) -> list[str]:
         command: The submitter's command, or empty for a shell.
 
     Returns:
-        The user's shell, interactive, or that shell running the
-        command. The shell is the one named by ``SHELL`` on this
-        machine, else ``/bin/sh``.
+        The shell chosen by ``shell_find``, interactive, or that shell
+        running the command.
     """
-    shell = os.environ.get("SHELL") or "/bin/sh"
+    shell = shell_find()
     return [shell, "-c", command] if command else [shell, "-i"]
 
 
@@ -143,6 +193,9 @@ class PtySession:
             winsize_set(slaveFd, rows, cols)
             environment = dict(os.environ)
             environment["TERM"] = term
+            # Programs that start a shell of their own (an editor's shell
+            # escape, tmux) read SHELL, so it must name the one chosen here.
+            environment["SHELL"] = shell_find()
             self.process = subprocess.Popen(
                 [sys.executable, "-c", CONTROLLING_TTY_EXEC, *argv],
                 stdin=slaveFd,

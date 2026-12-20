@@ -46,6 +46,10 @@
 
 * `spark` stamps a line once it is sent: the typed line is replaced by the line as the server stored it, `HH:MM name> text`, so the speaker's own lines read like everyone else's and the stamp is the confirmation that the line went out.
 
+== v0.5.2 -- done
+
+* The executor chooses a session's shell as a login would: `SHELL` when it names a usable shell, else the account's login shell from the password database, else `bash` when installed, else `/bin/sh`. An executor started by a supervisor with a bare environment no longer drops the person at the terminal into `sh` without line editing or history. The chosen shell is exported as `SHELL` inside the session.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
