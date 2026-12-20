@@ -33,6 +33,10 @@
 * `rush` terminal sessions (issue #4): a pseudo-terminal per session on the executor, with the shell as session leader; input, resize and hangup as ordered events over a long-poll, output as a stream; Ctrl-C, Ctrl-Z, Ctrl-\ and Ctrl-D as bytes for the far terminal to act on; the exit status back; hangup on request or when the submitter goes away. `rush` at a terminal is a session, with `~.` as the local escape; `rush --line` and non-terminal use keep line mode. Protocol 3; older executors are never handed a session and `rush` falls back to line mode on them.
 * `musings-server` prints a banner before it serves: the name in figlet lettering, the version, the git revision when run from a checkout, the listening address, and whether a poller runs in process.
 
+== v0.4.0 -- done
+
+* `musings-server --log-level`: `quiet` drops the per-request lines and everything below a warning, `info` (the default) is the request log without the in-process poller's duplicate `httpx` line, and `debug` shows everything. The banner prints at every level.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

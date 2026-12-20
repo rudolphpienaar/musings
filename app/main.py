@@ -31,6 +31,9 @@ and ``MUSINGS_TLS_CLIENT_CA`` additionally demands a client certificate
 on every connection. Listening beyond loopback over plain ``http`` is
 refused unless ``--insecure`` is also given, so a bearer token crossing
 a network in the clear is, like execution, something typed on purpose.
+
+``--log-level`` sets how much the console says: ``quiet``, ``info`` (the
+default) or ``debug``. The startup banner prints at every level.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -60,7 +64,74 @@ from app.core.config import LOOPBACK_HOSTS, TlsConfigError, settings_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
 
+
+@dataclass(frozen=True)
+class LogPlan:
+    """What one ``--log-level`` choice means for each logger involved.
+
+    Attributes:
+        rootLevel: Level of the root logger, which musings' own loggers and
+            the in-process poller inherit.
+        httpxLevel: Level of the ``httpx`` logger. Its INFO line per request
+            repeats, for the in-process poller, what uvicorn already logs.
+        uvicornLevel: Level name handed to uvicorn as ``log_level``; it
+            governs uvicorn's start, stop and error lines.
+        accessLog: Whether uvicorn logs one line per request.
+
+    Example:
+        >>> LOG_PLANS["quiet"].accessLog
+        False
+    """
+
+    rootLevel: int
+    httpxLevel: int
+    uvicornLevel: str
+    accessLog: bool
+
+
+LOG_LEVEL_DEFAULT: str = "info"
+LOG_PLANS: dict[str, LogPlan] = {
+    "quiet": LogPlan(
+        rootLevel=logging.WARNING, httpxLevel=logging.WARNING, uvicornLevel="info", accessLog=False
+    ),
+    "info": LogPlan(
+        rootLevel=logging.INFO, httpxLevel=logging.WARNING, uvicornLevel="info", accessLog=True
+    ),
+    "debug": LogPlan(
+        rootLevel=logging.DEBUG, httpxLevel=logging.DEBUG, uvicornLevel="debug", accessLog=True
+    ),
+}
+
+
+def logging_apply(level: str) -> LogPlan:
+    """Set the root and ``httpx`` loggers for a ``--log-level`` choice.
+
+    uvicorn configures its own loggers when it starts, so its part of the
+    plan is returned for the caller to pass to ``uvicorn.run``.
+
+    Args:
+        level: One of the keys of ``LOG_PLANS``: ``quiet``, ``info`` or ``debug``.
+
+    Returns:
+        The plan applied, carrying the two values uvicorn needs.
+
+    Raises:
+        ValueError: If ``level`` is not a key of ``LOG_PLANS``.
+
+    Example:
+        >>> logging_apply("info").uvicornLevel
+        'info'
+    """
+    if level not in LOG_PLANS:
+        raise ValueError(f"unknown log level {level!r}; expected one of {sorted(LOG_PLANS)}")
+    plan: LogPlan = LOG_PLANS[level]
+    logging.getLogger().setLevel(plan.rootLevel)
+    logging.getLogger("httpx").setLevel(plan.httpxLevel)
+    return plan
+
+
 logging.basicConfig(level=logging.INFO)
+logging_apply(LOG_LEVEL_DEFAULT)
 
 
 PRESENCE_SWEEP_SECONDS = 15.0
@@ -338,6 +409,14 @@ def server_run(argv: list[str] | None = None) -> None:
         help="Allow listening beyond loopback over plain http, sending the "
         "bearer token in the clear. Refused otherwise.",
     )
+    parser.add_argument(
+        "--log-level",
+        choices=sorted(LOG_PLANS),
+        default=LOG_LEVEL_DEFAULT,
+        help="How much the console says: quiet drops the per-request lines "
+        "and everything below a warning; info (the default) logs each "
+        "request; debug adds uvicorn, httpx and musings debug output.",
+    )
     args = parser.parse_args(argv)
     settings = settings_get()
     host = args.host or ("0.0.0.0" if args.public else "127.0.0.1")
@@ -364,4 +443,12 @@ def server_run(argv: list[str] | None = None) -> None:
         __version__, f"{scheme}://{host}:{port}", args.with_poller, revision_read()
     )
     print(f"\n{banner}\n", file=sys.stderr, flush=True)
-    uvicorn.run(app, host=host, port=port, **tlsKwargs)
+    logPlan = logging_apply(args.log_level)
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level=logPlan.uvicornLevel,
+        access_log=logPlan.accessLog,
+        **tlsKwargs,
+    )
