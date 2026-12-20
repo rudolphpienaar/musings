@@ -18,6 +18,7 @@ from client.spark import (
     RoomWatch,
     SparkLine,
     line_render,
+    sent_print,
     name_resolve,
     names_recent,
     spark_run,
@@ -379,7 +380,9 @@ def test_conversation_sends_what_is_typed_and_shows_what_arrives(
     assert "muse> earlier" in printed
     assert "in the room as rudolph" in printed
     assert "muse> hello rudolph" in printed
-    assert "rudolph> hello muse" not in printed
+    assert printed.count("rudolph> hello muse") == 1
+    stamped = next(line for line in printed.splitlines() if line.endswith("rudolph> hello muse"))
+    assert stamped[2] == ":" and stamped[:2].isdigit() and stamped[3:5].isdigit()
     assert "spoke in the last 10 minutes: muse, rudolph" in printed
     said = [line.text for line in muse.lines_list() if line.author == "rudolph"]
     assert said == ["hello muse"]
@@ -408,3 +411,35 @@ def test_conversation_cannot_join_an_unreachable_room(
         spark_run(["--name", "rudolph"])
     assert leave.value.code == 1
     assert "cannot join the room" in capsys.readouterr().err
+
+
+def test_saying_a_line_returns_it_as_the_server_stored_it(live_server: LiveServer) -> None:
+    """line_say hands back the stored line: the text without the marker, and the server's time."""
+    before = datetime.now(timezone.utc) - timedelta(seconds=5)
+    sent = Room(live_server.client(), "rudolph").line_say("stamp me")
+    assert (sent.author, sent.text) == ("rudolph", "stamp me")
+    assert before <= sent.createdAt <= datetime.now(timezone.utc) + timedelta(seconds=5)
+
+
+def test_a_sent_line_off_a_terminal_is_printed_stamped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Where input is not echoed, the sent line is printed once in transcript form."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    sent_print(SparkLine("m1", "rudolph", "hello?", moment), "rudolph> ", "hello?")
+    assert capsys.readouterr().out == "14:02 rudolph> hello?\n"
+
+
+@pytest.mark.parametrize(("typed", "rows"), [("hello?", 1), ("x" * 31, 2), ("x" * 75, 3)])
+def test_a_sent_line_on_a_terminal_replaces_what_was_typed(
+    typed: str, rows: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """On a terminal the typed rows, however many it wrapped to, give way to the stamped line."""
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("client.spark.sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(
+        "client.spark.shutil.get_terminal_size", lambda: spark.os.terminal_size((40, 24))
+    )
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    sent_print(SparkLine("m1", "rudolph", typed, moment), "rudolph> ", typed)
+    assert capsys.readouterr().out == f"\x1b[{rows}A\r\x1b[J14:02 rudolph> {typed}\n"

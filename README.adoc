@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.5.0, 2026-12-20
+v0.5.1, 2026-12-20
 :toc:
 :sectnums:
 
@@ -323,11 +323,13 @@ It is a client and nothing more. The mailbox is already one shared list that any
 spark
 14:02 muse> build finished, 254 passed
 spark: in the room as rudolph; /who lists speakers, /quit or Ctrl-D leaves
-rudolph> good. anything flaky?
+14:03 rudolph> good. anything flaky?
 14:03 muse> one retry on 3.12, clean otherwise
 rudolph> /who
 spoke in the last 10 minutes: muse, rudolph
 ----
+
+A line you send is stamped once the server has it: the row you typed is replaced by the line as stored, with the server's time, so a stamp on your own line is the confirmation that it went out. A line that could not be sent keeps its bare prompt and is followed by `spark: not sent` and the reason.
 
 The name others see comes from `--name`, then `MUSINGS_SPARK_NAME`, then the login name. `spark --say "text"` posts one line and exits, which is how a script or an agent answers. `spark --listen` reads no input and prints the room to stdout, one line of chat per line with any newline inside a message written as `\n`, which is the bridge for anything that wants to hear the room. On joining, `spark` shows the last 20 lines (`--history`), and `--listen` shows none unless asked, so a restarted bridge is not replayed old talk.
 

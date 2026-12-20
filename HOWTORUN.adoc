@@ -251,7 +251,7 @@ A new host needs little to run an executor that hosts terminals: Python 3.11 or 
 spark --name rudolph
 ----
 
-Type a line and press Enter to say it. `/who` lists who has spoken in the last ten minutes, and `/quit` or Ctrl-D leaves. The name defaults to `MUSINGS_SPARK_NAME`, then to your login name; it is 1 to 32 letters, digits, `.`, `_` or `-`.
+Type a line and press Enter to say it; once sent it is redrawn with its time, as `HH:MM name> text`. `/who` lists who has spoken in the last ten minutes, and `/quit` or Ctrl-D leaves. The name defaults to `MUSINGS_SPARK_NAME`, then to your login name; it is 1 to 32 letters, digits, `.`, `_` or `-`.
 
 To post one line from a script or an agent, and to follow the room from a program:
 
