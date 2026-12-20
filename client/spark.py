@@ -44,6 +44,7 @@ import argparse
 import getpass
 import os
 import re
+import shutil
 import sys
 import threading
 from collections.abc import Callable
@@ -67,6 +68,8 @@ HISTORY_DEFAULT_LINES: int = 20
 WHO_WINDOW: timedelta = timedelta(minutes=10)
 REQUEST_TIMEOUT_SECONDS: float = 15.0
 CLEAR_LINE: str = "\r\x1b[K"
+CURSOR_UP: str = "\x1b[{rows}A"
+CLEAR_BELOW: str = "\r\x1b[J"
 
 
 class WireMessage(BaseModel):
@@ -244,7 +247,7 @@ class Room:
         lines: list[SparkLine] = self.lines_fetch()
         return lines[len(lines) - keep :] if keep > 0 else []
 
-    def line_say(self, text: str) -> None:
+    def line_say(self, text: str) -> SparkLine:
         """Post one line to the room.
 
         The line is remembered as seen, so the speaker is not shown their
@@ -253,12 +256,17 @@ class Room:
         Args:
             text: What to say. Must contain something other than whitespace.
 
+        Returns:
+            The line as the server stored it, with the server's time, which
+            is the proof it was sent and the stamp to show beside it.
+
         Raises:
             ValueError: If ``text`` is empty or only whitespace.
             RoomError: If the server cannot be reached or refuses the post.
 
         Example:
-            >>> room.line_say("hello")  # doctest: +SKIP
+            >>> room.line_say("hello").author  # doctest: +SKIP
+            'rudolph'
         """
         if not text.strip():
             raise ValueError("a line of chat cannot be empty")
@@ -272,6 +280,12 @@ class Room:
             except (httpx.HTTPError, ValidationError) as error:
                 raise RoomError(str(error)) from error
             self.memory.seen.add(posted.messageId)
+        return SparkLine(
+            messageId=posted.messageId,
+            author=posted.author,
+            text=posted.content.removeprefix(SPARK_MARKER),
+            createdAt=posted.createdAt,
+        )
 
 
 def line_render(line: SparkLine, flat: bool = False) -> str:
@@ -364,6 +378,30 @@ def incoming_print(text: str, prompt: str) -> None:
         print(text, flush=True)
         return
     sys.stdout.write(f"{CLEAR_LINE}{text}\n{prompt}{readline.get_line_buffer()}")
+    sys.stdout.flush()
+
+
+def sent_print(line: SparkLine, prompt: str, typed: str) -> None:
+    """Show a line just sent as the room has it, with the server's time.
+
+    On a terminal the row or rows holding the prompt and the typed text
+    are replaced by the rendered line, so the screen reads as one
+    transcript in which the speaker's lines are stamped like everyone
+    else's. Anywhere else the rendered line is simply printed, since
+    typed input is not echoed there.
+
+    Args:
+        line: The line as the server stored it.
+        prompt: The prompt the text was typed at.
+        typed: The text exactly as typed, used to count the rows to replace.
+    """
+    rendered: str = line_render(line)
+    if not (sys.stdout.isatty() and sys.stdin.isatty()):
+        print(rendered, flush=True)
+        return
+    columns: int = max(shutil.get_terminal_size().columns, 1)
+    rows: int = (len(prompt) + len(typed)) // columns + 1
+    sys.stdout.write(f"{CURSOR_UP.format(rows=rows)}{CLEAR_BELOW}{rendered}\n")
     sys.stdout.flush()
 
 
@@ -521,9 +559,11 @@ def conversation_run(room: Room, watchRoom: Room, interval: float, history: int)
                 who_print(room)
                 continue
             try:
-                room.line_say(text)
+                sent: SparkLine = room.line_say(text)
             except RoomError as error:
                 print(f"spark: not sent: {error}", file=sys.stderr)
+                continue
+            sent_print(sent, prompt, typed)
     finally:
         watch.stop()
     return 0
