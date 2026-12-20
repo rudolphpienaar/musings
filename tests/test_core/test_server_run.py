@@ -6,6 +6,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import logging
+import re
 import subprocess
 
 import pytest
@@ -16,6 +17,7 @@ from app.main import (
     LOG_PLANS,
     SPLASH_ART,
     logging_apply,
+    uvicornLogConfig_build,
     pollerUrl_derive,
     revision_read,
     server_run,
@@ -332,3 +334,69 @@ def test_logging_apply_rejects_an_unknown_level(logging_levels: None) -> None:
 def test_log_plans_are_the_three_documented_levels() -> None:
     """The flag offers exactly quiet, info and debug."""
     assert sorted(LOG_PLANS) == ["debug", "info", "quiet"]
+
+
+def test_uvicorn_lines_carry_a_time_after_the_level() -> None:
+    """Both uvicorn formats put the date and time straight after the level prefix."""
+    formatters = uvicornLogConfig_build()["formatters"]
+    assert formatters["default"]["fmt"] == "%(levelprefix)s %(asctime)s %(message)s"
+    assert formatters["access"]["fmt"].startswith("%(levelprefix)s %(asctime)s %(client_addr)s")
+    assert {formatter["datefmt"] for formatter in formatters.values()} == {"%Y-%m-%d %H:%M:%S"}
+
+
+def test_building_the_log_config_leaves_uvicorns_own_untouched() -> None:
+    """The timed configuration is a copy; uvicorn's module-level default is not edited."""
+    import uvicorn.config
+
+    before = repr(uvicorn.config.LOGGING_CONFIG)
+    uvicornLogConfig_build()
+    assert repr(uvicorn.config.LOGGING_CONFIG) == before
+    assert "asctime" not in before
+
+
+def test_a_formatted_access_line_reads_level_time_then_request() -> None:
+    """Rendered through uvicorn's own formatter, an access line starts INFO: date time address."""
+    from uvicorn.logging import AccessFormatter
+
+    access = uvicornLogConfig_build()["formatters"]["access"]
+    formatter = AccessFormatter(fmt=access["fmt"], datefmt=access["datefmt"], use_colors=False)
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", "/api/v1/messages", "1.1", 200),
+        None,
+    )
+    line = formatter.format(record)
+    assert re.fullmatch(
+        r"INFO:\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 127\.0\.0\.1:5000 - "
+        r'"GET /api/v1/messages HTTP/1\.1" 200 OK',
+        line,
+    )
+
+
+def test_the_server_hands_uvicorn_the_timed_log_config(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    logging_levels: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Starting the server passes the timed configuration, at every log level."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    for level in ("quiet", "info", "debug"):
+        server_run(["--log-level", level])
+    assert [call["log_config"] for call in uvicorn_calls] == [uvicornLogConfig_build()] * 3
+
+
+def test_musings_own_lines_carry_the_same_time() -> None:
+    """Lines from musings' loggers and httpx use the level, then the same time format."""
+    from app.main import LOG_ROOT_FORMAT, LOG_TIME_FORMAT
+
+    formatter = logging.Formatter(LOG_ROOT_FORMAT, LOG_TIME_FORMAT)
+    record = logging.LogRecord("musings.rush", logging.INFO, __file__, 1, "hello", None, None)
+    assert re.fullmatch(
+        r"INFO:     \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} musings\.rush: hello",
+        formatter.format(record),
+    )
