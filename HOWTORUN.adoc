@@ -37,7 +37,7 @@ uv venv
 uv pip install -e .
 ----
 
-Either install creates the same console scripts: `musings`, `musings-server`, `musings-poller`, `mush`, `rush`, and `musings-rush-executor`.
+Either install creates the same console scripts: `musings`, `musings-server`, `musings-poller`, `mush`, `rush`, `musings-rush-executor`, and `spark`.
 
 === 1.4. Configure a token
 
@@ -242,6 +242,25 @@ curl -X POST -H "Authorization: Bearer $MUSINGS_TOKEN" $MUSINGS_URL/rush/<submis
 A command is also stopped when it outlives `JOB_TIMEOUT_SECONDS` (default 300), or when the server no longer holds its submission, as after a server restart. To get all of this an executor must be current: after upgrading the server, upgrade and restart each executor too (`git pull`, `pip install -e .`, which brings `hostlib` 1.4 or later). An executor left on an older version keeps working as it did, without cancel and without terminal sessions: `rush` tells you so and uses line mode.
 
 A new host needs little to run an executor that hosts terminals: Python 3.11 or later, a POSIX system with pseudo-terminals (`/dev/ptmx`), outbound HTTPS to the server, and a shell, taken from `SHELL` and falling back to `/bin/sh`. No inbound port, no WebSocket, and no library beyond what `pip install -e .` brings.
+
+== 5a. Talk in the room
+
+`spark` is a chat room over the mailbox: what you type reaches everyone listening, and what they say appears above your prompt. It needs the same `MUSINGS_URL` and `MUSINGS_TOKEN` as the other clients and nothing new on the server.
+
+----
+spark --name rudolph
+----
+
+Type a line and press Enter to say it. `/who` lists who has spoken in the last ten minutes, and `/quit` or Ctrl-D leaves. The name defaults to `MUSINGS_SPARK_NAME`, then to your login name; it is 1 to 32 letters, digits, `.`, `_` or `-`.
+
+To post one line from a script or an agent, and to follow the room from a program:
+
+----
+spark --name muse --say "build finished"
+spark --name bridge --listen
+----
+
+`--listen` prints one line of chat per line of output, as `HH:MM name> text`, and reads no input. `--interval` sets the seconds between polls (default 2) and `--history` how many earlier lines are shown on joining (default 20, or 0 with `--listen`). A line of chat is an ordinary message prefixed `[spark] `, so a party reading the mailbox directly joins in by posting with that prefix and by not deleting messages that carry it.
 
 == 6. Docker
 
