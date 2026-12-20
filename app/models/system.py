@@ -55,6 +55,48 @@ class EotResponse(BaseModel):
     eotPath: str
 
 
+class ProbeTick(BaseModel):
+    """One line of the stream probe's download.
+
+    Attributes:
+        seq: Position of the line in the stream, from 0.
+        elapsed: Seconds from the start of the response to the moment the
+            server sent this line.
+        pad: Filler, present only when padding was asked for, to tell a
+            path that holds back small pieces from one that holds back all.
+    """
+
+    seq: int
+    elapsed: float
+    pad: str = ""
+
+
+class ProbeChunk(BaseModel):
+    """One piece of an uploaded body, as it reached the server.
+
+    Attributes:
+        size: Bytes in the piece.
+        elapsed: Seconds from the start of the request to its arrival.
+    """
+
+    size: int
+    elapsed: float
+
+
+class ProbeUpload(BaseModel):
+    """What the server saw of a probe upload.
+
+    Attributes:
+        total: Bytes received in all.
+        chunks: The pieces in arrival order. Pieces that arrived spread
+            over time mean the path delivers an upload as it is sent;
+            pieces bunched at the end mean something held it back.
+    """
+
+    total: int
+    chunks: list[ProbeChunk]
+
+
 class EotMarker(BaseModel):
     """Content of the EOT marker file.
 

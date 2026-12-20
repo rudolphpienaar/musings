@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.7.0, 2026-12-20
+v0.7.1, 2026-12-20
 :toc:
 :sectnums:
 
@@ -205,6 +205,8 @@ All routes live under `/api/v1` except the public root. Every route except `GET 
 | `GET /api/v1/rush/sessions/{sessionId}/events` | Executor long-poll (`executorId`, `wait` capped at 30): the input, resize and hangup events since the last call, in order. Holds the executor's presence. 410 when the session is gone.
 | `POST /api/v1/rush/sessions/{sessionId}/output` | Executor post: bytes the terminal produced, base64 in `data`.
 | `POST /api/v1/rush/sessions/{sessionId}/exit` | Executor post: the `returncode` of what ran, and the `signal` when one ended it. Closes the stream.
+| `GET /api/v1/probe/stream` | Diagnostic. Streams `count` JSON lines (default 5, at most 50) `interval` seconds apart (default 0.5, at most 2), each with its `seq` and the `elapsed` time the server sent it, and `pad` bytes of filler if asked. A client that notes when each line arrives learns whether the path to the server delivers a download as it is produced or holds it back.
+| `POST /api/v1/probe/upload` | Diagnostic. Reads the request body as it arrives and answers with the size and arrival time of each piece, so a client that sends a body in spaced pieces learns whether the path delivers an upload as it is sent. At most 65536 bytes.
 | `POST /api/v1/eot` | Write the EOT marker file and exit. Body must confirm with `confirm: "EOT"`.
 |===
 
