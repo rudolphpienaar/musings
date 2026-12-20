@@ -41,6 +41,7 @@ without waiting for the result.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import posixpath
 import shlex
@@ -50,6 +51,12 @@ import time
 import httpx
 
 from client import transport
+
+# Importing readline is what gives ``input`` its line editing: arrow keys,
+# history within the run, Ctrl-A and Ctrl-E, and Ctrl-L to clear the screen.
+# Without it the prompt takes raw characters and prints ^L and ^[[A.
+with contextlib.suppress(ImportError):
+    import readline  # noqa: F401  # imported for its effect on input()
 
 
 def client_build() -> httpx.Client:
