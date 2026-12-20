@@ -54,6 +54,13 @@
 
 * Every line of the server console carries the date and time, straight after the level: `INFO:     2026-12-20 11:44:07 127.0.0.1:5000 - "GET /api/v1/messages HTTP/1.1" 200 OK`. uvicorn's lines and musings' own use the same format.
 
+== v0.6.0 -- done
+
+* `spark` in color: the time is drawn quietly and each speaker in a color of their own, always the same one for the same name. `spark --mode dark` (the default) or `--mode light`, or `MUSINGS_SPARK_MODE`, chooses the palette for the terminal's background. Output to a pipe is never colored, and `NO_COLOR` turns color off.
+* The `spark` prompt is the speaker's name in their own color, indented so that typed text starts in the column where the text of every line starts.
+* `spark` wraps long lines at word boundaries, to the terminal's width, with the continuation rows indented under the first word of the text.
+* `spark` has a version of its own, 0.2.0 at this release, shown in a banner on joining and by `spark --version`. It moves only when `spark` changes: 0.1.0 was the first room (musings 0.5.0), 0.1.1 the stamp on a sent line (musings 0.5.1).
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

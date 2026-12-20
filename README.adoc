@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.5.3, 2026-12-20
+v0.6.0, 2026-12-20
 :toc:
 :sectnums:
 
@@ -325,9 +325,17 @@ spark
 spark: in the room as rudolph; /who lists speakers, /quit or Ctrl-D leaves
 14:03 rudolph> good. anything flaky?
 14:03 muse> one retry on 3.12, clean otherwise
-rudolph> /who
+      rudolph> /who
 spoke in the last 10 minutes: muse, rudolph
 ----
+
+On a terminal the time is drawn in a quiet gray and each speaker in a color of their own, always the same one for the same name, so a voice can be followed down the screen by color. `--mode dark` (the default) or `--mode light`, or `MUSINGS_SPARK_MODE`, picks the palette that suits the terminal's background. Output that goes to a pipe is never colored, so `--listen` feeding a program stays plain text, and setting `NO_COLOR` turns color off everywhere, the convention of https://no-color.org.
+
+A line longer than the terminal is wide is wrapped between words, and its continuation rows start under the first word of the text, so the column of times and names down the left stays clean.
+
+On joining, `spark` prints a banner with its name in figlet lettering and a line giving its version, the name you speak under, and the service the room is on. That version is `spark`'s own and follows semantic versioning independently of the musings package: it changes only when `spark` does. `spark --version` prints it.
+
+The prompt is your name in your own color, indented by the width of a time, so what you type begins in the same column as the text of the lines above it.
 
 A line you send is stamped once the server has it: the row you typed is replaced by the line as stored, with the server's time, so a stamp on your own line is the confirmation that it went out. A line that could not be sent keeps its bare prompt and is followed by `spark: not sent` and the reason.
 
