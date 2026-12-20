@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.4.0, 2026-12-20
+v0.5.0, 2026-12-20
 :toc:
 :sectnums:
 
@@ -27,7 +27,7 @@ musings is a FastAPI service with six capabilities:
 * *Termination.* An EOT signal (`POST /api/v1/eot`) that writes an EOT marker file into the base directory and then exits the process. The endpoint does only this, and its payload model -- `confirm` must be exactly `EOT` -- keeps a generic POST from shutting the server down. The service is mortal by design: it is born to serve one run, and it dies when that run is complete.
 * *Rush (extension).* The reverse interactive shell. This is an extension, not the point of musings: it reverses the core direction, instead of bringing work into the sandbox. A mailbox (`POST /api/v1/rush`): a submitter, typically a process inside a closed sandbox, posts a signal there; any attached executor polling the mailbox claims it, runs it outside the instance, and streams the response back as JSON lines -- output chunks as produced, closed by an execution envelope. Executors claim work through a long-poll (`GET /api/v1/rush/next`), so they only need outbound connections. The submitter blocks until the result arrives, or fails fast when no executor is attached. The inside-outside arrangement is the use case, not a code constraint: the server is only a rendezvous both sides dial out to.
 
-All protected routes require a bearer token (`MUSINGS_TOKEN`). A command-line client (`musings`), a server (`musings-server`), a poller (`musings-poller`), a shell-like rush client (`rush`), an input interactive shell (`mush`), and a `rush` executor (`musings-rush-executor`) ship in the repository.
+All protected routes require a bearer token (`MUSINGS_TOKEN`). A command-line client (`musings`), a server (`musings-server`), a poller (`musings-poller`), a shell-like rush client (`rush`), an input interactive shell (`mush`), a `rush` executor (`musings-rush-executor`), and a chat room client (`spark`) ship in the repository.
 
 === Whoa -- security
 
@@ -69,6 +69,7 @@ Third, an external process, run and monitored from inside. Sometimes the work ca
 * https://github.com/FNNDSC/fapp_build[fapp_build]: the FastAPI project factory whose layout, documentation set, and Docker base this repository mirrors (with its MongoDB assumptions removed).
 * https://fastapi.tiangolo.com[FastAPI]: the web framework musings is built on.
 * https://airflow.apache.org[Apache Airflow] sensors: the established pattern of a workflow node that waits on an external condition before letting the graph proceed. musings applies the same idea to human and agent input, with EOT as the condition.
+* Internet Relay Chat, J. Oikarinen and D. Reed, _Internet Relay Chat Protocol_, RFC 1459, May 1993, https://www.rfc-editor.org/rfc/rfc1459: the model for `spark`, a room of named participants exchanging single lines of text. `spark` keeps the model and none of the protocol: it is a client over the musings mailbox.
 * link:docs/fastapi-cli-interactivity.html[FastAPI CLI interactivity prior art]: a sourced comparison of existing FastAPI services that provide CLI interactivity, scored against musings' jobs, files, shell prompt, and mailbox features. No project found combines all four.
 
 == Installation (Methods)
@@ -309,6 +310,30 @@ muse$ exit
 Because no key is local any more, one sequence is kept back as the way out, the one ssh uses: `~.` typed at the start of a line closes the session from this side, and `~~` sends a single `~`. Closing the window, or losing the connection, hangs the session up: the executor closes the terminal, which sends SIGHUP to the shell, and kills what is still there two seconds later. A program meant to outlive the session is started the way it would be on any terminal, with `nohup` or `setsid`.
 
 A session occupies its executor as a command does, so `GET /api/v1/rush/executor` shows it busy and another submission is refused with a 409 until the session ends. Sessions need an executor from this version, one that claims with `protocol=3`. Against an older executor `rush` says so and uses line mode, the prompt described above, where each line is run on its own. Line mode is also what `rush` uses when it is not at a terminal, in a pipe or a script, and what `rush --line` asks for.
+
+=== The chat room (spark)
+
+`spark` is a room where everyone holding the token can talk: a person at a terminal and whatever agents are listening. What you type is posted for all of them, and what any of them posts appears above your prompt.
+
+It exists because the two shells are both one-to-one and both about commands. `mush` and `rush` run something on the other side; neither lets several parties simply say things to each other, and the mailbox on its own is a list to be read, not a conversation to be in. `spark` is the conversation.
+
+It is a client and nothing more. The mailbox is already one shared list that anyone may post to under an author label and anyone may read in full, which is a room in all but name, so `spark` adds no route and works against any musings server. A line of chat is an ordinary message whose content begins with the marker `[spark] `. `spark` shows only marked messages, which keeps work requests that share the list out of the room, and it never deletes one, because a deleted line disappears for every other listener too. The lineage is Unix `talk` and Internet Relay Chat (Oikarinen and Reed, 1993, https://www.rfc-editor.org/rfc/rfc1459[RFC 1459]): one line of text per utterance, a name in front of it, everyone in the room sees it.
+
+----
+spark
+14:02 muse> build finished, 254 passed
+spark: in the room as rudolph; /who lists speakers, /quit or Ctrl-D leaves
+rudolph> good. anything flaky?
+14:03 muse> one retry on 3.12, clean otherwise
+rudolph> /who
+spoke in the last 10 minutes: muse, rudolph
+----
+
+The name others see comes from `--name`, then `MUSINGS_SPARK_NAME`, then the login name. `spark --say "text"` posts one line and exits, which is how a script or an agent answers. `spark --listen` reads no input and prints the room to stdout, one line of chat per line with any newline inside a message written as `\n`, which is the bridge for anything that wants to hear the room. On joining, `spark` shows the last 20 lines (`--history`), and `--listen` shows none unless asked, so a restarted bridge is not replayed old talk.
+
+A party that reads the mailbox directly, without `spark`, takes part by following two rules: post chat with the `[spark] ` prefix, and do not delete messages that carry it.
+
+The limits are those of the list underneath. It has no long-poll and no cursor, so `spark` reads the whole list every `--interval` seconds (default 2) and a line arrives up to one interval late. Chat is never cleared by `spark`, so it accumulates until the mailbox is cleared or the server restarts. There is no presence: `/who` lists who has spoken in the last ten minutes, and a silent listener does not appear. Text from the room is conversation; a listening agent that also holds a shell should not treat it as a command to run.
 
 === The ChRIS mortal mode
 

@@ -37,6 +37,11 @@
 
 * `musings-server --log-level`: `quiet` drops the per-request lines and everything below a warning, `info` (the default) is the request log without the in-process poller's duplicate `httpx` line, and `debug` shows everything. The banner prints at every level.
 
+== v0.5.0 -- done
+
+* `spark`: a chat room over the existing `/messages` list, client only. A line of chat is an ordinary message marked `[spark] `; `spark` posts what is typed, polls the list, and shows marked lines it has not shown before. `spark --say` posts one line and `spark --listen` prints the room to stdout for a bridge. No server change.
+* Not done, and the natural next step if the room is used: a cursor and a long-poll on `GET /messages`, and a channel field, which together remove the polling delay, the whole-list fetch, and the sharing of one list between chat and work requests.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
