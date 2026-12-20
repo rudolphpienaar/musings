@@ -50,6 +50,10 @@
 
 * The executor chooses a session's shell as a login would: `SHELL` when it names a usable shell, else the account's login shell from the password database, else `bash` when installed, else `/bin/sh`. An executor started by a supervisor with a bare environment no longer drops the person at the terminal into `sh` without line editing or history. The chosen shell is exported as `SHELL` inside the session.
 
+== v0.5.3 -- done
+
+* Every line of the server console carries the date and time, straight after the level: `INFO:     2026-12-20 11:44:07 127.0.0.1:5000 - "GET /api/v1/messages HTTP/1.1" 200 OK`. uvicorn's lines and musings' own use the same format.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import logging
 import os
 import socket
@@ -55,6 +56,7 @@ from urllib.parse import urlparse
 
 import httpx
 import uvicorn
+import uvicorn.config
 from fastapi import FastAPI
 
 from app import __version__
@@ -130,7 +132,38 @@ def logging_apply(level: str) -> LogPlan:
     return plan
 
 
-logging.basicConfig(level=logging.INFO)
+LOG_TIME_FORMAT: str = "%Y-%m-%d %H:%M:%S"
+LOG_ROOT_FORMAT: str = "%(levelname)s:     %(asctime)s %(name)s: %(message)s"
+
+
+def uvicornLogConfig_build() -> dict[str, object]:
+    """Build uvicorn's logging configuration with a time on every line.
+
+    uvicorn's own configuration prints ``INFO:     message`` with no time,
+    which makes a console that has run for a day unreadable as a record.
+    This is that configuration with the time placed after the level, the
+    same position musings' own lines carry it in.
+
+    Returns:
+        A copy of ``uvicorn.config.LOGGING_CONFIG`` in which the default
+        and access formatters put ``LOG_TIME_FORMAT`` after the level
+        prefix. uvicorn's own dictionary is left untouched.
+
+    Example:
+        >>> config = uvicornLogConfig_build()
+        >>> config["formatters"]["access"]["datefmt"]
+        '%Y-%m-%d %H:%M:%S'
+    """
+    config: dict[str, object] = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    for formatter in config["formatters"].values():
+        formatter["fmt"] = formatter["fmt"].replace(
+            "%(levelprefix)s ", "%(levelprefix)s %(asctime)s ", 1
+        )
+        formatter["datefmt"] = LOG_TIME_FORMAT
+    return config
+
+
+logging.basicConfig(level=logging.INFO, format=LOG_ROOT_FORMAT, datefmt=LOG_TIME_FORMAT)
 logging_apply(LOG_LEVEL_DEFAULT)
 
 
@@ -450,5 +483,6 @@ def server_run(argv: list[str] | None = None) -> None:
         port=port,
         log_level=logPlan.uvicornLevel,
         access_log=logPlan.accessLog,
+        log_config=uvicornLogConfig_build(),
         **tlsKwargs,
     )
