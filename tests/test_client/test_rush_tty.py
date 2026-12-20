@@ -438,3 +438,41 @@ def test_tty_and_line_cannot_be_combined(live_server, tmp_path) -> None:
     screen = Screen(live_server, tmp_path, "--tty", "--line")
     screen.expect(r"not allowed with argument")
     assert screen.exit_status() == 2
+
+
+def test_hybrid_prompt_has_line_editing_ctrl_l_clears_the_screen(
+    live_server, monkeypatch, tmp_path
+) -> None:
+    """Ctrl-L at the local prompt clears the screen and redraws the prompt, and is not sent on."""
+    turn, kinds = host_turns(live_server, monkeypatch, tmp_path, turns=2)
+    screen = Screen(live_server, tmp_path)
+    prompt = rf"rush:{re.escape(str(tmp_path))}\$ "
+    screen.expect(prompt)
+    screen.type(b"\x0c")
+    # Home and erase-display, as readline's clear-screen emits them for this terminal.
+    screen.expect(r"\x1b\[H\x1b\[2?J[\s\S]*" + prompt)
+    assert b"^L" not in bytes(screen.shown)
+    screen.type(b"echo after-$((2+3))\n")
+    prompt_awaitAfter(screen, r"after-5", prompt)
+    screen.type(b"quit\n")
+    assert screen.exit_status() == 0
+    turn.join(10.0)
+    assert kinds == ["command", "session"]
+
+
+def test_hybrid_prompt_recalls_the_previous_command_with_the_up_arrow(
+    live_server, monkeypatch, tmp_path
+) -> None:
+    """Up-arrow brings back the last line, which shows the prompt keeps a history."""
+    turn, kinds = host_turns(live_server, monkeypatch, tmp_path, turns=3)
+    screen = Screen(live_server, tmp_path)
+    prompt = rf"rush:{re.escape(str(tmp_path))}\$ "
+    screen.expect(prompt)
+    screen.type(b"echo recall-$((20+1))\n")
+    prompt_awaitAfter(screen, r"recall-21", prompt)
+    screen.type(b"\x1b[A\n")
+    screen.expect(r"recall-21[\s\S]*recall-21[\s\S]*" + prompt)
+    screen.type(b"quit\n")
+    assert screen.exit_status() == 0
+    turn.join(10.0)
+    assert kinds == ["command", "session", "session"]

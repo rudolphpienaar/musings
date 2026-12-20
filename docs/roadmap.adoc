@@ -75,6 +75,10 @@
 * Streamed sessions, protocol 4: the executor receives a session's events on one long-lived response and sends its output and exit as one streamed body, so a keystroke and its echo each cost one trip instead of a request. Keepalives both ways, numbered events with resume after a cut, and a return to a request per piece when a stream cannot be kept. Executors below protocol 4 are served unchanged.
 * Not known yet: how long the Muse VM's proxy keeps a stream open. The probe showed prompt delivery over a few seconds; a session that lasts minutes is the real test, and the fallback is what covers a proxy that cuts it.
 
+== v0.8.1 -- done
+
+* Fix: the `rush` and `mush` prompts load readline, so arrow keys, history within a run, and Ctrl-L to clear the screen work. They were described as having line editing and did not.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
