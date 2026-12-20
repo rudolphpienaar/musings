@@ -87,6 +87,10 @@
 
 * `MUSINGS_PROXY` names an `http` or `https` proxy for every client tool to connect through. The general variables (`HTTPS_PROXY` and its relatives) stay ignored, so a client behind an intercepting proxy no longer needs a local patch, and no client is routed through a proxy it was not pointed at. With an intercepting proxy, `MUSINGS_CA_CERT` names that proxy's authority bundle.
 
+== v0.11.0 -- done
+
+* `musings-portmap` asks the LAN's router, over UPnP, to forward a public port to the server host: `add`, `delete` and `list`. It serves the client whose egress proxy passes only port 443 while the server listens on an unprivileged port, and it needs no login to the router. Routers cap the lifetime of such a mapping, so `scripts/musings-portmap.service` and `.timer` repeat the `add` every 12 hours.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

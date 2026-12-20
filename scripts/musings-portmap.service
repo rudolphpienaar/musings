@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep the router forwarding public port 443 to the musings server (UPnP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/src/musings/.venv/bin/musings-portmap add --external 443 --internal 8888 --description musings-443

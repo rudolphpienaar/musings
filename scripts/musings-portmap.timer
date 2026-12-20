@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew the musings 443 port forward before the router's lease runs out
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=12h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

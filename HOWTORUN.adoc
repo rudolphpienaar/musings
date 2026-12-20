@@ -155,6 +155,28 @@ curl -H "Authorization: Bearer <token>" https://musings.example.org:8888/api/v1/
 
 Certificates from Let's Encrypt last 90 days. `certbot renew` with the same three directory flags renews anything within 30 days of expiry; run it from a user cron or systemd timer, keep the port 80 forward in place for it, and restart the server afterwards, since uvicorn reads the files once at startup.
 
+=== A second public port, without the router's admin page
+
+Some egress proxies pass port 443 and nothing else, so a client behind one cannot reach a server on 8888 however the name resolves. The server need not move. A router forward from public 443 to the server's own port is enough, since the certificate verifies by name and not by port, and such a client then uses a `MUSINGS_URL` with no port in it.
+
+Where the router has UPnP enabled, the server host can ask for that forward itself:
+
+----
+musings-portmap add --external 443 --internal 8888 --description musings-443
+musings-portmap list
+musings-portmap delete --external 443
+----
+
+`add` forwards to the host it runs on unless `--client` names another LAN address, and prints the router's table afterwards, lease included. Routers usually grant such a mapping for a day at most and forget it on reboot, so it has to be repeated. `scripts/musings-portmap.service` and `scripts/musings-portmap.timer` do that every 12 hours as systemd user units:
+
+----
+cp scripts/musings-portmap.service scripts/musings-portmap.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now musings-portmap.timer
+----
+
+The service file assumes the checkout is at `~/src/musings` with its virtual environment in `.venv`, and forwards 443 to 8888; edit its `ExecStart` line if yours differ. A router with UPnP switched off does not answer, and the command says so; the forward then has to be made in the router's admin page.
+
 === A client behind a proxy
 
 A client on a machine that can only reach the internet through a proxy says so with one variable. The tools ignore `HTTPS_PROXY` and its relatives on purpose, so the proxy has to be named for musings:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musings"
-version = "0.10.0"
+version = "0.11.0"
 description = "A mortal FastAPI service for file injection and command execution."
 authors = [
     {name = "Rudolph Pienaar", email = "rudolph.pienaar@childrens.harvard.edu"}
@@ -28,6 +28,7 @@ repository = "https://github.com/rudolphpienaar/musings"
 [project.scripts]
 musings = "client.cli:cli_run"
 musings-server = "app.main:server_run"
+musings-portmap = "app.portmap:portmap_run"
 musings-poller = "client.poller:poller_run"
 rush = "client.rush:rush_run"
 musings-rush-executor = "client.rush_executor:executor_run"
