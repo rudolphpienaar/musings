@@ -21,6 +21,8 @@ Key components:
     - SparkLine: one line of chat, parsed from a message.
     - Room: the room as one participant sees it: say a line, fetch the new ones.
     - line_render: one line as ``HH:MM author> text``.
+    - Palette: the colors of one ``--mode``, dark or light.
+    - splash_render: the banner shown on joining, with spark's own version.
     - names_recent: who has spoken lately, for ``/who``.
     - spark_run: the console script.
 
@@ -46,7 +48,9 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 import threading
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -61,7 +65,18 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
+__version__ = "0.2.0"
+
 SPARK_MARKER: str = "[spark] "
+SPLASH_ART: str = r"""
+                          __
+   _________  ____ ______/ /__
+  / ___/ __ \/ __ `/ ___/ //_/
+ (__  ) /_/ / /_/ / /  / ,<
+/____/ .___/\__,_/_/  /_/|_|
+    /_/
+"""
+WRAP_WIDTH_MINIMUM: int = 20
 NAME_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 INTERVAL_DEFAULT_SECONDS: float = 2.0
 HISTORY_DEFAULT_LINES: int = 20
@@ -70,6 +85,137 @@ REQUEST_TIMEOUT_SECONDS: float = 15.0
 CLEAR_LINE: str = "\r\x1b[K"
 CURSOR_UP: str = "\x1b[{rows}A"
 CLEAR_BELOW: str = "\r\x1b[J"
+COLOR_RESET: str = "\x1b[0m"
+MODE_DEFAULT: str = "dark"
+
+
+@dataclass(frozen=True)
+class Palette:
+    """The colors spark draws a line in, for one terminal background.
+
+    Colors are numbers from the 256-color terminal palette, which unlike
+    the sixteen named colors look the same whatever theme a terminal has.
+
+    Attributes:
+        time: Color of the time at the start of a line, kept quiet so
+            that the eye lands on the speaker.
+        speakers: Colors shared out among speakers. A name always gets
+            the same one, so a speaker is recognisable by color.
+
+    Example:
+        >>> PALETTES["dark"].speakers[0]
+        81
+    """
+
+    time: int
+    speakers: tuple[int, ...]
+
+
+PALETTES: dict[str, Palette] = {
+    "dark": Palette(time=245, speakers=(81, 114, 221, 213, 209, 141, 80, 185)),
+    "light": Palette(time=242, speakers=(25, 28, 130, 125, 88, 54, 30, 94)),
+}
+
+
+def text_color(text: str, color: int) -> str:
+    """Wrap text in the escape sequences that draw it in one color.
+
+    Args:
+        text: What to draw.
+        color: Number from the 256-color terminal palette, 0 to 255.
+
+    Returns:
+        The text between a set-foreground sequence and a reset.
+
+    Example:
+        >>> text_color("muse", 81)
+        '\\x1b[38;5;81mmuse\\x1b[0m'
+    """
+    return f"\x1b[38;5;{color}m{text}{COLOR_RESET}"
+
+
+def speaker_color(name: str, palette: Palette) -> int:
+    """Pick a speaker's color: always the same one for the same name.
+
+    The choice is a checksum of the name, so it does not change between
+    runs or between machines, and two people in the room see a given
+    speaker in the same position of their own palette.
+
+    Args:
+        name: The speaker's name.
+        palette: The palette to choose from.
+
+    Returns:
+        One of ``palette.speakers``.
+
+    Example:
+        >>> speaker_color("muse", PALETTES["dark"]) == speaker_color("muse", PALETTES["dark"])
+        True
+    """
+    return palette.speakers[zlib.crc32(name.encode("utf-8")) % len(palette.speakers)]
+
+
+def splash_render(name: str, address: str, palette: Palette | None = None) -> str:
+    """Build the banner spark shows on joining the room.
+
+    Spark carries a version of its own, ``__version__`` in this module,
+    separate from the version of the musings package it ships in: the
+    package version moves with every change to the service, and this one
+    only when spark itself changes.
+
+    Args:
+        name: The name the participant speaks under.
+        address: The musings service the room lives on, as a URL.
+        palette: Colors; with one the lettering is drawn in the
+            participant's own speaker color. None renders plain.
+
+    Returns:
+        The name in figlet lettering (the ``slant`` font, kept as a
+        literal), then one line with spark's version, the participant's
+        name and the service address. No trailing newline.
+
+    Example:
+        >>> banner = splash_render("rudolph", "https://musings.example.org:8888/api/v1")
+        >>> banner.splitlines()[-1] == (
+        ...     f"  version {__version__}   speaking as rudolph"
+        ...     "   on https://musings.example.org:8888/api/v1"
+        ... )
+        True
+    """
+    art: str = SPLASH_ART.strip("\n")
+    if palette is not None:
+        color: int = speaker_color(name, palette)
+        art = "\n".join(text_color(row, color) for row in art.split("\n"))
+    return f"{art}\n\n  version {__version__}   speaking as {name}   on {address}"
+
+
+def palette_choose(mode: str, environ: dict[str, str] | None = None) -> Palette | None:
+    """Decide whether to color, and with which palette.
+
+    Color is for a person at a terminal. Output going to a pipe or a file
+    is left plain, and so is everything when ``NO_COLOR`` is set to a
+    non-empty value, the convention of https://no-color.org.
+
+    Args:
+        mode: ``dark`` or ``light``: the background of the terminal.
+        environ: Environment to consult; None means the process environment.
+
+    Returns:
+        The palette for the mode, or None when output should be plain.
+
+    Raises:
+        ValueError: If ``mode`` is not a key of ``PALETTES``.
+
+    Example:
+        >>> palette_choose("dark", {"NO_COLOR": "1"}) is None
+        True
+    """
+    if mode not in PALETTES:
+        raise ValueError(f"unknown mode {mode!r}; expected one of {sorted(PALETTES)}")
+    environment = os.environ if environ is None else environ
+    if environment.get("NO_COLOR") or not sys.stdout.isatty():
+        return None
+    return PALETTES[mode]
 
 
 class WireMessage(BaseModel):
@@ -288,7 +434,50 @@ class Room:
         )
 
 
-def line_render(line: SparkLine, flat: bool = False) -> str:
+def text_wrap(text: str, width: int) -> list[str]:
+    """Break text into rows no wider than a width, at word boundaries.
+
+    Each line of the text is wrapped on its own, so a line break the
+    speaker typed is kept. A single word longer than the width is cut,
+    since there is no boundary to break it at.
+
+    Args:
+        text: What to wrap; may contain newlines.
+        width: Most characters a row may hold; at least 1.
+
+    Returns:
+        The rows, in order. An empty line of text yields one empty row.
+
+    Example:
+        >>> text_wrap("the quick brown fox", 10)
+        ['the quick', 'brown fox']
+    """
+    rows: list[str] = []
+    for paragraph in text.split("\n"):
+        rows.extend(
+            textwrap.wrap(paragraph, width, break_long_words=True, break_on_hyphens=False) or [""]
+        )
+    return rows
+
+
+def width_measure() -> int | None:
+    """Measure how wide a line may be drawn, when output is a terminal.
+
+    Returns:
+        The terminal's width in columns, or None when output is not a
+        terminal and text should be left unwrapped.
+    """
+    if not sys.stdout.isatty():
+        return None
+    return shutil.get_terminal_size().columns
+
+
+def line_render(
+    line: SparkLine,
+    flat: bool = False,
+    palette: Palette | None = None,
+    width: int | None = None,
+) -> str:
     """Render one line of chat for a terminal or a pipe.
 
     Args:
@@ -298,9 +487,18 @@ def line_render(line: SparkLine, flat: bool = False) -> str:
             a program reading a pipe gets one line of chat per line read.
             When False a multi-line text keeps its newlines, each
             continuation indented.
+        palette: Colors for the time and the speaker; None renders plain.
+        width: Columns available. When given and not ``flat``, the text
+            is wrapped at word boundaries to fit, and every row after the
+            first is indented to start under the first word of the text,
+            clear of the time and the speaker. None leaves long text to
+            the terminal, and a width too narrow to leave
+            ``WRAP_WIDTH_MINIMUM`` columns for the text is ignored.
 
     Returns:
-        ``HH:MM author> text``, the time in the local timezone.
+        ``HH:MM author> text``, the time in the local timezone. With a
+        palette the time is drawn in its quiet color and the speaker,
+        with the ``>`` that follows, in that speaker's own.
 
     Example:
         >>> moment = datetime(2026, 12, 20, 14, 2).astimezone()
@@ -308,10 +506,27 @@ def line_render(line: SparkLine, flat: bool = False) -> str:
         '14:02 muse> hello'
         >>> line_render(SparkLine("m1", "muse", "one\\ntwo", moment), flat=True)
         '14:02 muse> one\\\\ntwo'
+        >>> wide = SparkLine("m1", "muse", "the quick brown fox jumps over the lazy dog", moment)
+        >>> print(line_render(wide, width=36))
+        14:02 muse> the quick brown fox
+                    jumps over the lazy dog
     """
     stamp: str = line.createdAt.astimezone().strftime("%H:%M")
-    text: str = line.text.replace("\n", "\\n") if flat else line.text.replace("\n", "\n    ")
-    return f"{stamp} {line.author}> {text}"
+    speaker: str = f"{line.author}>"
+    indent: int = len(stamp) + 1 + len(speaker) + 1
+    text: str
+    if flat:
+        text = line.text.replace("\n", "\\n")
+    elif width is not None and width - 1 - indent >= WRAP_WIDTH_MINIMUM:
+        # One column is left free: a row that exactly fills a terminal makes
+        # some of them wrap the cursor and leave a blank row behind it.
+        text = ("\n" + " " * indent).join(text_wrap(line.text, width - 1 - indent))
+    else:
+        text = line.text.replace("\n", "\n    ")
+    if palette is not None:
+        stamp = text_color(stamp, palette.time)
+        speaker = text_color(speaker, speaker_color(line.author, palette))
+    return f"{stamp} {speaker} {text}"
 
 
 def names_recent(lines: list[SparkLine], now: datetime) -> list[str]:
@@ -363,6 +578,67 @@ def name_resolve(given: str | None) -> str:
     return name
 
 
+READLINE_HIDE_START: str = "\x01"
+READLINE_HIDE_END: str = "\x02"
+TIME_COLUMNS: int = len("HH:MM ")
+
+
+@dataclass(frozen=True)
+class Prompt:
+    """The input prompt, in the three forms its three users need.
+
+    The prompt is indented by the width of a time, so that what is typed
+    starts in the same column as the text of every line above it, and the
+    stamp that replaces a sent line lands without anything moving.
+
+    Attributes:
+        plain: The prompt without color, whose length is its width on screen.
+        shown: The prompt as written straight to the terminal, with color.
+        asked: The prompt as handed to ``input``. With ``readline`` each
+            color sequence is bracketed by the markers that tell it the
+            sequence takes no columns, without which it misplaces the
+            cursor on a long or recalled line.
+
+    Example:
+        >>> prompt_build("rudolph", None).plain
+        '      rudolph> '
+    """
+
+    plain: str
+    shown: str
+    asked: str
+
+
+def prompt_build(name: str, palette: Palette | None) -> Prompt:
+    """Build the input prompt for a participant.
+
+    Args:
+        name: The name the participant speaks under.
+        palette: Colors; with one the name is drawn in the participant's
+            own speaker color, as it is on their lines. None is plain.
+
+    Returns:
+        The prompt in its plain, shown and asked forms. Without a palette
+        the three are the same string.
+
+    Example:
+        >>> prompt_build("rudolph", None).asked
+        '      rudolph> '
+    """
+    plain: str = f"{' ' * TIME_COLUMNS}{name}> "
+    if palette is None:
+        return Prompt(plain=plain, shown=plain, asked=plain)
+    start: str = f"\x1b[38;5;{speaker_color(name, palette)}m"
+    shown: str = f"{' ' * TIME_COLUMNS}{start}{name}>{COLOR_RESET} "
+    if readline is None:
+        return Prompt(plain=plain, shown=shown, asked=shown)
+    asked: str = (
+        f"{' ' * TIME_COLUMNS}{READLINE_HIDE_START}{start}{READLINE_HIDE_END}{name}>"
+        f"{READLINE_HIDE_START}{COLOR_RESET}{READLINE_HIDE_END} "
+    )
+    return Prompt(plain=plain, shown=shown, asked=asked)
+
+
 def incoming_print(text: str, prompt: str) -> None:
     """Print text that arrived while the user may be typing.
 
@@ -372,7 +648,8 @@ def incoming_print(text: str, prompt: str) -> None:
 
     Args:
         text: What to print, without a trailing newline.
-        prompt: The prompt ``input`` is currently showing.
+        prompt: The prompt ``input`` is currently showing, in the form
+            that can be written straight to the terminal.
     """
     if readline is None or not sys.stdout.isatty():
         print(text, flush=True)
@@ -381,7 +658,7 @@ def incoming_print(text: str, prompt: str) -> None:
     sys.stdout.flush()
 
 
-def sent_print(line: SparkLine, prompt: str, typed: str) -> None:
+def sent_print(line: SparkLine, prompt: str, typed: str, palette: Palette | None = None) -> None:
     """Show a line just sent as the room has it, with the server's time.
 
     On a terminal the row or rows holding the prompt and the typed text
@@ -392,10 +669,12 @@ def sent_print(line: SparkLine, prompt: str, typed: str) -> None:
 
     Args:
         line: The line as the server stored it.
-        prompt: The prompt the text was typed at.
+        prompt: The prompt the text was typed at, without color, so
+            that its length is its width on screen.
         typed: The text exactly as typed, used to count the rows to replace.
+        palette: Colors for the rendered line; None renders plain.
     """
-    rendered: str = line_render(line)
+    rendered: str = line_render(line, palette=palette, width=width_measure())
     if not (sys.stdout.isatty() and sys.stdin.isatty()):
         print(rendered, flush=True)
         return
@@ -510,7 +789,9 @@ def who_print(room: Room) -> None:
         print(f"nobody has spoken in the last {minutes} minutes")
 
 
-def conversation_run(room: Room, watchRoom: Room, interval: float, history: int) -> int:
+def conversation_run(
+    room: Room, watchRoom: Room, interval: float, history: int, palette: Palette | None = None
+) -> int:
     """Run the interactive room until the user leaves.
 
     Args:
@@ -519,31 +800,35 @@ def conversation_run(room: Room, watchRoom: Room, interval: float, history: int)
             client and the same memory, polled from the watch thread.
         interval: Seconds between polls.
         history: How many earlier lines to show on joining.
+        palette: Colors for the lines shown; None shows them plain.
 
     Returns:
         Process exit status: 0 after a normal leave, 1 if the room could
         not be read on joining.
     """
-    prompt: str = f"{room.name}> "
+    prompt: Prompt = prompt_build(room.name, palette)
     try:
         earlier: list[SparkLine] = watchRoom.history_skip(history)
     except RoomError as error:
         print(f"spark: cannot join the room: {error}", file=sys.stderr)
         return 1
+    print(f"\n{splash_render(room.name, str(room.client.base_url), palette)}\n")
     for line in earlier:
-        print(line_render(line))
+        print(line_render(line, palette=palette, width=width_measure()))
     print("spark: in the room as " + room.name + "; /who lists speakers, /quit or Ctrl-D leaves")
     watch = RoomWatch(
         watchRoom,
         interval,
-        onLine=lambda line: incoming_print(line_render(line), prompt),
-        onNotice=lambda notice: incoming_print(notice, prompt),
+        onLine=lambda line: incoming_print(
+            line_render(line, palette=palette, width=width_measure()), prompt.shown
+        ),
+        onNotice=lambda notice: incoming_print(notice, prompt.shown),
     )
     watch.start()
     try:
         while True:
             try:
-                typed: str = input(prompt)
+                typed: str = input(prompt.asked)
             except EOFError:
                 print()
                 break
@@ -563,19 +848,21 @@ def conversation_run(room: Room, watchRoom: Room, interval: float, history: int)
             except RoomError as error:
                 print(f"spark: not sent: {error}", file=sys.stderr)
                 continue
-            sent_print(sent, prompt, typed)
+            sent_print(sent, prompt.plain, typed, palette)
     finally:
         watch.stop()
     return 0
 
 
-def listening_run(room: Room, interval: float, history: int) -> int:
+def listening_run(room: Room, interval: float, history: int, palette: Palette | None = None) -> int:
     """Print the room to stdout, one line of chat per line, until interrupted.
 
     Args:
         room: The room to listen to.
         interval: Seconds between polls.
         history: How many earlier lines to print first.
+        palette: Colors for the lines printed; None prints them plain,
+            which is what a pipe gets.
 
     Returns:
         Process exit status: 0 when interrupted, 1 if the room could not
@@ -587,11 +874,11 @@ def listening_run(room: Room, interval: float, history: int) -> int:
         print(f"spark: cannot join the room: {error}", file=sys.stderr)
         return 1
     for line in earlier:
-        print(line_render(line, flat=True), flush=True)
+        print(line_render(line, flat=True, palette=palette), flush=True)
     watch = RoomWatch(
         room,
         interval,
-        onLine=lambda line: print(line_render(line, flat=True), flush=True),
+        onLine=lambda line: print(line_render(line, flat=True, palette=palette), flush=True),
         onNotice=lambda notice: print(notice, file=sys.stderr, flush=True),
     )
     try:
@@ -642,7 +929,19 @@ def spark_run(argv: list[str] | None = None) -> None:
         help=f"Earlier lines to show on joining (default {HISTORY_DEFAULT_LINES}, "
         "or 0 with --listen).",
     )
+    parser.add_argument("--version", action="version", version=f"spark {__version__}")
+    parser.add_argument(
+        "--mode",
+        choices=sorted(PALETTES),
+        default=os.environ.get("MUSINGS_SPARK_MODE") or MODE_DEFAULT,
+        help="Background of your terminal, which decides the colors of the time and "
+        f"the speaker (default: MUSINGS_SPARK_MODE, then {MODE_DEFAULT}). Output to a "
+        "pipe is never colored, and NO_COLOR turns color off.",
+    )
     args = parser.parse_args(argv)
+    if args.mode not in PALETTES:
+        parser.error(f"MUSINGS_SPARK_MODE must be one of {sorted(PALETTES)}, not {args.mode!r}")
+    palette: Palette | None = palette_choose(args.mode)
     if args.interval <= 0:
         parser.error("--interval must be greater than 0")
     if args.history is not None and args.history < 0:
@@ -662,10 +961,10 @@ def spark_run(argv: list[str] | None = None) -> None:
             raise SystemExit(1) from error
         raise SystemExit(0)
     if args.listen:
-        raise SystemExit(listening_run(room, args.interval, args.history or 0))
+        raise SystemExit(listening_run(room, args.interval, args.history or 0, palette))
     history: int = HISTORY_DEFAULT_LINES if args.history is None else args.history
     watchRoom = Room(transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, room.memory)
-    raise SystemExit(conversation_run(room, watchRoom, args.interval, history))
+    raise SystemExit(conversation_run(room, watchRoom, args.interval, history, palette))
 
 
 if __name__ == "__main__":

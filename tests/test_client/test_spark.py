@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -12,13 +13,20 @@ import pytest
 
 from client import spark
 from client.spark import (
+    PALETTES,
     SPARK_MARKER,
     Room,
     RoomError,
     RoomWatch,
     SparkLine,
     line_render,
+    palette_choose,
+    prompt_build,
+    splash_render,
     sent_print,
+    speaker_color,
+    text_color,
+    text_wrap,
     name_resolve,
     names_recent,
     spark_run,
@@ -441,5 +449,300 @@ def test_a_sent_line_on_a_terminal_replaces_what_was_typed(
         "client.spark.shutil.get_terminal_size", lambda: spark.os.terminal_size((40, 24))
     )
     moment = datetime(2026, 12, 20, 14, 2).astimezone()
-    sent_print(SparkLine("m1", "rudolph", typed, moment), "rudolph> ", typed)
-    assert capsys.readouterr().out == f"\x1b[{rows}A\r\x1b[J14:02 rudolph> {typed}\n"
+    line = SparkLine("m1", "rudolph", typed, moment)
+    sent_print(line, "rudolph> ", typed)
+    stamped = line_render(line, width=40)
+    assert capsys.readouterr().out == f"\x1b[{rows}A\r\x1b[J{stamped}\n"
+    assert stamped.replace("\n" + " " * 15, "") == f"14:02 rudolph> {typed}"
+
+
+def test_a_colored_line_draws_time_and_speaker_and_leaves_the_text_plain() -> None:
+    """With a palette the time and the speaker are colored; what was said is not."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    palette = PALETTES["dark"]
+    rendered = line_render(SparkLine("m1", "muse", "hello", moment), palette=palette)
+    speaker = speaker_color("muse", palette)
+    assert (
+        rendered == f"\x1b[38;5;{palette.time}m14:02\x1b[0m \x1b[38;5;{speaker}mmuse>\x1b[0m hello"
+    )
+
+
+def test_stripped_of_color_a_line_is_the_plain_line() -> None:
+    """Color adds escape sequences and nothing else, in either mode and flat or not."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "one\ntwo", moment)
+    for mode in ("dark", "light"):
+        for flat in (False, True):
+            colored = line_render(line, flat=flat, palette=PALETTES[mode])
+            assert re.sub(r"\x1b\[[0-9;]*m", "", colored) == line_render(line, flat=flat)
+
+
+def test_a_speaker_keeps_one_color_and_it_comes_from_the_palette() -> None:
+    """The same name always maps to the same palette entry, in each mode."""
+    for palette in PALETTES.values():
+        first = speaker_color("rudolph", palette)
+        assert first == speaker_color("rudolph", palette)
+        assert first in palette.speakers
+
+
+def test_the_palette_shares_its_colors_among_speakers() -> None:
+    """Different names spread over the palette instead of all landing on one color."""
+    palette = PALETTES["dark"]
+    names = ["rudolph", "muse", "duet", "codex", "ada", "grace", "linus", "ken", "dennis", "bjarne"]
+    assert len({speaker_color(name, palette) for name in names}) >= 4
+
+
+def test_dark_and_light_are_different_palettes_of_valid_colors() -> None:
+    """The two modes differ, and every entry is a 256-color palette number."""
+    assert sorted(PALETTES) == ["dark", "light"]
+    assert PALETTES["dark"] != PALETTES["light"]
+    for palette in PALETTES.values():
+        assert len(set(palette.speakers)) == len(palette.speakers) >= 6
+        assert all(0 <= color <= 255 for color in (palette.time, *palette.speakers))
+
+
+def test_text_color_wraps_and_resets() -> None:
+    """A colored piece ends with a reset, so color never leaks into what follows."""
+    assert text_color("x", 81) == "\x1b[38;5;81mx\x1b[0m"
+
+
+def test_color_is_for_a_terminal_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pipe gets no color; a terminal gets the palette of the chosen mode."""
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: False)
+    assert palette_choose("dark", {}) is None
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: True)
+    assert palette_choose("dark", {}) is PALETTES["dark"]
+    assert palette_choose("light", {}) is PALETTES["light"]
+
+
+def test_no_color_turns_color_off_on_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NO_COLOR set to anything non-empty wins over the mode; empty does not."""
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: True)
+    assert palette_choose("dark", {"NO_COLOR": "1"}) is None
+    assert palette_choose("dark", {"NO_COLOR": ""}) is PALETTES["dark"]
+
+
+def test_an_unknown_mode_is_refused() -> None:
+    """Asked for a mode that does not exist, the chooser raises instead of guessing."""
+    with pytest.raises(ValueError, match="unknown mode"):
+        palette_choose("sepia", {})
+
+
+@pytest.mark.parametrize("arguments", [["--mode", "sepia"], []])
+def test_a_bad_mode_is_a_usage_error(
+    arguments: list[str], live_server: LiveServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mode outside dark and light exits 2, from the flag or from the environment."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    if not arguments:
+        monkeypatch.setenv("MUSINGS_SPARK_MODE", "sepia")
+    with pytest.raises(SystemExit) as leave:
+        spark_run([*arguments, "--name", "muse", "--say", "x"])
+    assert leave.value.code == 2
+
+
+def test_the_mode_comes_from_the_environment_when_no_flag_is_given(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """MUSINGS_SPARK_MODE=light colors a terminal listener with the light palette."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: True)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("MUSINGS_SPARK_MODE", "light")
+    Room(live_server.client(), "muse").line_say("hi")
+
+    def poll_interrupt(self: RoomWatch) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(RoomWatch, "room_poll", poll_interrupt)
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "bridge", "--listen", "--history", "1"])
+    printed = capsys.readouterr().out
+    assert f"\x1b[38;5;{PALETTES['light'].time}m" in printed
+    assert f"\x1b[38;5;{speaker_color('muse', PALETTES['light'])}mmuse>\x1b[0m hi" in printed
+
+
+def test_a_piped_listener_stays_plain_whatever_the_mode(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Output that is not a terminal carries no escape sequences, so a bridge reads clean text."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    Room(live_server.client(), "muse").line_say("hi")
+
+    def poll_interrupt(self: RoomWatch) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(RoomWatch, "room_poll", poll_interrupt)
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "bridge", "--listen", "--history", "1", "--mode", "light"])
+    assert "\x1b" not in capsys.readouterr().out
+
+
+def test_a_sent_line_on_a_terminal_is_stamped_in_color(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The stamp that replaces a typed line uses the palette too."""
+    monkeypatch.setattr("client.spark.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("client.spark.sys.stdin.isatty", lambda: True)
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "rudolph", "hello?", moment)
+    sent_print(line, "rudolph> ", "hello?", PALETTES["dark"])
+    assert capsys.readouterr().out.endswith(line_render(line, palette=PALETTES["dark"]) + "\n")
+
+
+def test_long_text_wraps_at_words_under_the_first_word() -> None:
+    """A line too long for the terminal breaks between words, indented past time and speaker."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "the quick brown fox jumps over the lazy dog", moment)
+    rows = line_render(line, width=36).split("\n")
+    assert rows == ["14:02 muse> the quick brown fox", "            jumps over the lazy dog"]
+    assert all(len(row) < 36 for row in rows)
+
+
+def test_wrapping_keeps_the_line_breaks_the_speaker_typed() -> None:
+    """A newline in the text still starts a new row, at the same indent."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "first paragraph here\nsecond", moment)
+    assert line_render(line, width=60).split("\n") == [
+        "14:02 muse> first paragraph here",
+        "            second",
+    ]
+
+
+def test_a_word_longer_than_the_width_is_cut() -> None:
+    """With no boundary to break at, an overlong word is split so no row overflows."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "x" * 70, moment)
+    rows = line_render(line, width=40).split("\n")
+    assert len(rows) == 3
+    assert all(len(row) < 40 for row in rows)
+    assert "".join(row.strip().removeprefix("14:02 muse> ") for row in rows) == "x" * 70
+
+
+def test_wrapping_measures_visible_width_when_colored() -> None:
+    """Color sequences take no columns: a colored line wraps at the same words as a plain one."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "the quick brown fox jumps over the lazy dog", moment)
+    colored = line_render(line, palette=PALETTES["dark"], width=36)
+    assert re.sub(r"\x1b\[[0-9;]*m", "", colored) == line_render(line, width=36)
+
+
+def test_a_terminal_too_narrow_to_wrap_in_is_left_alone() -> None:
+    """Below the minimum text width the line is not wrapped, the terminal does what it can."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "the quick brown fox jumps over the lazy dog", moment)
+    assert line_render(line, width=20) == line_render(line)
+
+
+def test_flat_output_is_never_wrapped() -> None:
+    """A bridge reading a pipe gets one physical line whatever width is passed."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    line = SparkLine("m1", "muse", "the quick brown fox jumps over the lazy dog", moment)
+    assert "\n" not in line_render(line, flat=True, width=30)
+
+
+def test_text_wrap_keeps_an_empty_line() -> None:
+    """A blank line between paragraphs survives wrapping as an empty row."""
+    assert text_wrap("one\n\ntwo", 10) == ["one", "", "two"]
+
+
+def test_splash_carries_sparks_own_version_name_and_address() -> None:
+    """The banner has the lettering and a detail line with spark's version, not the package's."""
+    banner = splash_render("rudolph", "https://musings.example.org:8888/api/v1")
+    assert spark.SPLASH_ART.strip("\n") in banner
+    assert banner.splitlines()[-1] == (
+        f"  version {spark.__version__}   speaking as rudolph"
+        "   on https://musings.example.org:8888/api/v1"
+    )
+    assert all(row == row.rstrip() and len(row) <= 80 for row in spark.SPLASH_ART.splitlines())
+
+
+def test_sparks_version_is_semver_and_its_own() -> None:
+    """Spark's version is a three-part number kept in spark, apart from the package version."""
+    import app
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", spark.__version__)
+    assert spark.__version__ != app.__version__
+
+
+def test_splash_lettering_takes_the_speakers_color() -> None:
+    """With a palette each row of the lettering is drawn in the participant's own color."""
+    banner = splash_render("rudolph", "http://x", PALETTES["dark"])
+    color = speaker_color("rudolph", PALETTES["dark"])
+    assert banner.startswith(f"\x1b[38;5;{color}m")
+    assert re.sub(r"\x1b\[[0-9;]*m", "", banner) == splash_render("rudolph", "http://x")
+
+
+def test_joining_shows_the_splash_before_the_room(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An interactive start prints the banner first, then history, then the hint line."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    Room(live_server.client(), "muse").line_say("earlier")
+    monkeypatch.setattr("builtins.input", input_script([]))
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph"])
+    printed = capsys.readouterr().out
+    splash = printed.index(f"version {spark.__version__}   speaking as rudolph   on ")
+    assert splash < printed.index("muse> earlier") < printed.index("in the room as rudolph")
+
+
+def test_say_and_listen_print_no_splash(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One-shot and bridge modes stay clean: no banner in their output."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "muse", "--say", "x"])
+
+    def poll_interrupt(self: RoomWatch) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(RoomWatch, "room_poll", poll_interrupt)
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "bridge", "--listen"])
+    captured = capsys.readouterr()
+    assert "version" not in captured.out and "version" not in captured.err
+
+
+def test_version_flag_prints_sparks_version(capsys: pytest.CaptureFixture[str]) -> None:
+    """spark --version names spark and its own version, and exits 0."""
+    with pytest.raises(SystemExit) as leave:
+        spark_run(["--version"])
+    assert leave.value.code == 0
+    assert capsys.readouterr().out.strip() == f"spark {spark.__version__}"
+
+
+def test_the_prompt_lines_up_with_the_text_of_the_lines_above() -> None:
+    """Typed text starts in the column where a stamped line's text starts."""
+    moment = datetime(2026, 12, 20, 14, 2).astimezone()
+    prompt = prompt_build("rudolph", None)
+    assert prompt.plain == "      rudolph> "
+    assert len(prompt.plain) == len(line_render(SparkLine("m1", "rudolph", "", moment)))
+    assert prompt.shown == prompt.asked == prompt.plain
+
+
+def test_the_prompt_is_drawn_in_the_speakers_own_color() -> None:
+    """With a palette the name in the prompt takes the color the speaker's lines have."""
+    palette = PALETTES["dark"]
+    prompt = prompt_build("rudolph", palette)
+    color = speaker_color("rudolph", palette)
+    assert prompt.shown == f"      \x1b[38;5;{color}mrudolph>\x1b[0m "
+    assert re.sub(r"\x1b\[[0-9;]*m", "", prompt.shown) == prompt.plain
+
+
+def test_the_prompt_given_to_readline_marks_its_color_as_taking_no_room() -> None:
+    """Each color sequence sits between readline's markers, and nothing else does."""
+    prompt = prompt_build("rudolph", PALETTES["dark"])
+    hidden = re.findall(r"\x01(.*?)\x02", prompt.asked)
+    assert len(hidden) == 2 and all(piece.startswith("\x1b[") for piece in hidden)
+    assert re.sub(r"\x01.*?\x02", "", prompt.asked) == prompt.plain
+    assert prompt.asked.replace("\x01", "").replace("\x02", "") == prompt.shown
+
+
+def test_without_readline_the_prompt_carries_no_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where readline is absent the markers would be printed as junk, so they are left out."""
+    monkeypatch.setattr(spark, "readline", None)
+    prompt = prompt_build("rudolph", PALETTES["dark"])
+    assert prompt.asked == prompt.shown
+    assert "\x01" not in prompt.asked
