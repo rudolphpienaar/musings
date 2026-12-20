@@ -79,6 +79,10 @@
 
 * Fix: the `rush` and `mush` prompts load readline, so arrow keys, history within a run, and Ctrl-L to clear the screen work. They were described as having line editing and did not.
 
+== v0.9.0 -- done
+
+* The `rush` prompt keeps its history between runs, one file per executor under `$XDG_STATE_HOME/musings` (`~/.local/state/musings` by default), readable by its owner only, 2000 lines at most. `MUSINGS_RUSH_HISTORY` names another file, or turns it off when set to nothing.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

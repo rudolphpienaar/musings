@@ -71,22 +71,26 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import posixpath
 import signal
 import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
 from client import transport
 
 # Importing readline is what gives ``input`` its line editing: arrow keys,
-# history within the run, Ctrl-A and Ctrl-E, and Ctrl-L to clear the screen.
-# Without it the prompt takes raw characters and prints ^L and ^[[A.
-with contextlib.suppress(ImportError):
-    import readline  # noqa: F401  # imported for its effect on input()
+# history, Ctrl-A and Ctrl-E, and Ctrl-L to clear the screen. Without it the
+# prompt takes raw characters and prints ^L and ^[[A.
+try:
+    import readline
+except ImportError:  # pragma: no cover - readline is absent only off POSIX
+    readline = None  # type: ignore[assignment]  # optional module, checked before each use
 from client.rush_executor import name_check
 from client.rush_tty import SessionUnsupported, session_run
 
@@ -374,7 +378,9 @@ def command_capture(
             errors.extend(item.get("errors", []))
         elif item.get("type") == "error":
             errors.append(str(item["errors"]))
-    return CaptureResult(ok=ok, stdout="".join(stdoutParts), stderr="".join(stderrParts), errors=errors)
+    return CaptureResult(
+        ok=ok, stdout="".join(stdoutParts), stderr="".join(stderrParts), errors=errors
+    )
 
 
 def cwd_discover(client: httpx.Client, target: str | None = None) -> str:
@@ -529,6 +535,82 @@ def target_resolve(client: httpx.Client, name: str | None) -> str | None:
     return next(iter(targets)) if targets else None
 
 
+HISTORY_LENGTH = 2000
+HISTORY_VARIABLE = "MUSINGS_RUSH_HISTORY"
+
+
+def historyPath_resolve(target: str | None, environ: dict[str, str] | None = None) -> Path | None:
+    """Decide where the prompt's history is kept between runs.
+
+    History is kept per executor, because what is typed at one machine,
+    its paths above all, is rarely what is wanted at another. The file
+    lives under the state directory of the XDG base directory
+    specification, which is where a program's history belongs.
+
+    Args:
+        target: Name of the executor this run talks to, or None when it
+            talks to the one unnamed executor.
+        environ: Environment to consult; None means the process environment.
+
+    Returns:
+        ``$MUSINGS_RUSH_HISTORY`` when that is set to a path;
+        otherwise ``rush-<target>.history``, or ``rush.history`` with no
+        target, inside ``$XDG_STATE_HOME/musings`` (``~/.local/state/musings``
+        by default). None when ``MUSINGS_RUSH_HISTORY`` is set to an
+        empty string, which turns saved history off.
+    """
+    environment = os.environ if environ is None else environ
+    if HISTORY_VARIABLE in environment:
+        chosen = environment[HISTORY_VARIABLE]
+        return Path(chosen).expanduser() if chosen else None
+    stateHome = environment.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    name = f"rush-{target}.history" if target else "rush.history"
+    return Path(stateHome) / "musings" / name
+
+
+def history_load(path: Path | None) -> None:
+    """Fill the prompt's history from a file saved by an earlier run.
+
+    A missing or unreadable file leaves the history empty: a prompt
+    without yesterday's commands is not worth refusing to start for.
+
+    Args:
+        path: The history file, or None when saved history is off or
+            there is no readline.
+    """
+    if readline is None or path is None:
+        return
+    readline.set_history_length(HISTORY_LENGTH)
+    with contextlib.suppress(OSError):
+        readline.read_history_file(str(path))
+
+
+def history_save(path: Path | None) -> None:
+    """Write the prompt's history to its file, for the next run.
+
+    The file is readable by its owner only, since a command line can
+    carry a secret, and holds at most ``HISTORY_LENGTH`` lines. Two
+    prompts open on the same executor each write the whole history as
+    they leave, so the last to leave decides the file. A file that
+    cannot be written is reported and otherwise ignored.
+
+    Args:
+        path: The history file, or None when saved history is off or
+            there is no readline.
+    """
+    if readline is None or path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(descriptor)
+        os.chmod(path, 0o600)
+        readline.set_history_length(HISTORY_LENGTH)
+        readline.write_history_file(str(path))
+    except OSError as error:
+        print(f"rush: history not saved to {path}: {error}", file=sys.stderr)
+
+
 def rush_run(argv: list[str] | None = None) -> None:
     """Run the read-eval-print loop until quit or EOF.
 
@@ -544,9 +626,7 @@ def rush_run(argv: list[str] | None = None) -> None:
         default=None,
         help="The executor to talk to. Without it, the one attached executor is used.",
     )
-    parser.add_argument(
-        "--list", action="store_true", help="List the attached executors and exit."
-    )
+    parser.add_argument("--list", action="store_true", help="List the attached executors and exit.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--tty",
@@ -587,35 +667,40 @@ def rush_run(argv: list[str] | None = None) -> None:
     inTerminal: bool = atTerminal and not args.line and not args.tty
     cwd = cwd_discover(client, target)
     label = f"rush@{target}" if target else "rush"
-    while True:
-        display = cwd if cwd else "?"
-        try:
-            line = input(f"{label}:{display}$ ")
-        except EOFError:
-            print()
-            break
-        except KeyboardInterrupt:
-            print()
-            continue
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped in ("quit", "exit"):
-            break
-        if stripped == "cd" or stripped.startswith("cd "):
-            arg = stripped[2:].strip() or None
-            cwd = cd_remote(client, cwd, arg, target)
-            continue
-        if inTerminal:
+    historyPath = historyPath_resolve(target) if atTerminal else None
+    history_load(historyPath)
+    try:
+        while True:
+            display = cwd if cwd else "?"
             try:
-                session_run(client, target, cancelClient_build, command=stripped, cwd=cwd)
+                line = input(f"{label}:{display}$ ")
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                print()
                 continue
-            except SessionUnsupported as unsupported:
-                # Nothing ran and nothing local changed: say why, and serve
-                # this line and the rest the way this executor can.
-                print(f"{unsupported}\nUsing line mode.", file=sys.stderr)
-                inTerminal = False
-        command_run(client, stripped, cwd, target=target)
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped in ("quit", "exit"):
+                break
+            if stripped == "cd" or stripped.startswith("cd "):
+                arg = stripped[2:].strip() or None
+                cwd = cd_remote(client, cwd, arg, target)
+                continue
+            if inTerminal:
+                try:
+                    session_run(client, target, cancelClient_build, command=stripped, cwd=cwd)
+                    continue
+                except SessionUnsupported as unsupported:
+                    # Nothing ran and nothing local changed: say why, and serve
+                    # this line and the rest the way this executor can.
+                    print(f"{unsupported}\nUsing line mode.", file=sys.stderr)
+                    inTerminal = False
+            command_run(client, stripped, cwd, target=target)
+    finally:
+        history_save(historyPath)
 
 
 if __name__ == "__main__":

@@ -436,3 +436,75 @@ def test_bare_rush_pins_a_session_to_the_single_named_executor(
     turn.join(10.0)
     assert seen == ["muse", "muse"]
     assert "i am muse" in capsys.readouterr().out
+
+
+def test_history_file_is_per_executor_under_the_state_directory(tmp_path) -> None:
+    """Each executor has its own history file under XDG_STATE_HOME/musings."""
+    from client.rush import historyPath_resolve
+
+    environ = {"XDG_STATE_HOME": str(tmp_path)}
+    assert historyPath_resolve("muse", environ) == tmp_path / "musings" / "rush-muse.history"
+    assert historyPath_resolve(None, environ) == tmp_path / "musings" / "rush.history"
+
+
+def test_history_file_defaults_to_local_state_in_the_home_directory(monkeypatch, tmp_path) -> None:
+    """Without XDG_STATE_HOME the file is under ~/.local/state/musings."""
+    from client.rush import historyPath_resolve
+
+    monkeypatch.setattr("client.rush.Path.home", lambda: tmp_path)
+    expected = tmp_path / ".local" / "state" / "musings" / "rush-duet.history"
+    assert historyPath_resolve("duet", {}) == expected
+
+
+def test_history_variable_overrides_the_path_and_empty_turns_it_off(tmp_path) -> None:
+    """MUSINGS_RUSH_HISTORY names the file; set to nothing, history is not saved."""
+    from client.rush import historyPath_resolve
+
+    chosen = tmp_path / "mine.history"
+    assert historyPath_resolve("muse", {"MUSINGS_RUSH_HISTORY": str(chosen)}) == chosen
+    assert historyPath_resolve("muse", {"MUSINGS_RUSH_HISTORY": ""}) is None
+
+
+def test_history_round_trips_through_its_file(tmp_path) -> None:
+    """What one run saves the next loads, in a file only its owner can read."""
+    import readline
+
+    from client.rush import history_load, history_save
+
+    path = tmp_path / "deep" / "dir" / "rush.history"
+    readline.clear_history()
+    readline.add_history("ls -la")
+    readline.add_history("vi notes.txt")
+    history_save(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    readline.clear_history()
+    history_load(path)
+    recalled = [
+        readline.get_history_item(i) for i in range(1, readline.get_current_history_length() + 1)
+    ]
+    readline.clear_history()
+    assert recalled == ["ls -la", "vi notes.txt"]
+
+
+def test_history_with_no_file_or_no_path_is_simply_empty(tmp_path, capsys) -> None:
+    """A missing file loads nothing, None does nothing, and neither complains."""
+    import readline
+
+    from client.rush import history_load, history_save
+
+    readline.clear_history()
+    history_load(tmp_path / "absent.history")
+    history_load(None)
+    history_save(None)
+    assert readline.get_current_history_length() == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_history_that_cannot_be_written_is_reported_not_fatal(tmp_path, capsys) -> None:
+    """An unwritable location costs a message on stderr and nothing else."""
+    from client.rush import history_save
+
+    blocker = tmp_path / "file-not-dir"
+    blocker.write_text("x")
+    history_save(blocker / "rush.history")
+    assert "history not saved" in capsys.readouterr().err

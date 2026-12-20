@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.8.1, 2026-12-20
+v0.9.0, 2026-12-20
 :toc:
 :sectnums:
 
@@ -312,7 +312,9 @@ rush@muse:/home/hatch$ cd workspace
 rush@muse:/home/hatch/workspace$ quit
 ----
 
-Keys typed while a command is still running go to that command, as its input, and are not held for the next prompt. Each command is its own process on the far side. The directory carries from line to line, because `rush` tracks it and starts every command there, but a variable exported or an alias defined in one line is gone in the next, and Tab cannot complete a far filename, since the line is edited here. Where those matter, `rush --tty` is the other choice: one continuous shell on the executor, every key sent to it.
+Keys typed while a command is still running go to that command, as its input, and are not held for the next prompt. The prompt remembers what was typed, across runs: the up arrow recalls earlier commands, and Ctrl-R searches them. History is kept per executor, in `rush-<name>.history` under `$XDG_STATE_HOME/musings` (`~/.local/state/musings` by default), because a command typed at one machine is rarely wanted at another. The file is readable by its owner only and holds 2000 lines at most. `MUSINGS_RUSH_HISTORY` names a different file, and set to an empty value turns saved history off. The convention is that of the XDG Base Directory Specification, https://specifications.freedesktop.org/basedir-spec/latest/, which places a program's history under its state directory.
+
+Each command is its own process on the far side. The directory carries from line to line, because `rush` tracks it and starts every command there, but a variable exported or an alias defined in one line is gone in the next, and Tab cannot complete a far filename, since the line is edited here. Where those matter, `rush --tty` is the other choice: one continuous shell on the executor, every key sent to it.
 
 With `--tty`, `rush` is a terminal. It opens a session on the executor, which allocates a pseudo-terminal and runs your shell there in it, and from then on this window is that one: the far shell's own prompt, tab completion and history, job control, and anything full-screen, an editor, a pager, `top`. Keys are sent as they are pressed and nothing is interpreted on the way, so Ctrl-C interrupts the far command, Ctrl-Z suspends it, Ctrl-\ quits it and Ctrl-D ends the shell, each because the far terminal says so. The window size goes across when the session opens and again whenever the window is resized. When the far shell exits, `rush` exits with its status.
 
