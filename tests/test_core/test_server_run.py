@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
+import subprocess
+
 import pytest
 
 from app.core.config import settings_get
-from app.main import pollerUrl_derive, server_run
+from app import __version__
+from app.main import SPLASH_ART, pollerUrl_derive, revision_read, server_run, splash_render
 
 
 @pytest.fixture
@@ -134,3 +137,110 @@ def test_poller_url_unresolvable_name_falls_back() -> None:
     """A name that does not resolve is not trusted to be loopback."""
     url = pollerUrl_derive("https://no-such-host.invalid:8888/api/v1", 8888, "https")
     assert url == "https://127.0.0.1:8888/api/v1"
+
+
+def test_splash_names_the_service_and_its_version() -> None:
+    """The banner carries the figlet name, the version and the address."""
+    banner = splash_render("9.8.7", "https://0.0.0.0:8443", False)
+    assert SPLASH_ART.strip("\n") in banner
+    assert banner.splitlines()[-1] == "  version 9.8.7   listening on https://0.0.0.0:8443"
+
+
+def test_splash_says_when_a_poller_runs_in_process() -> None:
+    """An in-process poller makes this host an execution target, so it is announced."""
+    assert "poller: in process" in splash_render("9.8.7", "http://127.0.0.1:8000", True)
+    assert "poller" not in splash_render("9.8.7", "http://127.0.0.1:8000", False)
+
+
+def test_splash_art_has_no_trailing_whitespace_and_fits_a_terminal() -> None:
+    """The lettering stays inside 80 columns and carries no stray spaces."""
+    for line in SPLASH_ART.splitlines():
+        assert line == line.rstrip()
+        assert len(line) <= 80
+
+
+def test_server_prints_the_splash_before_serving(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Starting the server prints the banner, on stderr, with the real version."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    monkeypatch.setattr("app.main.revision_read", lambda: "abc1234")
+    server_run([])
+    captured = capsys.readouterr()
+    assert SPLASH_ART.strip("\n") in captured.err
+    assert f"version {__version__} (abc1234)   listening on http://127.0.0.1:8000" in captured.err
+    assert captured.out == ""
+    assert len(uvicorn_calls) == 1
+
+
+def test_refused_start_prints_no_splash(
+    uvicorn_calls: list[dict[str, object]],
+    fresh_settings: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A refused start shows only its error, not a banner for a server that never ran."""
+    monkeypatch.setenv("MUSINGS_URL", "http://127.0.0.1:8000/api/v1")
+    with pytest.raises(SystemExit):
+        server_run(["--public"])
+    assert "version" not in capsys.readouterr().err
+    assert uvicorn_calls == []
+
+
+def test_splash_shows_the_revision_beside_the_version() -> None:
+    """A known revision follows the version in parentheses; an unknown one is left out."""
+    withRevision = splash_render("9.8.7", "http://127.0.0.1:8000", False, "abc1234")
+    assert withRevision.splitlines()[-1].startswith("  version 9.8.7 (abc1234)   listening")
+    assert "(" not in splash_render("9.8.7", "http://127.0.0.1:8000", False).splitlines()[-1]
+
+
+def test_revision_is_the_short_hash_of_a_checkout(tmp_path: Path) -> None:
+    """Inside a git checkout the revision is what git reports for HEAD."""
+    environment = {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+    }
+    for arguments in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(["git", "-C", str(tmp_path), *arguments], check=True, env=environment)
+    expected = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "--short", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert expected
+    assert revision_read(tmp_path) == expected
+
+
+def test_revision_is_none_outside_a_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory that is not a git checkout has no revision."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    assert revision_read(tmp_path) is None
+
+
+def test_revision_is_none_when_git_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a git executable the banner simply has no revision."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert revision_read() is None
+
+
+def test_revision_is_none_when_git_does_not_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git that hangs past the time limit costs the start nothing but the revision."""
+
+    def run_hang(*args: object, **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd="git", timeout=0.0)
+
+    monkeypatch.setattr("app.main.subprocess.run", run_hang)
+    assert revision_read() is None
