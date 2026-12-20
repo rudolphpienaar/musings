@@ -57,6 +57,7 @@ logger = logging.getLogger("musings.rush")
 
 PROTOCOL_HEARTBEAT = 2
 PROTOCOL_SESSION = 3
+EVENT_TAIL_LENGTH = 4096
 STREAM_END_TYPES = ("result", "error", "exit")
 STREAM_CHECK_SECONDS = 1.0
 EXECUTOR_FORGET_SECONDS = 3600.0
@@ -137,6 +138,10 @@ class RushRecord:
     cancelRequestedAt: float | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     events: deque[SessionEvent] = field(default_factory=deque)
+    eventSeq: int = 0
+    eventTail: deque[tuple[int, SessionEvent]] = field(
+        default_factory=lambda: deque(maxlen=EVENT_TAIL_LENGTH)
+    )
     eventsWake: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -536,6 +541,7 @@ class RushStore:
             rows=request.rows,
             cols=request.cols,
             term=request.term,
+            streams=True,
         )
         record = RushRecord(submission=submission)
         self._records[submission.submissionId] = record
@@ -687,8 +693,65 @@ class RushStore:
         record = self._records.get(sessionId)
         if record is None or record.finished or not record.isSession:
             raise UnknownSubmissionError(sessionId)
+        self.event_queue(record, event)
+
+    def event_queue(self, record: RushRecord, event: SessionEvent) -> None:
+        """Queue an event for a session's executor, by either way it listens.
+
+        The long-poll takes events from ``events`` and forgets them. The
+        stream is given them from ``eventTail`` by sequence number, so an
+        executor whose stream broke can ask again for what it missed.
+
+        Args:
+            record: The session's record.
+            event: The event to queue.
+        """
+        record.eventSeq += 1
         record.events.append(event)
+        record.eventTail.append((record.eventSeq, event))
         record.eventsWake.set()
+
+    async def session_events_since(
+        self, executorId: str, sessionId: str, after: int, waitSeconds: float
+    ) -> list[tuple[int, SessionEvent]]:
+        """Wait for a session's events numbered above a cursor, for the events stream.
+
+        Args:
+            executorId: The executor asking; it must be the one that
+                claimed the session.
+            sessionId: The session.
+            after: Sequence number of the last event the executor has;
+                0 for none.
+            waitSeconds: How long to park when there is nothing newer.
+
+        Returns:
+            ``(seq, event)`` pairs above ``after``, oldest first; empty
+            when the wait expired. Events older than the retained tail
+            cannot be returned.
+
+        Raises:
+            UnknownSubmissionError: If the session is gone or has ended.
+            UnclaimedSubmissionError: If another executor holds it.
+        """
+        self.executor_touch(executorId)
+        record = self.record_claimed(sessionId, "session")
+        if record.executorId != executorId:
+            raise UnclaimedSubmissionError(sessionId)
+        pending = [pair for pair in record.eventTail if pair[0] > after]
+        if not pending and waitSeconds > 0:
+            # No await separates the check above from this clear, so an
+            # event cannot be queued in between and then slept through.
+            record.eventsWake.clear()
+            try:
+                await asyncio.wait_for(record.eventsWake.wait(), timeout=waitSeconds)
+            except asyncio.TimeoutError:
+                pass
+            pending = [pair for pair in record.eventTail if pair[0] > after]
+        self.executor_touch(executorId)
+        # The stream is this session's listener, so the long-poll's queue
+        # would otherwise only grow.
+        record.events.clear()
+        return pending
 
     async def session_events_wait(
         self, executorId: str, sessionId: str, waitSeconds: float
@@ -858,8 +921,7 @@ class RushStore:
             record.wake.set()
             if record.isSession:
                 # A session's executor listens on its events, not a heartbeat.
-                record.events.append(SessionEvent(type="hangup"))
-                record.eventsWake.set()
+                self.event_queue(record, SessionEvent(type="hangup"))
             if not confirmable:
                 record.streamQueue.put_nowait(
                     RushError(
@@ -940,8 +1002,7 @@ class RushStore:
                 # Nobody is at the terminal any more: that is a hangup. A
                 # command, by contrast, runs on when its submitter leaves.
                 record.cancelRequestedAt = time.monotonic()
-                record.events.append(SessionEvent(type="hangup"))
-                record.eventsWake.set()
+                self.event_queue(record, SessionEvent(type="hangup"))
 
 
 _RUSH_STORE: RushStore | None = None

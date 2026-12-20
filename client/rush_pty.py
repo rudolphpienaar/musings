@@ -36,6 +36,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import fcntl
+import json
 import os
 import pwd
 import select
@@ -47,12 +48,15 @@ import sys
 import termios
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 
 READ_SIZE = 65536
 EVENTS_WAIT_SECONDS = 20.0
+UPLOAD_KEEPALIVE_SECONDS = 10.0
+STREAM_FAILURE_LIMIT = 3
 HANGUP_GRACE_SECONDS = 2.0
 RETRY_SECONDS = 1.0
 # How long the server may stay unreachable before the session is given up:
@@ -215,18 +219,25 @@ class PtySession:
             # after the child exits and hide the end of its output.
             os.close(slaveFd)
 
-    def read(self) -> bytes:
+    def read(self, timeout: float | None = None) -> bytes | None:
         """Read what the terminal has produced, waiting for some.
 
+        Args:
+            timeout: Seconds to wait before giving up; None waits for as
+                long as it takes.
+
         Returns:
-            At least one byte, or ``b""`` when the terminal has closed:
+            At least one byte; ``b""`` when the terminal has closed, because
             every process that had it open has exited or let go, or
-            ``close`` was called on this side.
+            ``close`` was called on this side; None when ``timeout``
+            passed with the terminal open and silent.
         """
         if self._closeAsked.is_set():
             return b""
         try:
-            ready, _, _ = select.select([self.masterFd, self._wakeRead], [], [])
+            ready, _, _ = select.select([self.masterFd, self._wakeRead], [], [], timeout)
+            if not ready:
+                return None
             if self._wakeRead in ready or self._closeAsked.is_set():
                 return b""
             return os.read(self.masterFd, READ_SIZE)
@@ -337,6 +348,7 @@ class SessionRelay:
         sessionId: str,
         session: PtySession,
         eventsWaitSeconds: float = EVENTS_WAIT_SECONDS,
+        streams: bool = False,
     ) -> None:
         """Bind a running session to the server.
 
@@ -349,7 +361,13 @@ class SessionRelay:
             sessionId: The session's identifier.
             session: The running terminal.
             eventsWaitSeconds: How long each events poll parks.
+            streams: Whether the server offers the streamed session
+                routes. With them the relay holds one long-lived request
+                in each direction, and goes back to a request per piece
+                only if a stream cannot be kept open.
         """
+        self._streams = streams
+        self._lastSeq = 0
         self._client = client
         self._outputClient = outputClient
         self._executorId = executorId
@@ -367,6 +385,9 @@ class SessionRelay:
         more output gathers in the PTY, and the next read takes it all:
         the batching is the network's own pace.
         """
+        if self._streams and self.output_stream():
+            self._ended.set()
+            return
         try:
             while True:
                 data = self._session.read()
@@ -381,6 +402,112 @@ class SessionRelay:
             returncode = self._session.wait()
             self.exit_post(returncode)
             self._ended.set()
+
+    def output_lines(self) -> Iterator[bytes]:
+        """Yield the streamed body: output as it is read, then the exit line.
+
+        A silent terminal yields an empty line every
+        ``UPLOAD_KEEPALIVE_SECONDS``, so that a proxy on the way does not
+        take a quiet session for a dead connection.
+
+        Yields:
+            JSON lines, each ending in a newline.
+        """
+        while True:
+            data = self._session.read(UPLOAD_KEEPALIVE_SECONDS)
+            if data is None:
+                yield b"\n"
+                continue
+            if not data:
+                break
+            yield json.dumps({"data": base64.b64encode(data).decode("ascii")}).encode() + b"\n"
+        self._session.hangup()
+        returncode = self._session.wait()
+        ended = {
+            "returncode": returncode if returncode >= 0 else 128 - returncode,
+            "signal": -returncode if returncode < 0 else None,
+        }
+        yield json.dumps({"exit": ended}).encode() + b"\n"
+
+    def output_stream(self) -> bool:
+        """Send the whole of the terminal's output, and its exit, as one streamed request.
+
+        Returns:
+            True when the body was delivered to its end, exit included, or
+            the server said the session is gone: either way the output
+            side is finished. False when the stream broke or was refused
+            before that, in which case the terminal is still to be
+            served and the caller carries on with a request per piece.
+            Output in flight when a stream breaks is not sent again,
+            since it cannot be known whether it arrived.
+        """
+        try:
+            response = self._outputClient.post(
+                f"/rush/sessions/{self.sessionId}/output/stream", content=self.output_lines()
+            )
+        except httpx.HTTPError as error:
+            print(f"Session output stream lost, using requests: {error}", file=sys.stderr)
+            return False
+        if response.status_code == 404:
+            self._gone.set()
+            self._session.hangup()
+            return True
+        if response.status_code >= 400:
+            print(f"Session output stream refused: {response.status_code}", file=sys.stderr)
+            return False
+        return bool(response.json().get("exited"))
+
+    def events_stream(self) -> bool:
+        """Receive events on a long-lived response until the session ends.
+
+        A stream that breaks is reopened from the last event received, so
+        nothing is applied twice and nothing in the server's tail is
+        missed. ``STREAM_FAILURE_LIMIT`` failures in a row, with no line
+        received between them, give the stream up.
+
+        Returns:
+            True when the session is over. False when the stream could
+            not be kept open and the caller should long-poll instead.
+        """
+        failures = 0
+        while not self._ended.is_set():
+            try:
+                with self._client.stream(
+                    "GET",
+                    f"/rush/sessions/{self.sessionId}/events/stream",
+                    params={"executorId": self._executorId, "after": self._lastSeq},
+                ) as response:
+                    if response.status_code in (404, 409, 410):
+                        self._gone.set()
+                        return True
+                    if response.status_code >= 400:
+                        failures += 1
+                    else:
+                        for line in response.iter_lines():
+                            if not line:
+                                continue
+                            failures = 0
+                            event = json.loads(line)
+                            if event["type"] == "end":
+                                self._gone.set()
+                                return True
+                            if event["type"] == "keepalive":
+                                if self._ended.is_set():
+                                    return True
+                                continue
+                            self._lastSeq = event["seq"]
+                            self.event_apply(event)
+                        # The response ended without an ``end`` line: it was cut.
+                        failures += 1
+            except (httpx.HTTPError, ValueError) as error:
+                failures += 1
+                print(f"Session events stream interrupted: {error}", file=sys.stderr)
+            if failures >= STREAM_FAILURE_LIMIT:
+                print("Session events stream given up, using requests.", file=sys.stderr)
+                return False
+            if failures:
+                self._ended.wait(min(RETRY_SECONDS, 0.2 * failures))
+        return True
 
     def output_post(self, data: bytes) -> bool:
         """Post one piece of terminal output, retrying while the server is away.
@@ -448,6 +575,8 @@ class SessionRelay:
         pump.start()
         unreachableSince: float | None = None
         try:
+            if self._streams and self.events_stream():
+                return
             while not self._ended.is_set():
                 try:
                     response = self._client.get(
@@ -521,7 +650,15 @@ def session_serve(
             response.raise_for_status()
         return
     print(f"Session {sessionId} opened in {Path(workDir).resolve()}.", flush=True)
-    relay = SessionRelay(client, outputClient, executorId, sessionId, session, eventsWaitSeconds)
+    relay = SessionRelay(
+        client,
+        outputClient,
+        executorId,
+        sessionId,
+        session,
+        eventsWaitSeconds,
+        streams=bool(submission.get("streams")),
+    )
     try:
         relay.run()
     except BaseException:

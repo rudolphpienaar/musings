@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import threading
 import time
+from collections.abc import Iterator
 
 import httpx
+import pytest
+
+from tests.conftest import LiveServer
 
 
 def test_rush_requires_auth(test_client) -> None:
@@ -32,9 +38,7 @@ def test_rush_rejects_empty_command(test_client, auth_headers) -> None:
 
 def test_rush_fails_fast_without_executor(test_client, auth_headers) -> None:
     """A submission with no executor attached fails fast, not hangs."""
-    response = test_client.post(
-        "/api/v1/rush", json={"command": "ls"}, headers=auth_headers
-    )
+    response = test_client.post("/api/v1/rush", json={"command": "ls"}, headers=auth_headers)
     assert response.status_code == 503
 
 
@@ -184,9 +188,7 @@ def test_heartbeat_parks_until_a_cancel_and_holds_presence(live_server) -> None:
         # Another executor may not heartbeat a submission it does not hold.
         stranger = {"executorId": "e2", "submissionId": claimed["submissionId"]}
         assert client.post("/rush/heartbeat", json=stranger).status_code == 409
-        threading.Timer(
-            0.3, lambda: other.post(f"/rush/{claimed['submissionId']}/cancel")
-        ).start()
+        threading.Timer(0.3, lambda: other.post(f"/rush/{claimed['submissionId']}/cancel")).start()
         started = time.monotonic()
         reply = client.post("/rush/heartbeat", params={"wait": 20}, json=body)
         assert reply.json() == {"cancel": True}
@@ -219,7 +221,9 @@ def test_cancel_unanswered_within_grace_ends_the_stream(live_server) -> None:
         reply = client.post(f"/rush/{claimed['submissionId']}/cancel")
         assert reply.json() == {"status": "cancelling"}
         # Asking twice changes nothing.
-        assert client.post(f"/rush/{claimed['submissionId']}/cancel").json() == {"status": "cancelling"}
+        assert client.post(f"/rush/{claimed['submissionId']}/cancel").json() == {
+            "status": "cancelling"
+        }
         submitted.finish(6.0)
         assert submitted.final["type"] == "error"
         assert "did not confirm within 0s" in submitted.final["errors"]
@@ -310,7 +314,13 @@ def test_executors_list_requires_auth_and_names_who_is_there(test_client, auth_h
         (None, "u1", True),
     ]
     assert set(listed[0]) == {
-        "attached", "lastSeenSecondsAgo", "executorId", "name", "protocol", "busy", "submissionId",
+        "attached",
+        "lastSeenSecondsAgo",
+        "executorId",
+        "name",
+        "protocol",
+        "busy",
+        "submissionId",
         "busySeconds",
     }
     one = test_client.get(
@@ -323,7 +333,9 @@ def test_executors_list_requires_auth_and_names_who_is_there(test_client, auth_h
     assert missing["attached"] is False and missing["name"] == "duet"
 
 
-def test_targeted_submission_without_that_executor_is_503_naming_it(test_client, auth_headers) -> None:
+def test_targeted_submission_without_that_executor_is_503_naming_it(
+    test_client, auth_headers
+) -> None:
     """The refusal says which target is missing and which are there."""
     test_client.get(
         "/api/v1/rush/next", params={"executorId": "m1", "name": "muse"}, headers=auth_headers
@@ -473,12 +485,11 @@ def test_session_wire_protocol_end_to_end(live_server) -> None:
             "rows": 30,
             "cols": 100,
             "term": "vt100",
+            "streams": True,
         }
         events = f"/rush/sessions/{session.sessionId}/events"
         first = executor.get(events, params={"executorId": "new", "wait": 5}).json()["events"]
-        assert first == [
-            {"type": "input", "data": "dHlwZWQgZWFybHk=", "rows": None, "cols": None}
-        ]
+        assert first == [{"type": "input", "data": "dHlwZWQgZWFybHk=", "rows": None, "cols": None}]
         threading.Timer(0.3, session.resize, (40, 120)).start()
         started = time.monotonic()
         second = executor.get(events, params={"executorId": "new", "wait": 20}).json()["events"]
@@ -498,3 +509,141 @@ def test_session_wire_protocol_end_to_end(live_server) -> None:
         assert session.finish() == {"type": "exit", "returncode": 129, "signal": 1, "errors": []}
         assert executor.get(events, params={"executorId": "new"}).status_code == 410
         assert session.post("input", {"data": "eA=="}).status_code == 404
+
+
+def session_claim(live_server: LiveServer, executorId: str = "streamer"):
+    """Open a session and claim it as a protocol-4 executor; returns (session, client)."""
+    live_server.attach(executorId, protocol=4)
+    session = live_server.session_open()
+    executor = live_server.client(35.0)
+    claimed = executor.get("/rush/next", params={"executorId": executorId, "protocol": 4}).json()
+    assert claimed["submissionId"] == session.sessionId and claimed["streams"] is True
+    return session, executor
+
+
+def test_events_stream_delivers_numbered_events_then_ends(live_server: LiveServer) -> None:
+    """Input, resize and hangup arrive as numbered lines, and the stream closes with ``end``."""
+    session, executor = session_claim(live_server)
+    session.send(b"hi")
+    session.resize(50, 132)
+    path = f"/rush/sessions/{session.sessionId}/events/stream"
+    received: list[dict] = []
+    with executor.stream("GET", path, params={"executorId": "streamer"}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        for raw in response.iter_lines():
+            if not raw:
+                continue
+            item = json.loads(raw)
+            received.append(item)
+            if item.get("seq") == 2:
+                ended = executor.post(
+                    f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 0}
+                )
+                assert ended.status_code == 202
+    assert received[0] == {"type": "input", "seq": 1, "data": base64.b64encode(b"hi").decode()}
+    assert received[1] == {"type": "resize", "seq": 2, "rows": 50, "cols": 132}
+    assert received[-1] == {"type": "end"}
+    assert session.finish()["returncode"] == 0
+    executor.close()
+
+
+def test_events_stream_replays_from_a_cursor(live_server: LiveServer) -> None:
+    """Reopened with ``after``, the stream sends only the events above that number."""
+    session, executor = session_claim(live_server)
+    for piece in (b"one", b"two", b"three"):
+        session.send(piece)
+    path = f"/rush/sessions/{session.sessionId}/events/stream"
+    seqs: list[int] = []
+    with executor.stream("GET", path, params={"executorId": "streamer", "after": 1}) as response:
+        for raw in response.iter_lines():
+            item = json.loads(raw)
+            if "seq" in item:
+                seqs.append(item["seq"])
+            if len(seqs) == 2:
+                executor.post(f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 0})
+    assert seqs == [2, 3]
+    executor.close()
+
+
+def test_events_stream_sends_keepalives_in_silence(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing to deliver the stream still writes, so a quiet session is not taken for dead."""
+    monkeypatch.setattr("app.api.v1.routes.rush_sessions.STREAM_KEEPALIVE_SECONDS", 0.1)
+    session, executor = session_claim(live_server)
+    path = f"/rush/sessions/{session.sessionId}/events/stream"
+    kinds: list[str] = []
+    with executor.stream("GET", path, params={"executorId": "streamer"}) as response:
+        for raw in response.iter_lines():
+            kinds.append(json.loads(raw)["type"])
+            if kinds.count("keepalive") == 3:
+                executor.post(f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 0})
+    assert kinds[:3] == ["keepalive"] * 3 and kinds[-1] == "end"
+    executor.close()
+
+
+def test_events_stream_refuses_the_wrong_executor_and_a_gone_session(
+    live_server: LiveServer,
+) -> None:
+    """Another executor gets 409; a session that never was, or has ended, gets 410."""
+    session, executor = session_claim(live_server)
+    path = f"/rush/sessions/{session.sessionId}/events/stream"
+    assert executor.get(path, params={"executorId": "someone-else"}).status_code == 409
+    gone = "/rush/sessions/nonexistent/events/stream"
+    assert executor.get(gone, params={"executorId": "streamer"}).status_code == 410
+    executor.post(f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 0})
+    assert executor.get(path, params={"executorId": "streamer"}).status_code == 410
+    executor.close()
+
+
+def test_output_stream_relays_pieces_as_they_arrive_and_then_the_exit(
+    live_server: LiveServer,
+) -> None:
+    """Each line of the upload reaches the submitter before the body has ended."""
+    session, executor = session_claim(live_server)
+    seenBeforeEnd: list[bool] = []
+
+    def body() -> Iterator[bytes]:
+        yield json.dumps({"data": base64.b64encode(b"FIRST").decode()}).encode() + b"\n"
+        session.expect(r"FIRST")
+        seenBeforeEnd.append(True)
+        yield b"\n"
+        half = json.dumps({"data": base64.b64encode(b"SECOND").decode()}).encode() + b"\n"
+        yield half[:10]
+        yield half[10:]
+        session.expect(r"SECOND")
+        yield json.dumps({"exit": {"returncode": 7}}).encode() + b"\n"
+
+    reply = executor.post(f"/rush/sessions/{session.sessionId}/output/stream", content=body())
+    assert reply.status_code == 200
+    assert reply.json() == {"pieces": 2, "exited": True}
+    assert seenBeforeEnd == [True]
+    assert session.finish()["returncode"] == 7
+    executor.close()
+
+
+def test_output_stream_for_a_gone_session_is_404(live_server: LiveServer) -> None:
+    """Output for a session nobody holds is read to its end and answered 404."""
+    with live_server.client() as executor:
+        body = json.dumps({"data": base64.b64encode(b"x").decode()}).encode() + b"\n"
+        reply = executor.post("/rush/sessions/nonexistent/output/stream", content=body)
+    assert reply.status_code == 404
+
+
+def test_output_stream_refuses_a_line_that_is_not_valid(live_server: LiveServer) -> None:
+    """A body that is not JSON lines is a 400, not something relayed to a terminal."""
+    session, executor = session_claim(live_server)
+    reply = executor.post(
+        f"/rush/sessions/{session.sessionId}/output/stream", content=b"not json\n"
+    )
+    assert reply.status_code == 400
+    executor.post(f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 0})
+    executor.close()
+
+
+def test_stream_routes_need_the_token(test_client) -> None:
+    """Both streamed routes are protected like the rest."""
+    events = test_client.get("/api/v1/rush/sessions/x/events/stream", params={"executorId": "e"})
+    output = test_client.post("/api/v1/rush/sessions/x/output/stream", content=b"")
+    assert events.status_code in (401, 403) and output.status_code in (401, 403)
