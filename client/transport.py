@@ -21,12 +21,16 @@ Key components:
       environment, in the shape httpx takes them.
     - tlsOptions_build: resolve those values, with a clear error when
       they are inconsistent.
+    - proxy_resolve: the proxy URL from ``MUSINGS_PROXY``, checked.
     - client_build: the authenticated httpx client every tool uses.
 
-Proxy environment variables are deliberately bypassed
-(``trust_env=False``): httpx's proxy parsing breaks in some sandboxed
-environments, and musings servers are reached directly. Proxy support
-is a roadmap item.
+The general proxy environment variables (``HTTPS_PROXY`` and its
+relatives) are deliberately bypassed (``trust_env=False``): httpx's
+parsing of them breaks in some sandboxed environments, and most
+musings servers are reached directly. A client that can only leave its
+machine through a proxy names it in ``MUSINGS_PROXY``, which is passed
+to httpx as given. An intercepting proxy presents its own certificate,
+so ``MUSINGS_CA_CERT`` then names that proxy's authority bundle.
 """
 
 from __future__ import annotations
@@ -40,6 +44,9 @@ from urllib.parse import urlparse
 import httpx
 
 from client.env import env_load
+
+PROXY_VARIABLE: str = "MUSINGS_PROXY"
+PROXY_SCHEMES: tuple[str, ...] = ("http", "https")
 
 
 @dataclass
@@ -119,6 +126,43 @@ def tlsOptions_build(baseUrl: str, environ: dict[str, str] | None = None) -> Cli
     )
 
 
+def proxy_resolve(environ: dict[str, str] | None = None) -> str | None:
+    """Resolve the proxy the client connects through, if any.
+
+    Only ``MUSINGS_PROXY`` is read. ``HTTPS_PROXY`` and the other general
+    variables stay ignored, so a proxy is used only when it is named for
+    musings on purpose.
+
+    Args:
+        environ: Variables to read; None means the process environment.
+
+    Returns:
+        The proxy URL, or None when ``MUSINGS_PROXY`` is unset or empty.
+
+    Raises:
+        SystemExit: When the value is not a URL with one of the schemes
+            in ``PROXY_SCHEMES`` and a host.
+
+    Example:
+        >>> proxy_resolve({"MUSINGS_PROXY": "http://127.0.0.1:3128"})
+        'http://127.0.0.1:3128'
+        >>> proxy_resolve({}) is None
+        True
+    """
+    env = os.environ if environ is None else environ
+    proxy = env.get(PROXY_VARIABLE, "").strip()
+    if not proxy:
+        return None
+    parsed = urlparse(proxy)
+    if parsed.scheme not in PROXY_SCHEMES or not parsed.hostname:
+        print(
+            f"{PROXY_VARIABLE} must be a proxy URL such as http://127.0.0.1:3128, not {proxy!r}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return proxy
+
+
 def client_build(timeout: httpx.Timeout | float = 30.0) -> httpx.Client:
     """Build the authenticated HTTP client from the environment.
 
@@ -133,10 +177,12 @@ def client_build(timeout: httpx.Timeout | float = 30.0) -> httpx.Client:
     Returns:
         A client pointed at the service URL with the bearer header set
         and, for ``https``, the SSL context from ``tlsOptions_build``.
+        It connects through the proxy from ``proxy_resolve`` when one is
+        named, and directly otherwise.
 
     Raises:
         SystemExit: When ``MUSINGS_URL`` or ``MUSINGS_TOKEN`` is unset,
-            or the TLS variables are inconsistent.
+            or the TLS or proxy variables are malformed.
     """
     env_load()
     baseUrl = os.environ.get("MUSINGS_URL", "")
@@ -154,4 +200,5 @@ def client_build(timeout: httpx.Timeout | float = 30.0) -> httpx.Client:
         timeout=timeout,
         trust_env=False,
         verify=verify,
+        proxy=proxy_resolve(),
     )

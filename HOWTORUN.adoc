@@ -155,6 +155,16 @@ curl -H "Authorization: Bearer <token>" https://musings.example.org:8888/api/v1/
 
 Certificates from Let's Encrypt last 90 days. `certbot renew` with the same three directory flags renews anything within 30 days of expiry; run it from a user cron or systemd timer, keep the port 80 forward in place for it, and restart the server afterwards, since uvicorn reads the files once at startup.
 
+=== A client behind a proxy
+
+A client on a machine that can only reach the internet through a proxy says so with one variable. The tools ignore `HTTPS_PROXY` and its relatives on purpose, so the proxy has to be named for musings:
+
+----
+MUSINGS_PROXY=http://127.0.0.1:3128
+----
+
+If the proxy intercepts TLS, it presents a certificate signed by its own authority in place of the server's, and the client must trust that authority. Point `MUSINGS_CA_CERT` at the proxy's CA bundle (the file the machine's `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` usually names). Only `http` and `https` proxy URLs are accepted.
+
 == 3. Run the poller
 
 The poller is the execution side of the job queue, and starting it is the explicit grant of shell access: claimed commands run as the user it runs as, in the directory it runs in. In another terminal, with the same token and the service URL:
