@@ -279,8 +279,8 @@ def test_name_check_applies_the_servers_rule() -> None:
 
 def test_claim_params_leave_an_unnamed_claim_as_it_was() -> None:
     """Only a named executor sends a name."""
-    assert claim_params("host-1", None) == {"executorId": "host-1", "protocol": 2}
-    assert claim_params("host-1", "muse") == {"executorId": "host-1", "protocol": 2, "name": "muse"}
+    assert claim_params("host-1", None) == {"executorId": "host-1", "protocol": 3}
+    assert claim_params("host-1", "muse") == {"executorId": "host-1", "protocol": 3, "name": "muse"}
 
 
 def claims_record(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> list[dict]:
@@ -308,7 +308,7 @@ def test_executor_claims_under_its_name_from_the_flag(monkeypatch, capsys) -> No
     """``--name`` is sent on the claim and shown at startup."""
     monkeypatch.delenv("MUSINGS_RUSH_EXECUTOR_NAME", raising=False)
     assert claims_record(monkeypatch, ["--name", "muse"]) == [
-        {"executorId": "host-1", "protocol": "2", "name": "muse"}
+        {"executorId": "host-1", "protocol": "3", "name": "muse"}
     ]
     assert "Executor muse (host-1) attached" in capsys.readouterr().out
 
@@ -323,7 +323,7 @@ def test_executor_claims_under_its_name_from_the_environment(monkeypatch) -> Non
 def test_unnamed_executor_sends_no_name(monkeypatch, capsys) -> None:
     """Without either, the claim carries no name at all."""
     monkeypatch.delenv("MUSINGS_RUSH_EXECUTOR_NAME", raising=False)
-    assert claims_record(monkeypatch, []) == [{"executorId": "host-1", "protocol": "2"}]
+    assert claims_record(monkeypatch, []) == [{"executorId": "host-1", "protocol": "3"}]
     assert "Executor host-1 attached" in capsys.readouterr().out
 
 

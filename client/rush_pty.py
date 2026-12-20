@@ -1,0 +1,479 @@
+"""Terminal sessions for the rush executor: a shell in a pseudo-terminal.
+
+A session is what makes rush a terminal and not only a prompt. The
+executor allocates a pseudo-terminal (PTY), runs a shell with that PTY
+as its controlling terminal, and relays bytes: what the shell and its
+programs write goes up to the server, and what the submitter types
+comes down and is written to the PTY as if typed there. Nothing is
+interpreted on the way. Ctrl-C arrives as the byte 0x03, and it is the
+PTY's line discipline, on this machine, that turns it into SIGINT for
+whatever is in the foreground; the same holds for Ctrl-Z, Ctrl-\\ and
+the end-of-file of Ctrl-D. That is why an editor, a pager and a REPL
+work: they are talking to a real terminal.
+
+The shell is started as the leader of a new session, with the PTY as
+its controlling terminal. Closing the PTY is therefore a hangup: the
+kernel sends SIGHUP to the session, and whatever is still alive after
+a grace period is killed as a group.
+
+Key components:
+    - PtySession: one shell in one PTY; write, resize, hangup, wait.
+    - session_serve: relay a claimed session until it ends.
+
+Typical usage:
+    session = PtySession(["/bin/sh", "-i"], cwd="/work", rows=24, cols=80)
+    session.write(b"echo hi\\n")
+    session.read()          # b"echo hi\\r\\nhi\\r\\n$ " in pieces
+    session.hangup()
+
+Dependencies:
+    Standard library, on a POSIX system with pseudo-terminals. The
+    relay speaks to the musings server through an ``httpx.Client``.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import fcntl
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+READ_SIZE = 65536
+EVENTS_WAIT_SECONDS = 20.0
+HANGUP_GRACE_SECONDS = 2.0
+RETRY_SECONDS = 1.0
+# How long the server may stay unreachable before the session is given up:
+# nobody can be at a terminal whose every byte has failed to travel for this long.
+UNREACHABLE_LIMIT_SECONDS = 120.0
+EXIT_CANNOT_START = 127
+
+# Run in the child between fork and exec, by a fresh interpreter and not by
+# this process: make the PTY, already on its standard streams, the controlling
+# terminal of its new session, then become the program asked for.
+CONTROLLING_TTY_EXEC = (
+    "import fcntl, os, sys, termios\n"
+    "fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+    "os.execvp(sys.argv[1], sys.argv[1:])\n"
+)
+
+
+def shell_argv(command: str) -> list[str]:
+    """Decide what runs in a session's terminal.
+
+    Args:
+        command: The submitter's command, or empty for a shell.
+
+    Returns:
+        The user's shell, interactive, or that shell running the
+        command. The shell is the one named by ``SHELL`` on this
+        machine, else ``/bin/sh``.
+    """
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    return [shell, "-c", command] if command else [shell, "-i"]
+
+
+def winsize_set(fd: int, rows: int, cols: int) -> None:
+    """Set a terminal's window size.
+
+    On the controlling side of a PTY this also makes the kernel send
+    SIGWINCH to the foreground process group, which is how a program
+    learns its window changed.
+
+    Args:
+        fd: Either side of the PTY.
+        rows: Height in character cells.
+        cols: Width in character cells.
+    """
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+class PtySession:
+    """One program running in one pseudo-terminal.
+
+    Attributes:
+        process: The program, leader of its own session.
+        masterFd: The controlling side of the PTY.
+
+    Example:
+        >>> session = PtySession(["/bin/sh", "-c", "echo hi"], cwd=".", rows=24, cols=80)
+        >>> session.read()
+        b'hi\\r\\n'
+        >>> session.wait()
+        0
+    """
+
+    def __init__(
+        self, argv: list[str], cwd: str, rows: int, cols: int, term: str = "xterm-256color"
+    ) -> None:
+        """Start the program in a new PTY of the given size.
+
+        The window size is set before the program starts, so its first
+        look at the terminal is already right.
+
+        Args:
+            argv: Program and arguments.
+            cwd: Directory to start in.
+            rows: Terminal height.
+            cols: Terminal width.
+            term: Terminal type, exported as ``TERM``.
+
+        Raises:
+            OSError: When no PTY can be allocated or the program
+                cannot be started.
+        """
+        self.masterFd, slaveFd = os.openpty()
+        # Closing a descriptor does not wake a thread blocked reading it, so
+        # the reader waits on this pipe as well, and a close writes to it.
+        self._wakeRead, self._wakeWrite = os.pipe()
+        self._closeLock = threading.Lock()
+        self._closeAsked = threading.Event()
+        self._isClosed = False
+        try:
+            winsize_set(slaveFd, rows, cols)
+            environment = dict(os.environ)
+            environment["TERM"] = term
+            self.process = subprocess.Popen(
+                [sys.executable, "-c", CONTROLLING_TTY_EXEC, *argv],
+                stdin=slaveFd,
+                stdout=slaveFd,
+                stderr=slaveFd,
+                cwd=cwd,
+                env=environment,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except BaseException:
+            for fd in (self.masterFd, self._wakeRead, self._wakeWrite):
+                os.close(fd)
+            raise
+        finally:
+            # The child holds its own copy; ours would keep the PTY open
+            # after the child exits and hide the end of its output.
+            os.close(slaveFd)
+
+    def read(self) -> bytes:
+        """Read what the terminal has produced, waiting for some.
+
+        Returns:
+            At least one byte, or ``b""`` when the terminal has closed:
+            every process that had it open has exited or let go, or
+            ``close`` was called on this side.
+        """
+        if self._closeAsked.is_set():
+            return b""
+        try:
+            ready, _, _ = select.select([self.masterFd, self._wakeRead], [], [])
+            if self._wakeRead in ready or self._closeAsked.is_set():
+                return b""
+            return os.read(self.masterFd, READ_SIZE)
+        except (OSError, ValueError):
+            # Linux reports the far side closing as EIO, not end of file.
+            return b""
+
+    def write(self, data: bytes) -> None:
+        """Write bytes to the terminal as if typed.
+
+        Args:
+            data: Keystrokes, control characters included.
+        """
+        view = memoryview(data)
+        while view and not self._closeAsked.is_set():
+            try:
+                written = os.write(self.masterFd, view)
+            except OSError:
+                return
+            view = view[written:]
+
+    def resize(self, rows: int, cols: int) -> None:
+        """Change the terminal's window size, signalling the foreground program.
+
+        Args:
+            rows: New height.
+            cols: New width.
+        """
+        if self._closeAsked.is_set():
+            return
+        with contextlib.suppress(OSError):
+            winsize_set(self.masterFd, rows, cols)
+
+    def close(self) -> None:
+        """Ask for the terminal to be closed, from any thread.
+
+        This only wakes a ``read`` in progress and makes every later
+        one return empty. The thread that reads is the one that then
+        calls ``hangup``, which closes the descriptor for real; closing
+        it here, under a reader, would leave that reader blocked.
+        """
+        self._closeAsked.set()
+        with contextlib.suppress(OSError):
+            os.write(self._wakeWrite, b"x")
+
+    def master_close(self) -> None:
+        """Close the controlling side of the PTY, once.
+
+        This is the hangup itself: the kernel sends SIGHUP to the
+        session whose controlling terminal it was.
+        """
+        self._closeAsked.set()
+        with self._closeLock:
+            if not self._isClosed:
+                self._isClosed = True
+                for fd in (self.masterFd, self._wakeRead, self._wakeWrite):
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+
+    def hangup(self, grace: float = HANGUP_GRACE_SECONDS) -> None:
+        """End the session: hang up the terminal, then kill what did not leave.
+
+        Call it from the thread that reads the terminal, or when no
+        thread does.
+
+        Args:
+            grace: Seconds the session's processes get to act on SIGHUP.
+        """
+        self.master_close()
+        for signalNumber in (signal.SIGHUP, signal.SIGKILL):
+            try:
+                self.process.wait(timeout=grace)
+                return
+            except subprocess.TimeoutExpired:
+                # The program leads its session, so its pid is its group's id.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.process.pid, signalNumber)
+        self.process.wait()
+
+    def wait(self) -> int:
+        """Wait for the program to exit.
+
+        Returns:
+            Its exit status; negative, the number of the signal that
+            ended it, as ``subprocess`` reports it.
+        """
+        return self.process.wait()
+
+
+class SessionRelay:
+    """Carry one session's bytes between its PTY and the server.
+
+    Two directions, two threads. The calling thread long-polls the
+    server for events and applies them to the terminal. A second
+    thread reads the terminal and posts what it produces, and when the
+    terminal closes it posts the exit status, which is what ends the
+    session on the server and releases the events poll.
+
+    Attributes:
+        sessionId: The session being served.
+    """
+
+    def __init__(
+        self,
+        client: httpx.Client,
+        outputClient: httpx.Client,
+        executorId: str,
+        sessionId: str,
+        session: PtySession,
+        eventsWaitSeconds: float = EVENTS_WAIT_SECONDS,
+    ) -> None:
+        """Bind a running session to the server.
+
+        Args:
+            client: Authenticated client for the events poll, with a
+                read timeout longer than ``eventsWaitSeconds``.
+            outputClient: Authenticated client used by the output
+                thread alone.
+            executorId: This executor's identifier.
+            sessionId: The session's identifier.
+            session: The running terminal.
+            eventsWaitSeconds: How long each events poll parks.
+        """
+        self._client = client
+        self._outputClient = outputClient
+        self._executorId = executorId
+        self.sessionId = sessionId
+        self._session = session
+        self._eventsWaitSeconds = eventsWaitSeconds
+        self._ended = threading.Event()
+        self._gone = threading.Event()
+
+    def output_pump(self) -> None:
+        """Post terminal output until the terminal closes, then the exit status.
+
+        Output is posted in the order read, one request at a time, so
+        it reaches the submitter in order. While a post is in flight
+        more output gathers in the PTY, and the next read takes it all:
+        the batching is the network's own pace.
+        """
+        try:
+            while True:
+                data = self._session.read()
+                if not data:
+                    break
+                if not self.output_post(data):
+                    break
+        finally:
+            # The terminal is closed or nobody is listening: either way end
+            # what runs in it, so that the status below is its final one.
+            self._session.hangup()
+            returncode = self._session.wait()
+            self.exit_post(returncode)
+            self._ended.set()
+
+    def output_post(self, data: bytes) -> bool:
+        """Post one piece of terminal output, retrying while the server is away.
+
+        Args:
+            data: Bytes the terminal produced.
+
+        Returns:
+            False when the session is gone from the server or the
+            server stayed unreachable too long: stop reading.
+        """
+        payload = {"data": base64.b64encode(data).decode("ascii")}
+        deadline = time.monotonic() + UNREACHABLE_LIMIT_SECONDS
+        while True:
+            try:
+                response = self._outputClient.post(
+                    f"/rush/sessions/{self.sessionId}/output", json=payload
+                )
+                if response.status_code == 404:
+                    self._gone.set()
+                    return False
+                response.raise_for_status()
+                return True
+            except httpx.HTTPError as error:
+                if time.monotonic() >= deadline:
+                    print(f"Session output undeliverable: {error}", file=sys.stderr)
+                    return False
+                time.sleep(RETRY_SECONDS)
+
+    def exit_post(self, returncode: int) -> None:
+        """Tell the server how the terminal ended; a vanished session is settled.
+
+        Args:
+            returncode: The program's status as ``subprocess`` reports it.
+        """
+        ended = {
+            "returncode": returncode if returncode >= 0 else 128 - returncode,
+            "signal": -returncode if returncode < 0 else None,
+        }
+        try:
+            response = self._outputClient.post(f"/rush/sessions/{self.sessionId}/exit", json=ended)
+            if response.status_code != 404:
+                response.raise_for_status()
+        except httpx.HTTPError as error:
+            print(f"Session exit undeliverable: {error}", file=sys.stderr)
+
+    def event_apply(self, event: dict) -> None:
+        """Apply one event from the submitter to the terminal.
+
+        Args:
+            event: An ``input``, ``resize`` or ``hangup`` event.
+        """
+        if event["type"] == "input":
+            self._session.write(base64.b64decode(event["data"]))
+        elif event["type"] == "resize":
+            self._session.resize(event["rows"], event["cols"])
+        elif event["type"] == "hangup":
+            # This wakes the output pump out of its read, and the pump does
+            # the rest: close the PTY, kill what lingers, post the exit.
+            self._session.close()
+
+    def run(self) -> None:
+        """Serve the session until its terminal has closed and its exit is posted."""
+        pump = threading.Thread(target=self.output_pump, daemon=True)
+        pump.start()
+        unreachableSince: float | None = None
+        try:
+            while not self._ended.is_set():
+                try:
+                    response = self._client.get(
+                        f"/rush/sessions/{self.sessionId}/events",
+                        params={"executorId": self._executorId, "wait": self._eventsWaitSeconds},
+                    )
+                except httpx.HTTPError as error:
+                    now = time.monotonic()
+                    unreachableSince = unreachableSince or now
+                    if now - unreachableSince >= UNREACHABLE_LIMIT_SECONDS:
+                        print(f"Session abandoned, server unreachable: {error}", file=sys.stderr)
+                        break
+                    self._ended.wait(RETRY_SECONDS)
+                    continue
+                unreachableSince = None
+                if response.status_code in (404, 409, 410):
+                    # Ended, or no longer ours: nobody is at this terminal.
+                    self._gone.set()
+                    break
+                if response.status_code >= 400:
+                    print(f"Session events refused: {response.status_code}", file=sys.stderr)
+                    self._ended.wait(RETRY_SECONDS)
+                    continue
+                for event in response.json().get("events", []):
+                    self.event_apply(event)
+        finally:
+            self._session.close()
+            pump.join()
+
+
+def session_serve(
+    client: httpx.Client,
+    outputClient: httpx.Client,
+    submission: dict,
+    workDir: str | None,
+    refusal: str | None,
+    executorId: str,
+    eventsWaitSeconds: float = EVENTS_WAIT_SECONDS,
+) -> None:
+    """Host one claimed terminal session from start to exit.
+
+    Args:
+        client: Authenticated client for the events poll.
+        outputClient: Authenticated client for the output thread.
+        submission: The claimed session (id, command, rows, cols, term).
+        workDir: Directory the terminal starts in, already resolved and
+            allowed by the executor's rules; None when refused.
+        refusal: Why the directory was refused, or None.
+        executorId: This executor's identifier.
+        eventsWaitSeconds: How long each events poll parks.
+    """
+    sessionId = submission["submissionId"]
+    session: PtySession | None = None
+    if refusal is None and workDir is not None:
+        try:
+            session = PtySession(
+                shell_argv(submission.get("command") or ""),
+                cwd=workDir,
+                rows=submission.get("rows") or 24,
+                cols=submission.get("cols") or 80,
+                term=submission.get("term") or "xterm-256color",
+            )
+        except OSError as error:
+            refusal = f"cannot start a terminal: {error.strerror or error}"
+    if session is None:
+        response = client.post(
+            f"/rush/sessions/{sessionId}/exit",
+            json={"returncode": None, "errors": [refusal or "cannot start a terminal"]},
+        )
+        if response.status_code != 404:
+            response.raise_for_status()
+        return
+    print(f"Session {sessionId} opened in {Path(workDir).resolve()}.", flush=True)
+    relay = SessionRelay(client, outputClient, executorId, sessionId, session, eventsWaitSeconds)
+    try:
+        relay.run()
+    except BaseException:
+        # An interrupt of the executor must not leave a shell behind it. The
+        # relay has already stopped its reader, so the hangup is safe here.
+        session.hangup()
+        raise
+    print(f"Session {sessionId} closed.", flush=True)

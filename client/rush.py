@@ -1,4 +1,12 @@
-"""rush client: a shell-like prompt over the ``/rush`` rendezvous.
+"""rush client: a shell on the executor's machine, over the ``/rush`` rendezvous.
+
+At a terminal, ``rush`` opens a terminal session: a real shell in a
+pseudo-terminal on the executor, with this terminal wired to it, so
+editors, pagers, job control and tab completion all work as they do
+over ssh. ``client.rush_tty`` is that mode. What follows describes the
+other one, line mode, which is used when rush is not at a terminal
+(a pipe, a script), when the executor is too old to host a terminal,
+and on request with ``--line``.
 
 The user believes they are on a shell inside the executor's machine,
 but in reality they are in this local read-eval-print loop: each
@@ -36,6 +44,7 @@ Run with::
     rush                # the one attached executor
     rush muse           # the executor named muse
     rush --list         # who is attached
+    rush --line muse    # line mode, even at a terminal
 """
 
 from __future__ import annotations
@@ -54,6 +63,7 @@ import httpx
 
 from client import transport
 from client.rush_executor import name_check
+from client.rush_tty import SessionUnsupported, session_run
 
 SUBMISSION_HEADER = "X-Rush-Submission-Id"
 REFUSAL_STATUSES = (409, 503)
@@ -512,6 +522,12 @@ def rush_run(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--list", action="store_true", help="List the attached executors and exit."
     )
+    parser.add_argument(
+        "--line",
+        action="store_true",
+        help="Use line mode, a local prompt whose lines are run one at a time, even at a "
+        "terminal. It is what rush falls back to when the executor cannot host a terminal.",
+    )
     args = parser.parse_args(argv)
     try:
         name = name_check(args.name)
@@ -525,6 +541,11 @@ def rush_run(argv: list[str] | None = None) -> None:
         executors_print(statuses)
         return
     target = target_resolve(client, name)
+    if not args.line and sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            raise SystemExit(session_run(client, target, cancelClient_build))
+        except SessionUnsupported as unsupported:
+            print(f"{unsupported}\nUsing line mode.", file=sys.stderr)
     cwd = cwd_discover(client, target)
     label = f"rush@{target}" if target else "rush"
     while True:

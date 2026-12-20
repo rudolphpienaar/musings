@@ -78,6 +78,7 @@ def test_executor_status_follows_polls(test_client, auth_headers) -> None:
         "lastSeenSecondsAgo": None,
         "executorId": None,
         "name": None,
+        "protocol": 1,
         "busy": False,
         "submissionId": None,
         "busySeconds": None,
@@ -309,7 +310,8 @@ def test_executors_list_requires_auth_and_names_who_is_there(test_client, auth_h
         (None, "u1", True),
     ]
     assert set(listed[0]) == {
-        "attached", "lastSeenSecondsAgo", "executorId", "name", "busy", "submissionId", "busySeconds",
+        "attached", "lastSeenSecondsAgo", "executorId", "name", "protocol", "busy", "submissionId",
+        "busySeconds",
     }
     one = test_client.get(
         "/api/v1/rush/executor", params={"name": "muse"}, headers=auth_headers
@@ -366,3 +368,133 @@ def test_each_target_reaches_only_its_own_executor(live_server) -> None:
         thread.join(10.0)
     assert [result.final["stdout"] for result in results] == ["duet", "muse", "muse", "duet"]
     assert ran == {"muse": ["for-muse-1", "for-muse-2"], "duet": ["for-duet-1", "for-duet-2"]}
+
+
+# --- terminal sessions ---------------------------------------------------------
+
+SESSION_ROUTES = (
+    ("POST", "/api/v1/rush/sessions", {}),
+    ("POST", "/api/v1/rush/sessions/s1/input", {"data": "aGk="}),
+    ("POST", "/api/v1/rush/sessions/s1/resize", {"rows": 24, "cols": 80}),
+    ("POST", "/api/v1/rush/sessions/s1/hangup", None),
+    ("GET", "/api/v1/rush/sessions/s1/events?executorId=e1", None),
+    ("POST", "/api/v1/rush/sessions/s1/output", {"data": "aGk="}),
+    ("POST", "/api/v1/rush/sessions/s1/exit", {"returncode": 0}),
+)
+
+
+def test_session_routes_require_auth(test_client) -> None:
+    """Every one of the session routes is protected."""
+    for method, path, body in SESSION_ROUTES:
+        assert test_client.request(method, path, json=body).status_code == 401, path
+
+
+def test_session_routes_for_an_unknown_session(test_client, auth_headers) -> None:
+    """The submitter's routes and the executor's posts say 404; the events poll says 410."""
+    expected = {"input": 404, "resize": 404, "hangup": 404, "output": 404, "exit": 404}
+    for method, path, body in SESSION_ROUTES[1:]:
+        action = path.rsplit("/", 1)[1].split("?")[0]
+        status = test_client.request(method, path, json=body, headers=auth_headers).status_code
+        assert status == expected.get(action, 410), path
+
+
+def test_session_open_refusals(test_client, auth_headers) -> None:
+    """503 with nobody, 501 with only executors that cannot host a terminal."""
+    opened = test_client.post("/api/v1/rush/sessions", json={}, headers=auth_headers)
+    assert opened.status_code == 503
+    test_client.get("/api/v1/rush/next", params={"executorId": "old"}, headers=auth_headers)
+    opened = test_client.post("/api/v1/rush/sessions", json={}, headers=auth_headers)
+    assert opened.status_code == 501
+    assert opened.json()["detail"] == (
+        "Executor old is attached but cannot host a terminal session (protocol 1, needs 3); "
+        "upgrade it, or use line mode."
+    )
+    # The old executor is still offered commands, and was never offered the session.
+    assert (
+        test_client.get(
+            "/api/v1/rush/next", params={"executorId": "old"}, headers=auth_headers
+        ).status_code
+        == 204
+    )
+
+
+def test_session_payloads_are_validated(test_client, auth_headers) -> None:
+    """Sizes, the terminal type, the target and base64 are all checked at the door."""
+    test_client.get(
+        "/api/v1/rush/next", params={"executorId": "new", "protocol": 3}, headers=auth_headers
+    )
+    for bad in (
+        {"rows": 0},
+        {"cols": 5000},
+        {"term": "x term"},
+        {"term": "../etc"},
+        {"target": "Not A Name"},
+    ):
+        opened = test_client.post("/api/v1/rush/sessions", json=bad, headers=auth_headers)
+        assert opened.status_code == 422, bad
+    assert (
+        test_client.post(
+            "/api/v1/rush/sessions/s1/input", json={"data": "not base64!"}, headers=auth_headers
+        ).status_code
+        == 422
+    )
+    assert (
+        test_client.post(
+            "/api/v1/rush/sessions/s1/resize", json={"rows": 24}, headers=auth_headers
+        ).status_code
+        == 422
+    )
+    assert (
+        test_client.get(
+            "/api/v1/rush/sessions/s1/events",
+            params={"executorId": "e", "wait": -1},
+            headers=auth_headers,
+        ).status_code
+        == 422
+    )
+
+
+def test_session_wire_protocol_end_to_end(live_server) -> None:
+    """The whole exchange, with a scripted executor: open, claim, events, output, exit."""
+    live_server.attach("new", protocol=3, name="muse")
+    session = live_server.session_open(command="", target="muse", rows=30, cols=100, term="vt100")
+    assert session.status == 200 and len(session.sessionId) == 32
+    session.send(b"typed early")
+    with live_server.client(35.0) as executor:
+        claimed = executor.get(
+            "/rush/next", params={"executorId": "new", "protocol": 3, "name": "muse"}
+        ).json()
+        assert claimed == {
+            "submissionId": session.sessionId,
+            "command": "",
+            "cwd": "",
+            "target": "muse",
+            "kind": "session",
+            "rows": 30,
+            "cols": 100,
+            "term": "vt100",
+        }
+        events = f"/rush/sessions/{session.sessionId}/events"
+        first = executor.get(events, params={"executorId": "new", "wait": 5}).json()["events"]
+        assert first == [
+            {"type": "input", "data": "dHlwZWQgZWFybHk=", "rows": None, "cols": None}
+        ]
+        threading.Timer(0.3, session.resize, (40, 120)).start()
+        started = time.monotonic()
+        second = executor.get(events, params={"executorId": "new", "wait": 20}).json()["events"]
+        assert time.monotonic() - started < 3
+        assert second == [{"type": "resize", "data": None, "rows": 40, "cols": 120}]
+        assert executor.get(events, params={"executorId": "other"}).status_code == 409
+        executor.post(
+            f"/rush/sessions/{session.sessionId}/output", json={"data": "aGVsbG8="}
+        ).raise_for_status()
+        session.expect("hello")
+        assert session.post("hangup").json() == {"status": "cancelling"}
+        third = executor.get(events, params={"executorId": "new", "wait": 5}).json()["events"]
+        assert [event["type"] for event in third] == ["hangup"]
+        executor.post(
+            f"/rush/sessions/{session.sessionId}/exit", json={"returncode": 129, "signal": 1}
+        ).raise_for_status()
+        assert session.finish() == {"type": "exit", "returncode": 129, "signal": 1, "errors": []}
+        assert executor.get(events, params={"executorId": "new"}).status_code == 410
+        assert session.post("input", {"data": "eA=="}).status_code == 404

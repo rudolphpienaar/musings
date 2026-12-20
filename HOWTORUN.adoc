@@ -201,6 +201,12 @@ export MUSINGS_TOKEN=<same token>
 rush
 ----
 
+Run from a terminal, `rush` opens a terminal session: your shell on the executor's machine, in a real pseudo-terminal, with this window wired to it. Editors, pagers and job control work as they do over ssh, the window size follows this window, and `rush` exits with the far shell's status. Three things to know:
+
+* `~.` at the start of a line disconnects, as in ssh. Ctrl-C does not, since it goes to the far side.
+* Closing the window or losing the network hangs the session up. For work that must survive, run `tmux` inside the session.
+* `rush --line` gives the line-at-a-time prompt instead, which is also what `rush` uses in a pipe or script and against an executor too old to host a terminal.
+
 To run executors on several machines, give each a name and say which one a session is for. The name goes on the executor, by flag or by environment, and on the `rush` command line:
 
 ----
@@ -223,7 +229,9 @@ curl -H "Authorization: Bearer $MUSINGS_TOKEN" $MUSINGS_URL/rush/executor
 curl -X POST -H "Authorization: Bearer $MUSINGS_TOKEN" $MUSINGS_URL/rush/<submissionId>/cancel
 ----
 
-A command is also stopped when it outlives `JOB_TIMEOUT_SECONDS` (default 300), or when the server no longer holds its submission, as after a server restart. To get all of this an executor must be current: after upgrading the server, upgrade and restart each executor too (`git pull`, `pip install -e .`, which brings `hostlib` 1.4 or later). An executor left on an older version keeps working as it did, without cancel.
+A command is also stopped when it outlives `JOB_TIMEOUT_SECONDS` (default 300), or when the server no longer holds its submission, as after a server restart. To get all of this an executor must be current: after upgrading the server, upgrade and restart each executor too (`git pull`, `pip install -e .`, which brings `hostlib` 1.4 or later). An executor left on an older version keeps working as it did, without cancel and without terminal sessions: `rush` tells you so and uses line mode.
+
+A new host needs little to run an executor that hosts terminals: Python 3.11 or later, a POSIX system with pseudo-terminals (`/dev/ptmx`), outbound HTTPS to the server, and a shell, taken from `SHELL` and falling back to `/bin/sh`. No inbound port, no WebSocket, and no library beyond what `pip install -e .` brings.
 
 == 6. Docker
 

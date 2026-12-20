@@ -24,6 +24,11 @@ shell session would. ``--clamp`` confines every command to
 escapes it. The server never judges directories; this is where that
 decision lives, on the disk it concerns.
 
+A submission may also be a terminal session, which this executor hosts
+because it claims with protocol 3: a shell in a pseudo-terminal, with
+bytes relayed both ways until it exits. ``client.rush_pty`` does that;
+the working-directory rules, clamp included, are the same.
+
 An executor may be given a name, with ``--name`` or
 ``MUSINGS_RUSH_EXECUTOR_NAME``. A named executor is one a submitter can
 address: ``rush muse`` reaches the executor named ``muse`` and no
@@ -57,15 +62,17 @@ from hostlib import JobHandle, JobResult, JobSpec, job_start
 from hostlib.sink import SinkBase
 
 from client.env import env_load
-from client.transport import client_build
 from client.poller import output_truncate
+from client.rush_pty import session_serve
+from client.transport import client_build
 
 HEARTBEAT_INTERVAL_SECONDS = 1800.0
 ERROR_BACKOFF_SECONDS = 10.0
 
 # What this executor tells the server it speaks on every claim: from 2 up
-# the server expects a heartbeat while a submission runs and may cancel it.
-PROTOCOL = 2
+# the server expects a heartbeat while a submission runs and may cancel it;
+# from 3 up it may be handed a terminal session.
+PROTOCOL = 3
 HEARTBEAT_WAIT_SECONDS = 20.0
 HEARTBEAT_RETRY_SECONDS = 2.0
 HEARTBEAT_JOIN_SECONDS = 2.0
@@ -346,6 +353,22 @@ def cwd_resolve(baseDir: str, cwd: str, clamp: bool) -> str | None:
     return str(target)
 
 
+def cwd_refusal(resolved: str | None) -> str | None:
+    """Say why a resolved working directory cannot be used, if it cannot.
+
+    Args:
+        resolved: What ``cwd_resolve`` returned.
+
+    Returns:
+        The refusal in words, or None when the directory is usable.
+    """
+    if resolved is None:
+        return "Working directory escapes base."
+    if not Path(resolved).is_dir():
+        return f"No such directory: {resolved}"
+    return None
+
+
 def submission_execute(
     client: httpx.Client,
     submission: dict,
@@ -369,15 +392,26 @@ def submission_execute(
         executorId: This executor's identifier, sent with each heartbeat.
         watchClient: Client for the heartbeat thread. None runs the
             command without a heartbeat, and so without cancel.
-        heartbeatWaitSeconds: How long each heartbeat parks on the server.
+        heartbeatWaitSeconds: How long each long-poll parks on the
+            server: the heartbeat of a command, the events poll of a
+            session.
     """
     submissionId = submission["submissionId"]
     resolved = cwd_resolve(baseDir, submission["cwd"], clamp)
-    refusal: str | None = None
-    if resolved is None:
-        refusal = "Working directory escapes base."
-    elif not Path(resolved).is_dir():
-        refusal = f"No such directory: {resolved}"
+    refusal = cwd_refusal(resolved)
+    if submission.get("kind") == "session":
+        if watchClient is None:
+            refusal = refusal or "This executor was started without a second connection."
+        session_serve(
+            client,
+            watchClient or client,
+            submission,
+            resolved,
+            refusal,
+            executorId,
+            eventsWaitSeconds=heartbeatWaitSeconds,
+        )
+        return
     sink = ChunkForwardSink(client, submissionId, maxChars)
     handle: JobHandle | None = None
     if refusal is None:
@@ -515,7 +549,11 @@ def executor_run(argv: list[str] | None = None) -> None:
                     continue
                 response.raise_for_status()
                 submission = response.json()
-                print(f"Claimed {submission['submissionId']}: {submission['command']}", flush=True)
+                what = "terminal session" if submission.get("kind") == "session" else "command"
+                print(
+                    f"Claimed {what} {submission['submissionId']}: {submission['command']}",
+                    flush=True,
+                )
                 submission_execute(
                     client,
                     submission,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -138,6 +140,73 @@ class Submitted:
 
 
 @dataclass
+class OpenSession:
+    """A terminal session opened from a test, with its output collected as bytes.
+
+    Attributes:
+        live: The server it runs on.
+        status: HTTP status of the open, once known.
+        detail: The refusal reason for a non-200 response.
+        sessionId: Value of the ``X-Rush-Session-Id`` header.
+        output: Everything the far terminal has produced so far.
+        final: The line that closed the stream, once it has.
+        accepted: Set once the status line and headers have arrived.
+        done: Set once the stream has ended.
+    """
+
+    live: "LiveServer"
+    status: int | None = None
+    detail: str | None = None
+    sessionId: str | None = None
+    output: bytearray = field(default_factory=bytearray)
+    final: dict | None = None
+    accepted: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    response: httpx.Response | None = None
+
+    def post(self, action: str, payload: dict | None = None) -> httpx.Response:
+        """Post one submitter action for this session."""
+        with self.live.client() as client:
+            return client.post(f"/rush/sessions/{self.sessionId}/{action}", json=payload)
+
+    def send(self, data: bytes) -> None:
+        """Type bytes into the far terminal."""
+        reply = self.post("input", {"data": base64.b64encode(data).decode("ascii")})
+        assert reply.status_code == 202, reply.text
+
+    def resize(self, rows: int, cols: int) -> None:
+        """Change the far terminal's window size."""
+        assert self.post("resize", {"rows": rows, "cols": cols}).status_code == 202
+
+    def expect(self, pattern: str, limit: float = 10.0) -> re.Match:
+        """Wait until the output so far matches a pattern.
+
+        Args:
+            pattern: A regular expression over the output decoded as text.
+            limit: Seconds to wait before failing the test.
+
+        Returns:
+            The match.
+        """
+        deadline = time.monotonic() + limit
+        while True:
+            text = self.output.decode("utf-8", "replace")
+            found = re.search(pattern, text)
+            if found:
+                return found
+            assert time.monotonic() < deadline, f"no {pattern!r} in terminal output: {text!r}"
+            time.sleep(0.02)
+
+    def finish(self, limit: float = 15.0) -> dict:
+        """Wait for the stream to end and return the line that closed it."""
+        assert self.done.wait(limit), (
+            f"the session did not end in time; output: {bytes(self.output)!r}"
+        )
+        assert self.final is not None, "the stream ended without a closing line"
+        return self.final
+
+
+@dataclass
 class LiveServer:
     """A musings server on a loopback port, with its rendezvous store in reach.
 
@@ -212,6 +281,73 @@ class LiveServer:
         submitted.thread.start()
         assert submitted.accepted.wait(10.0), "POST /rush was not answered in time"
         return submitted
+
+    def session_open(
+        self,
+        command: str = "/bin/sh",
+        target: str | None = None,
+        rows: int = 24,
+        cols: int = 80,
+        cwd: str = "",
+        term: str = "xterm",
+    ) -> OpenSession:
+        """Open a terminal session from a thread and collect its output.
+
+        Args:
+            command: What runs in the far terminal; ``/bin/sh`` by
+                default, so tests do not depend on the user's shell.
+            target: Executor name to address, or None.
+            rows: Terminal height.
+            cols: Terminal width.
+            cwd: Starting directory, as submitted.
+            term: Terminal type.
+
+        Returns:
+            The open session; ``accepted`` is already set.
+        """
+        opened = OpenSession(live=self)
+        payload: dict[str, str | int] = {
+            "command": command,
+            "rows": rows,
+            "cols": cols,
+            "cwd": cwd,
+            "term": term,
+        }
+        if target is not None:
+            payload["target"] = target
+
+        def run() -> None:
+            try:
+                timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+                with self.client(timeout) as client, client.stream(
+                    "POST", "/rush/sessions", json=payload
+                ) as response:
+                    opened.response = response
+                    opened.status = response.status_code
+                    opened.sessionId = response.headers.get("X-Rush-Session-Id")
+                    if response.status_code != 200:
+                        response.read()
+                        opened.detail = response.json().get("detail")
+                        return
+                    opened.accepted.set()
+                    for line in response.iter_lines():
+                        if not line:
+                            continue
+                        item = json.loads(line)
+                        if item.get("type") == "output":
+                            opened.output.extend(base64.b64decode(item["data"]))
+                        else:
+                            opened.final = item
+            except httpx.HTTPError:
+                # The test closed the stream from under the reader, on purpose.
+                pass
+            finally:
+                opened.accepted.set()
+                opened.done.set()
+
+        threading.Thread(target=run, daemon=True).start()
+        assert opened.accepted.wait(10.0), "POST /rush/sessions was not answered in time"
+        return opened
 
     def attach(
         self, executorId: str, protocol: int | None = None, name: str | None = None

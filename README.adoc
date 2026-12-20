@@ -190,13 +190,20 @@ All routes live under `/api/v1` except the public root. Every route except `GET 
 | `PUT /api/v1/files/{path}` | Store the raw request body (any bytes) at `path` under the base directory, replacing the file atomically. Answers with the stored path, byte count, and SHA-256. Traversal outside the base is a 400; a directory target is a 409.
 | `GET /api/v1/files/{path}` | Return the file's raw bytes, or a JSON listing when `path` is a directory (`GET /api/v1/files` lists the base). 404 when nothing is there.
 | `POST /api/v1/rush` | Post a signal to the mailbox; the request blocks until an attached executor claims it, runs it outside the instance, and streams the response back as JSON lines closed by an execution envelope. The `X-Rush-Submission-Id` response header carries the submission's identifier. An optional `target` in the body names the executor that must run it. 503 when no executor is attached, or none of that name; 409 when every executor that could take it is already running a submission, naming the executor and that submission.
-| `GET /api/v1/rush/next` | Executor long-poll: claim the next pending submission. 204 when the wait expires with nothing pending. `protocol=2` says the executor heartbeats and can be cancelled; an executor that omits it is served as before. `name` is the name it claims under: it is handed submissions targeted at that name and untargeted ones, and an executor without a name only untargeted ones.
+| `GET /api/v1/rush/next` | Executor long-poll: claim the next pending submission. 204 when the wait expires with nothing pending. `protocol=2` says the executor heartbeats and can be cancelled, `protocol=3` that it can also host a terminal session; an executor that omits it is served as before. `name` is the name it claims under: it is handed submissions targeted at that name and untargeted ones, and an executor without a name only untargeted ones.
 | `GET /api/v1/rush/executor` | Whether an executor is attached, how long ago one was last heard from, and whether it is `busy`, with the `submissionId` it is running and for how long. With `?name=`, the same for the executor of that name.
 | `GET /api/v1/rush/executors` | Every executor the server has heard from, attached ones first, each with its `name`, identifier and what it is running. This is the list of targets.
 | `POST /api/v1/rush/heartbeat` | Executor post while a submission runs. Body: `executorId`, `submissionId`. Holds the executor's presence, parks for up to `wait` seconds (capped at 30), and answers `{"cancel": true}` the moment a cancel is requested. 410 when the submission is gone.
 | `POST /api/v1/rush/{submissionId}/cancel` | Ask for a submission to be stopped. `cancelled` (200) when nothing had claimed it; `cancelling` (202) when its executor has been told and will close the stream with its envelope; `unconfirmed` (202) when its executor predates cancel, in which case the stream ends with an error and the command may still be running. 404 when unknown or already answered.
 | `POST /api/v1/rush/{submissionId}/chunk` | Executor post: one output chunk for a claimed submission.
 | `POST /api/v1/rush/{submissionId}/result` | Executor post: the final execution envelope for a claimed submission.
+| `POST /api/v1/rush/sessions` | Open a terminal session. Body, all optional: `target`, `cwd`, `command` (empty for the executor's shell), `rows`, `cols`, `term`. The response streams JSON lines of `output` (base64 bytes) and is closed by an `exit` line with the `returncode`. The `X-Rush-Session-Id` header carries the identifier. Closing the response is a hangup. 503 when no executor is attached; 501 when those attached cannot host a terminal; 409 when every one that can is busy.
+| `POST /api/v1/rush/sessions/{sessionId}/input` | Bytes for the terminal, base64 in `data`, as if typed there. Control characters are bytes like any other.
+| `POST /api/v1/rush/sessions/{sessionId}/resize` | A new window size: `rows`, `cols`.
+| `POST /api/v1/rush/sessions/{sessionId}/hangup` | Close the session from the submitter's side.
+| `GET /api/v1/rush/sessions/{sessionId}/events` | Executor long-poll (`executorId`, `wait` capped at 30): the input, resize and hangup events since the last call, in order. Holds the executor's presence. 410 when the session is gone.
+| `POST /api/v1/rush/sessions/{sessionId}/output` | Executor post: bytes the terminal produced, base64 in `data`.
+| `POST /api/v1/rush/sessions/{sessionId}/exit` | Executor post: the `returncode` of what ran, and the `signal` when one ended it. Closes the stream.
 | `POST /api/v1/eot` | Write the EOT marker file and exit. Body must confirm with `confirm: "EOT"`.
 |===
 
@@ -290,7 +297,18 @@ rush@duet:/home/duet$ ls
 
 A name is 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit. It is separate from the executor's identifier, which names one process and changes at every restart; two executors under one name are two hands for the same target. A named executor still takes untargeted submissions. An executor without a name, which includes any executor from musings 0.2.1, takes only untargeted ones and so cannot be addressed: alone it serves bare `rush` exactly as before, and beside a named executor it should be restarted with `--name`.
 
-Rush has no terminal yet. A program that needs one, an editor or a pager, waits for input that cannot arrive; Ctrl-C now ends that wait from the `rush` side.
+At a terminal, `rush` is a terminal. It opens a session on the executor, which allocates a pseudo-terminal and runs your shell there in it, and from then on this window is that one: the far shell's own prompt, tab completion and history, job control, and anything full-screen, an editor, a pager, `top`. Keys are sent as they are pressed and nothing is interpreted on the way, so Ctrl-C interrupts the far command, Ctrl-Z suspends it, Ctrl-\ quits it and Ctrl-D ends the shell, each because the far terminal says so. The window size goes across when the session opens and again whenever the window is resized. When the far shell exits, `rush` exits with its status.
+
+----
+rush muse
+muse$ vim notes.txt          # full screen, as over ssh
+muse$ make 2>&1 | less
+muse$ exit
+----
+
+Because no key is local any more, one sequence is kept back as the way out, the one ssh uses: `~.` typed at the start of a line closes the session from this side, and `~~` sends a single `~`. Closing the window, or losing the connection, hangs the session up: the executor closes the terminal, which sends SIGHUP to the shell, and kills what is still there two seconds later. A program meant to outlive the session is started the way it would be on any terminal, with `nohup` or `setsid`.
+
+A session occupies its executor as a command does, so `GET /api/v1/rush/executor` shows it busy and another submission is refused with a 409 until the session ends. Sessions need an executor from this version, one that claims with `protocol=3`. Against an older executor `rush` says so and uses line mode, the prompt described above, where each line is run on its own. Line mode is also what `rush` uses when it is not at a terminal, in a pipe or a script, and what `rush --line` asks for.
 
 === The ChRIS mortal mode
 
@@ -305,6 +323,8 @@ Wrapped as a thin plugin, the service base directory is the plugin output direct
 * A `rush` executor runs one submission at a time; a second is refused with a 409, not queued.
 * Cancel, and attachment that survives a long silent command, need an executor that heartbeats. An executor from musings 0.2.1 or earlier still works unchanged, but a cancel sent to it can only close the submitter's stream (`unconfirmed`), and a command of its own that stays silent past the 60-second presence window is still reported lost.
 * A submitter that disconnects without cancelling leaves its command running on the executor until it ends or times out.
+* A terminal session has no scrollback on the server and cannot be reattached: when the connection drops, the session is hung up. Run `tmux` or `screen` inside it for work that must survive that.
+* A terminal session is not subject to `JOB_TIMEOUT_SECONDS`; it lasts until its shell exits or it is hung up, and holds its executor for that long.
 * An unnamed `rush` executor cannot be addressed. While it is attached beside a named one, bare `rush` stops with the list, and an untargeted submission from any other client may be claimed by either.
 * Client proxy support is absent (see Whoa -- security above).
 * TLS protects the token and the traffic, not the host: mutual TLS decides who may connect, and the token who may act, but a job still runs unconfined as the poller's user.
