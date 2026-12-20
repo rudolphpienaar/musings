@@ -83,6 +83,10 @@
 
 * The `rush` prompt keeps its history between runs, one file per executor under `$XDG_STATE_HOME/musings` (`~/.local/state/musings` by default), readable by its owner only, 2000 lines at most. `MUSINGS_RUSH_HISTORY` names another file, or turns it off when set to nothing.
 
+== v0.10.0 -- done
+
+* `MUSINGS_PROXY` names an `http` or `https` proxy for every client tool to connect through. The general variables (`HTTPS_PROXY` and its relatives) stay ignored, so a client behind an intercepting proxy no longer needs a local patch, and no client is routed through a proxy it was not pointed at. With an intercepting proxy, `MUSINGS_CA_CERT` names that proxy's authority bundle.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
@@ -97,6 +101,5 @@
 * Claim expiry and requeue for pollers that die mid-job.
 * Persistent job history (SQLite) instead of in-memory state.
 * Per-client and scoped tokens (submit vs execute vs write), token rotation, and expiry.
-* Client proxy support (currently `trust_env=False` by design).
 * Command allowlist option for the poller.
 * WebSocket executor attach as an alternative to long-poll for `rush`, where the transport allows it.

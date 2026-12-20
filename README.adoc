@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.9.0, 2026-12-20
+v0.10.0, 2026-12-20
 :toc:
 :sectnums:
 
@@ -31,7 +31,7 @@ All protected routes require a bearer token (`MUSINGS_TOKEN`). A command-line cl
 
 === Whoa -- security
 
-Stated plainly, file injection and command execution is exactly the description that should alarm a security reviewer, and this section does not soften it. The controls are the answer to that alarm. The threat model is explicit: whoever holds the bearer token can execute shell commands as the user running the poller or any attached `rush` executor, and can write files under the base directory. Execution is opt-in by process: the server alone only relays and never runs a command, so the token becomes a shell only where someone deliberately starts `musings-poller` or an executor, and `musings-server --with-poller` is the explicit single-machine shorthand that makes the server host that target. Treat the token as a shell credential: generate it randomly, distribute it out of band (never in chat, never committed), rotate it on suspicion, and do not expose an unauthenticated instance to the public internet. Bearer tokens are only as safe as their transport, so the server terminates TLS itself when `MUSINGS_URL` is `https`, and refuses to listen beyond loopback over plain `http` unless started with `--insecure`, which makes a cleartext token, like execution, something typed on purpose. The intended deployment pins a private certificate authority (`scripts/pki_make.sh` mints it with nothing but openssl) and turns on mutual TLS with `MUSINGS_TLS_CLIENT_CA`, so a connection must present a certificate signed by that authority before the token is even read; the token then stops being the whole credential. The `/save` endpoint additionally confines writes to the base directory and rejects absolute paths and `..` components. The client tools deliberately bypass proxy environment variables (`trust_env=False`) because proxy parsing breaks in some sandboxed environments; proxy support is a roadmap item.
+Stated plainly, file injection and command execution is exactly the description that should alarm a security reviewer, and this section does not soften it. The controls are the answer to that alarm. The threat model is explicit: whoever holds the bearer token can execute shell commands as the user running the poller or any attached `rush` executor, and can write files under the base directory. Execution is opt-in by process: the server alone only relays and never runs a command, so the token becomes a shell only where someone deliberately starts `musings-poller` or an executor, and `musings-server --with-poller` is the explicit single-machine shorthand that makes the server host that target. Treat the token as a shell credential: generate it randomly, distribute it out of band (never in chat, never committed), rotate it on suspicion, and do not expose an unauthenticated instance to the public internet. Bearer tokens are only as safe as their transport, so the server terminates TLS itself when `MUSINGS_URL` is `https`, and refuses to listen beyond loopback over plain `http` unless started with `--insecure`, which makes a cleartext token, like execution, something typed on purpose. The intended deployment pins a private certificate authority (`scripts/pki_make.sh` mints it with nothing but openssl) and turns on mutual TLS with `MUSINGS_TLS_CLIENT_CA`, so a connection must present a certificate signed by that authority before the token is even read; the token then stops being the whole credential. The `/save` endpoint additionally confines writes to the base directory and rejects absolute paths and `..` components. The client tools ignore the general proxy environment variables (`trust_env=False`), because httpx's parsing of them breaks in some sandboxed environments. A client that can only leave its machine through a proxy names it in `MUSINGS_PROXY`, so a proxy carries the token only where someone chose it for musings.
 
 === How
 
@@ -379,7 +379,7 @@ Wrapped as a thin plugin, the service base directory is the plugin output direct
 * A terminal session has no scrollback on the server and cannot be reattached: when the connection drops, the session is hung up. Run `tmux` or `screen` inside it for work that must survive that.
 * A terminal session is not subject to `JOB_TIMEOUT_SECONDS`; it lasts until its shell exits or it is hung up, and holds its executor for that long.
 * An unnamed `rush` executor cannot be addressed. While it is attached beside a named one, bare `rush` stops with the list, and an untargeted submission from any other client may be claimed by either.
-* Client proxy support is absent (see Whoa -- security above).
+* Client proxy support is `MUSINGS_PROXY` only, for `http` and `https` proxies; SOCKS proxies are not supported.
 * TLS protects the token and the traffic, not the host: mutual TLS decides who may connect, and the token who may act, but a job still runs unconfined as the poller's user.
 * A client certificate cannot be revoked short of reissuing the CA; the 90-day client lifetime from `scripts/pki_make.sh` is the mitigation.
 
