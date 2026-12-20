@@ -1,8 +1,13 @@
-"""Tests for health and EOT routes."""
+"""Tests for health, EOT and stream probe routes."""
 
 from __future__ import annotations
 
+import json
+import time
+from collections.abc import Iterator
+
 from app.services import termination
+from tests.conftest import LiveServer
 
 
 def test_health_is_public(test_client) -> None:
@@ -54,9 +59,7 @@ def test_eot_rejects_generic_posts(test_client, auth_headers) -> None:
         == 422
     )
     assert (
-        test_client.post(
-            "/api/v1/eot", json={"confirm": "yes"}, headers=auth_headers
-        ).status_code
+        test_client.post("/api/v1/eot", json={"confirm": "yes"}, headers=auth_headers).status_code
         == 422
     )
 
@@ -71,3 +74,81 @@ def test_terminate_route_is_gone(test_client, auth_headers) -> None:
     """The old manifest-writing terminate endpoint no longer exists."""
     response = test_client.post("/api/v1/terminate", json={}, headers=auth_headers)
     assert response.status_code == 404
+
+
+def test_probe_stream_delivers_lines_as_they_are_sent(live_server: LiveServer) -> None:
+    """Over a direct connection the lines arrive spaced, not together at the end."""
+    arrivals: list[float] = []
+    ticks: list[dict] = []
+    with live_server.client() as client:
+        start = time.monotonic()
+        with client.stream(
+            "GET", "/probe/stream", params={"count": 4, "interval": 0.2}
+        ) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/x-ndjson")
+            assert response.headers["cache-control"] == "no-store"
+            for line in response.iter_lines():
+                if line:
+                    arrivals.append(time.monotonic() - start)
+                    ticks.append(json.loads(line))
+    assert [tick["seq"] for tick in ticks] == [0, 1, 2, 3]
+    assert arrivals[0] < 0.15
+    gaps = [later - earlier for earlier, later in zip(arrivals, arrivals[1:], strict=False)]
+    assert all(0.1 < gap < 0.5 for gap in gaps), gaps
+    assert ticks[3]["elapsed"] >= 0.55
+
+
+def test_probe_stream_pads_each_line_when_asked(live_server: LiveServer) -> None:
+    """Padding makes each line carry that many filler bytes."""
+    with live_server.client() as client:
+        response = client.get("/probe/stream", params={"count": 2, "interval": 0, "pad": 100})
+    lines = [json.loads(line) for line in response.text.splitlines()]
+    assert [len(line["pad"]) for line in lines] == [100, 100]
+
+
+def test_probe_stream_limits_its_parameters(test_client, auth_headers) -> None:
+    """Out-of-range requests are refused, so the probe cannot be made a long or heavy stream."""
+    for params in ({"count": 0}, {"count": 51}, {"interval": 2.5}, {"interval": -1}, {"pad": 8193}):
+        response = test_client.get("/api/v1/probe/stream", params=params, headers=auth_headers)
+        assert response.status_code == 422, params
+
+
+def test_probe_routes_need_the_token(test_client) -> None:
+    """Both probe routes are protected like everything but health."""
+    assert test_client.get("/api/v1/probe/stream").status_code in (401, 403)
+    assert test_client.post("/api/v1/probe/upload", content=b"x").status_code in (401, 403)
+
+
+def test_probe_upload_reports_pieces_as_they_arrive(live_server: LiveServer) -> None:
+    """A body sent in spaced pieces is seen by the server as spaced pieces."""
+
+    def pieces_send() -> Iterator[bytes]:
+        for index in range(4):
+            if index:
+                time.sleep(0.2)
+            yield b"piece-%d" % index
+
+    with live_server.client() as client:
+        response = client.post("/probe/upload", content=pieces_send())
+    assert response.status_code == 200
+    report = response.json()
+    assert report["total"] == 4 * len(b"piece-0")
+    elapsed = [chunk["elapsed"] for chunk in report["chunks"]]
+    assert len(elapsed) == 4
+    assert elapsed[-1] - elapsed[0] >= 0.5
+    assert all(later - earlier > 0.1 for earlier, later in zip(elapsed, elapsed[1:], strict=False))
+
+
+def test_probe_upload_refuses_a_body_over_its_limit(live_server: LiveServer) -> None:
+    """The probe is not a way to push bulk data at the server."""
+    with live_server.client() as client:
+        response = client.post("/probe/upload", content=b"x" * 65537)
+    assert response.status_code == 413
+
+
+def test_probe_upload_of_nothing_is_an_empty_report(live_server: LiveServer) -> None:
+    """An empty body is a valid, empty answer."""
+    with live_server.client() as client:
+        response = client.post("/probe/upload", content=b"")
+    assert response.json() == {"total": 0, "chunks": []}

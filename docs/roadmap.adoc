@@ -66,6 +66,10 @@
 * `rush` at a terminal is a hybrid: the prompt is local, so typing is instant, and each command runs on the executor in a pseudo-terminal of its own, so editors, pagers, questions and Ctrl-C work. `rush --tty` is the continuous remote shell that was the default before, and `rush --line` runs commands without a terminal. Client only; no route changed.
 * Not done: carrying a `--tty` session over two long-lived streams instead of a request per keystroke, which would roughly halve its per-key delay through a slow proxy if that proxy passes streamed data promptly. To be probed before it is built.
 
+== v0.7.1 -- done
+
+* Stream probe: `GET /probe/stream` sends timed lines down and `POST /probe/upload` times the pieces of a body sent up. Together they show whether the path between a client and the server, an intercepting proxy included, passes streamed data as it is produced. This is the measurement that decides whether a terminal session can be carried on two long-lived streams.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
