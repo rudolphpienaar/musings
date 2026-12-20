@@ -1,12 +1,30 @@
 """rush client: a shell on the executor's machine, over the ``/rush`` rendezvous.
 
-At a terminal, ``rush`` opens a terminal session: a real shell in a
-pseudo-terminal on the executor, with this terminal wired to it, so
-editors, pagers, job control and tab completion all work as they do
-over ssh. ``client.rush_tty`` is that mode. What follows describes the
-other one, line mode, which is used when rush is not at a terminal
-(a pipe, a script), when the executor is too old to host a terminal,
-and on request with ``--line``.
+``rush`` has three ways of being a shell, and they differ in where a
+keystroke is handled.
+
+At a terminal the default is the hybrid prompt. The line is typed and
+edited here, with this machine's readline, so typing costs nothing
+however slow the path to the executor is. On Enter the command runs on
+the executor in a real pseudo-terminal, and for as long as it runs this
+terminal is wired to it: an editor, a pager, a password prompt or a
+question all work, colors and progress bars arrive as the program drew
+them, and Ctrl-C is a real interrupt over there. When the command ends
+the local prompt returns. Each command is its own process on the far
+side, so the directory carries from line to line (rush tracks it) but a
+variable or alias set in one line is gone in the next.
+
+``rush --tty`` is the full terminal: one shell on the executor for the
+whole visit, every keystroke sent to it, as over ssh. It keeps shell
+state and gives remote tab completion, at the price of a round trip per
+key. ``client.rush_tty`` carries both of these.
+
+``rush --line`` is line mode: the same local prompt as the hybrid, but
+each command runs without a terminal and its output is captured and
+streamed back. It is what rush uses when it is not at a terminal (a
+pipe, a script) and what the hybrid prompt falls back to when the
+executor is too old to host a terminal. What follows describes the
+prompt the hybrid and line modes share.
 
 The user believes they are on a shell inside the executor's machine,
 but in reality they are in this local read-eval-print loop: each
@@ -44,7 +62,8 @@ Run with::
     rush                # the one attached executor
     rush muse           # the executor named muse
     rush --list         # who is attached
-    rush --line muse    # line mode, even at a terminal
+    rush --tty muse     # one continuous shell on muse, every key sent there
+    rush --line muse    # commands run without a terminal, output captured
 """
 
 from __future__ import annotations
@@ -522,13 +541,26 @@ def rush_run(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--list", action="store_true", help="List the attached executors and exit."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--tty",
+        action="store_true",
+        help="Open one continuous shell on the executor and send it every keystroke, as "
+        "ssh does. Keeps shell state and gives remote completion; each key crosses the "
+        "network. The default at a terminal is a local prompt that runs each command in "
+        "a terminal of its own.",
+    )
+    mode.add_argument(
         "--line",
         action="store_true",
-        help="Use line mode, a local prompt whose lines are run one at a time, even at a "
-        "terminal. It is what rush falls back to when the executor cannot host a terminal.",
+        help="Run each command without a terminal and print its captured output. It is "
+        "what rush uses when it is not at a terminal, and falls back to when the executor "
+        "cannot host one.",
     )
     args = parser.parse_args(argv)
+    atTerminal: bool = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.tty and not atTerminal:
+        parser.error("--tty needs a terminal on both standard input and standard output")
     try:
         name = name_check(args.name)
     except ValueError as error:
@@ -541,11 +573,12 @@ def rush_run(argv: list[str] | None = None) -> None:
         executors_print(statuses)
         return
     target = target_resolve(client, name)
-    if not args.line and sys.stdin.isatty() and sys.stdout.isatty():
+    if args.tty:
         try:
             raise SystemExit(session_run(client, target, cancelClient_build))
         except SessionUnsupported as unsupported:
             print(f"{unsupported}\nUsing line mode.", file=sys.stderr)
+    inTerminal: bool = atTerminal and not args.line and not args.tty
     cwd = cwd_discover(client, target)
     label = f"rush@{target}" if target else "rush"
     while True:
@@ -567,6 +600,15 @@ def rush_run(argv: list[str] | None = None) -> None:
             arg = stripped[2:].strip() or None
             cwd = cd_remote(client, cwd, arg, target)
             continue
+        if inTerminal:
+            try:
+                session_run(client, target, cancelClient_build, command=stripped, cwd=cwd)
+                continue
+            except SessionUnsupported as unsupported:
+                # Nothing ran and nothing local changed: say why, and serve
+                # this line and the rest the way this executor can.
+                print(f"{unsupported}\nUsing line mode.", file=sys.stderr)
+                inTerminal = False
         command_run(client, stripped, cwd, target=target)
 
 

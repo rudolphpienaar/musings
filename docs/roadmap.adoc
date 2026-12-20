@@ -61,6 +61,11 @@
 * `spark` wraps long lines at word boundaries, to the terminal's width, with the continuation rows indented under the first word of the text.
 * `spark` has a version of its own, 0.2.0 at this release, shown in a banner on joining and by `spark --version`. It moves only when `spark` changes: 0.1.0 was the first room (musings 0.5.0), 0.1.1 the stamp on a sent line (musings 0.5.1).
 
+== v0.7.0 -- done
+
+* `rush` at a terminal is a hybrid: the prompt is local, so typing is instant, and each command runs on the executor in a pseudo-terminal of its own, so editors, pagers, questions and Ctrl-C work. `rush --tty` is the continuous remote shell that was the default before, and `rush --line` runs commands without a terminal. Client only; no route changed.
+* Not done: carrying a `--tty` session over two long-lived streams instead of a request per keystroke, which would roughly halve its per-key delay through a slow proxy if that proxy passes streamed data promptly. To be probed before it is built.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
