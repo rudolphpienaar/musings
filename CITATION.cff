@@ -4,5 +4,5 @@ authors:
   - family-names: "Pienaar"
     given-names: "Rudolph"
 title: "musings: a mortal FastAPI service for file injection and command execution"
-version: "0.11.0"
-date-released: "2026-12-20"
+version: "0.12.0"
+date-released: "2026-12-22"

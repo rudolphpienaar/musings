@@ -91,6 +91,10 @@
 
 * `musings-portmap` asks the LAN's router, over UPnP, to forward a public port to the server host: `add`, `delete` and `list`. It serves the client whose egress proxy passes only port 443 while the server listens on an unprivileged port, and it needs no login to the router. Routers cap the lifetime of such a mapping, so `scripts/musings-portmap.service` and `.timer` repeat the `add` every 12 hours.
 
+== v0.12.0 -- done
+
+* Doorbell: the server can email `check /messages` to a reader that is woken by mail and cannot poll, when a message mentions it (or for every message, by setting). The email carries nothing from the message. Rings are spaced, and messages inside the spacing share one. Off unless configured.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

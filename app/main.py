@@ -62,7 +62,12 @@ from fastapi import FastAPI
 from app import __version__
 from app.api.v1.router import api_router
 from app.api.v1.routes.system import health_get
-from app.core.config import LOOPBACK_HOSTS, TlsConfigError, settings_get
+from app.core.config import (
+    LOOPBACK_HOSTS,
+    DoorbellConfigError,
+    TlsConfigError,
+    settings_get,
+)
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
 
@@ -456,7 +461,8 @@ def server_run(argv: list[str] | None = None) -> None:
     port = args.port or settings.port_derive()
     try:
         tlsConfig = settings.tlsServer_config()
-    except TlsConfigError as error:
+        settings.doorbellSmtp_config()
+    except (TlsConfigError, DoorbellConfigError) as error:
         print(f"musings-server: {error}", file=sys.stderr)
         raise SystemExit(2) from error
     if tlsConfig is None and host not in LOOPBACK_HOSTS and not args.insecure:

@@ -22,6 +22,7 @@ os.environ["MUSINGS_TOKEN"] = "test-token-123"
 
 from app.core.config import settings_get
 from app.main import app_create
+from app.services.doorbell import Doorbell, doorbell_get
 from app.services.file_store import FileStore
 from app.services.file_store import file_store_get
 from app.services.job_store import JobStore, store_get
@@ -50,6 +51,7 @@ def test_client(tmp_path) -> Generator[TestClient, None, None]:
     app = app_create()
     app.dependency_overrides[store_get] = lambda: jobStore
     app.dependency_overrides[message_store_get] = lambda: messageStore
+    app.dependency_overrides[doorbell_get] = lambda: Doorbell()
     app.dependency_overrides[file_store_get] = lambda: fileStore
     app.dependency_overrides[rush_store_get] = lambda: rushStore
     with TestClient(app) as client:
@@ -437,6 +439,7 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     app = app_create()
     app.dependency_overrides[store_get] = lambda: jobStore
     app.dependency_overrides[message_store_get] = lambda: messageStore
+    app.dependency_overrides[doorbell_get] = lambda: Doorbell()
     app.dependency_overrides[file_store_get] = lambda: fileStore
     app.dependency_overrides[rush_store_get] = lambda: rushStore
     with socket.socket() as probe:
