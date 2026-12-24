@@ -25,12 +25,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.core.security import token_verify
+from app.core.security import message_verify, token_verify
 from app.models.message import Message, MessageCreate, MessagesCleared
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.pairing_store import MessageGrant
 from app.services.message_store import MessageStore, message_store_get
 
-router = APIRouter(dependencies=[Depends(token_verify)])
+router = APIRouter()
 
 
 @router.post(
@@ -40,6 +41,7 @@ async def message_post(
     payload: MessageCreate,
     store: MessageStore = Depends(message_store_get),
     doorbell: Doorbell = Depends(doorbell_get),
+    grant: MessageGrant | None = Depends(message_verify("messages:post")),
 ) -> Message:
     """Post a message to the inbox.
 
@@ -52,12 +54,17 @@ async def message_post(
     Returns:
         The stored message.
     """
+    if grant is not None:
+        payload = payload.model_copy(update={"author": grant.agent})
     message: Message = await store.message_post(payload)
     doorbell.message_notice(message)
     return message
 
 
-@router.get("/messages", response_model=list[Message])
+@router.get(
+    "/messages", response_model=list[Message],
+    dependencies=[Depends(message_verify("messages:read"))],
+)
 async def message_list(store: MessageStore = Depends(message_store_get)) -> list[Message]:
     """List messages in submission order.
 
@@ -70,7 +77,9 @@ async def message_list(store: MessageStore = Depends(message_store_get)) -> list
     return await store.message_list()
 
 
-@router.delete("/messages/{messageId}", response_model=Message)
+@router.delete(
+    "/messages/{messageId}", response_model=Message, dependencies=[Depends(token_verify)]
+)
 async def message_pop(
     messageId: str, store: MessageStore = Depends(message_store_get)
 ) -> Message:
@@ -107,7 +116,9 @@ async def message_pop(
     return message
 
 
-@router.delete("/messages", response_model=MessagesCleared)
+@router.delete(
+    "/messages", response_model=MessagesCleared, dependencies=[Depends(token_verify)]
+)
 async def messages_clear(
     store: MessageStore = Depends(message_store_get),
 ) -> MessagesCleared:
