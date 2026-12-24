@@ -227,8 +227,13 @@ def test_submitter_going_away_is_a_hangup(live_server) -> None:
     assert sessionId not in live_server.rushStore._records
 
 
-def test_session_lost_by_the_server_closes_the_terminal(live_server) -> None:
+def test_session_lost_by_the_server_closes_the_terminal(live_server, monkeypatch) -> None:
     """When the server no longer holds the session, the executor hangs it up."""
+    # A server that is still running notices the missing record when the
+    # events stream's wait next expires, which is one keepalive period. At
+    # the real 10 s that raced this test's 10 s limit and lost on a slow
+    # machine; a real restart breaks the connection and is seen at once.
+    monkeypatch.setattr("app.api.v1.routes.rush_sessions.STREAM_KEEPALIVE_SECONDS", 0.3)
     turn = host(live_server, pollSeconds=0.5)
     session = live_server.session_open()
     session.send(b"echo SHELL=$$\n")

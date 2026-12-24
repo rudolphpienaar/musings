@@ -78,6 +78,7 @@ def settings() -> object:
 
 
 TEST_TOKEN = "test-token-123"
+LIVE_SERVER_SHUTDOWN_SECONDS = 1
 
 
 @dataclass
@@ -273,6 +274,11 @@ class LiveServer:
                     for line in response.iter_lines():
                         if line:
                             submitted.items.append(json.loads(line))
+            except httpx.HTTPError:
+                # The server stopped under a stream that nothing would ever
+                # finish, as after a test that loses its submission on purpose.
+                # A test that needed the envelope still fails for want of it.
+                pass
             finally:
                 submitted.accepted.set()
                 submitted.done.set()
@@ -442,8 +448,18 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    # A test that simulates a lost submission leaves a held-open response
+    # behind that nothing will ever finish. Without a limit the server waits
+    # on it at shutdown until the join below gives up, ten seconds later.
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off")
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            lifespan="off",
+            timeout_graceful_shutdown=LIVE_SERVER_SHUTDOWN_SECONDS,
+        )
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -456,4 +472,5 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     finally:
         server.should_exit = True
         thread.join(10.0)
+        assert not thread.is_alive(), "the live server did not stop"
         app.dependency_overrides.clear()
