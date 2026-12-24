@@ -1,4 +1,4 @@
-"""System routes: public health, EOT termination, and the stream probe.
+"""System routes: public health and version, EOT termination, and the stream probe.
 
 The probe answers one question about the path between a client and this
 server: does it deliver a streamed body as the body is produced, or hold
@@ -21,6 +21,7 @@ from app.core.security import token_verify
 from app.models.system import (
     EotRequest,
     EotResponse,
+    VersionResponse,
     HealthResponse,
     ProbeChunk,
     ProbeTick,
@@ -46,6 +47,26 @@ async def health_get() -> HealthResponse:
         The health payload.
     """
     return HealthResponse(version=__version__)
+
+
+@router.get("/version", response_model=VersionResponse)
+async def version_get(request: Request) -> VersionResponse:
+    """Report the server's version and the commit it started from. Public, like health.
+
+    The revision is the one read when the process started. A server run
+    from a working tree keeps serving the code it loaded even after the
+    tree moves to another commit, and this answers for the code that is
+    running.
+
+    Args:
+        request: The request, for the application's recorded revision.
+
+    Returns:
+        Version and revision; the revision is None when the server does
+        not run from a git checkout.
+    """
+    revision: str | None = getattr(request.app.state, "revision", None)
+    return VersionResponse(version=__version__, revision=revision)
 
 
 @router.post("/eot", response_model=EotResponse)

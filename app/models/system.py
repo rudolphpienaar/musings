@@ -28,6 +28,25 @@ class HealthResponse(BaseModel):
     status: str = "ok"
 
 
+class VersionResponse(BaseModel):
+    """What the running server is: its version and the commit it started from.
+
+    Attributes:
+        service: Service name.
+        version: Service version, as released.
+        revision: Abbreviated git commit of the checkout when the server
+            started, or None when it does not run from a git checkout.
+
+    Example:
+        >>> VersionResponse(version="0.14.0", revision="e7d7b41").model_dump()
+        {'service': 'musings', 'version': '0.14.0', 'revision': 'e7d7b41'}
+    """
+
+    service: str = "musings"
+    version: str
+    revision: str | None = None
+
+
 class EotRequest(BaseModel):
     """Payload for requesting server termination.
 
