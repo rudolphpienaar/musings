@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.11.0, 2026-12-20
+v0.11.1, 2026-12-23
 :toc:
 :sectnums:
 
