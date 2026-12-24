@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musings"
-version = "0.14.0"
+version = "0.15.0"
 description = "A mortal FastAPI service for file injection and command execution."
 authors = [
     {name = "Rudolph Pienaar", email = "rudolph.pienaar@childrens.harvard.edu"}
