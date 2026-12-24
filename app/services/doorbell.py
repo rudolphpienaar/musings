@@ -1,20 +1,22 @@
 """Email doorbell for the information inbox.
 
 Some readers of the inbox cannot poll it cheaply but are woken by new
-mail. The doorbell sends such a reader a fixed email, ``check
-/messages``, when a message it should see is posted. The email carries
-nothing from the message, neither text nor author: the reader fetches
-the inbox itself, with the bearer token.
+mail. The doorbell sends such readers a fixed email, ``check
+/messages``, when a message is posted. The email carries nothing from
+the message, neither text nor author: a reader fetches the inbox
+itself.
 
 Which messages ring:
-    - never one whose author is the reader's own name, so a reader that
-      answers in the inbox does not wake itself;
-    - with ``mention`` (the default), only one whose content holds
-      ``@<name>``; with ``all``, every other message.
+    - with ``all`` (the default), every one, to every listed address. It
+      is a broadcast, and each reader decides from the inbox whether it
+      is concerned;
+    - with ``mention``, only one whose content holds ``@<name>``, and
+      never one whose author is that name.
 
 Rings are spaced at least ``intervalSeconds`` apart. A message that
 arrives inside that window is not dropped: one ring is sent when the
-window closes, however many messages arrived in it.
+window closes, however many messages arrived in it. Only one email is
+being sent at any moment.
 
 Key components:
     - Doorbell: decides whether a message rings, and spaces the rings.
@@ -22,7 +24,7 @@ Key components:
     - doorbell_get: FastAPI dependency returning the shared doorbell.
 
 Typical usage:
-    doorbell = Doorbell(send=mailer.ring_send, name="instinct")
+    doorbell = Doorbell(send=mailer.ring_send)
     doorbell.message_notice(message)  # from inside the event loop
 
 Dependencies:
@@ -75,13 +77,13 @@ class SmtpMailer:
             A message whose subject and body are both ``RING_TEXT``.
 
         Example:
-            >>> config = SmtpConfig("a@example.org", "b@example.org", "smtp.example.org", 587)
+            >>> config = SmtpConfig(("a@example.org",), "b@example.org", "smtp.example.org", 587)
             >>> SmtpMailer(config).email_build()["Subject"]
             'check /messages'
         """
         email = EmailMessage()
         email["From"] = self.config.sender
-        email["To"] = self.config.recipient
+        email["To"] = ", ".join(self.config.recipients)
         email["Subject"] = RING_TEXT
         email["Date"] = formatdate(localtime=True)
         email["Message-ID"] = make_msgid(domain="musings")
@@ -116,48 +118,57 @@ class SmtpMailer:
 
 @dataclass
 class Doorbell:
-    """Ring a reader when a message is posted for it.
+    """Ring the readers when a message is posted.
+
+    The ring is a broadcast: every message rings, and each reader that is
+    woken fetches the inbox and decides for itself whether it is
+    concerned. The narrower mention mode rings only for ``@name``.
 
     Attributes:
         send: Sends one ring, blocking; None switches the doorbell off.
-        name: The reader's author name, and what ``@name`` matches.
-        ringAll: Ring for every message not written by ``name``.
+        name: In mention mode, the reader's author name and what
+            ``@name`` matches. Not used when every message rings.
+        ringAll: Ring for every message, whoever wrote it.
         intervalSeconds: Least time between the starts of two rings.
     """
 
     send: Callable[[], None] | None = None
-    name: str = "instinct"
-    ringAll: bool = False
+    name: str | None = None
+    ringAll: bool = True
     intervalSeconds: float = 60.0
+    sending: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     lastRing: float | None = field(default=None, init=False)
     isWaiting: bool = field(default=False, init=False)
     tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
 
     def message_rings(self, message: Message) -> bool:
-        """Report whether a message is one the reader should be told of.
+        """Report whether a message is one to ring for.
 
-        The author is whatever the poster wrote, so this spares a reader
-        that signs its own name; it is not access control.
+        In mention mode the author is whatever the poster wrote, so
+        skipping the reader's own messages spares a reader that signs its
+        name; it is not access control.
 
         Args:
             message: A stored message.
 
         Returns:
-            True when the message is not the reader's own and either
-            every message rings or it mentions ``@name``.
+            True for every message when ``ringAll`` is set. Otherwise
+            True when the message mentions ``@name`` and was not written
+            by ``name``; False when no name is set.
 
         Example:
             >>> from datetime import datetime, timezone
             >>> now = datetime.now(timezone.utc)
-            >>> Doorbell().message_rings(
-            ...     Message(messageId="1", content="hi @Instinct.", author="me", createdAt=now)
-            ... )
+            >>> hello = Message(messageId="1", content="hi @Dot.", author="me", createdAt=now)
+            >>> Doorbell().message_rings(hello)
             True
+            >>> Doorbell(name="instinct", ringAll=False).message_rings(hello)
+            False
         """
-        if message.author.strip().casefold() == self.name.casefold():
-            return False
         if self.ringAll:
             return True
+        if not self.name or message.author.strip().casefold() == self.name.casefold():
+            return False
         mention: str = rf"(?<![\w.@-])@{re.escape(self.name)}(?![\w-])"
         return re.search(mention, message.content, re.IGNORECASE) is not None
 
@@ -189,13 +200,16 @@ class Doorbell:
         # A message posted from here on may arrive after the reader has
         # already looked, so it must be able to schedule the next ring.
         self.isWaiting = False
-        self.lastRing = loop.time()
-        try:
-            await asyncio.to_thread(self.send)
-        except Exception as error:  # a ring must never disturb the service
-            LOGGER.warning("doorbell: email not sent: %s: %s", type(error).__name__, error)
-        else:
-            LOGGER.info("doorbell: email sent")
+        # One send at a time: a mail server slower than the spacing would
+        # otherwise have rings pile up on it, worst of all when it is down.
+        async with self.sending:
+            self.lastRing = loop.time()
+            try:
+                await asyncio.to_thread(self.send)
+            except Exception as error:  # a ring must never disturb the service
+                LOGGER.warning("doorbell: email not sent: %s: %s", type(error).__name__, error)
+            else:
+                LOGGER.info("doorbell: email sent")
 
 
 def doorbell_build() -> Doorbell:

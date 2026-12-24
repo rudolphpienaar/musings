@@ -98,7 +98,7 @@
 
 == v0.12.0 -- done
 
-* Doorbell: the server can email `check /messages` to a reader that is woken by mail and cannot poll, when a message mentions it (or for every message, by setting). The email carries nothing from the message. Rings are spaced, and messages inside the spacing share one. Off unless configured.
+* Doorbell: the server can email `check /messages` to readers that are woken by mail and cannot poll. It is a broadcast: every message rings every address in `MUSINGS_DOORBELL_TO`, and each reader decides from the inbox whether it is concerned; a mention-only mode for one named reader is a setting. The email carries nothing from the message. Rings are spaced, messages inside the spacing share one, and only one email is in flight at a time. Off unless configured.
 
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 

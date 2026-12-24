@@ -298,26 +298,26 @@ spark --name bridge --listen
 
 `--listen` prints one line of chat per line of output, as `HH:MM name> text`, and reads no input. `--interval` sets the seconds between polls (default 2) and `--history` how many earlier lines are shown on joining (default 20, or 0 with `--listen`). A line of chat is an ordinary message prefixed `[spark] `, so a party reading the mailbox directly joins in by posting with that prefix and by not deleting messages that carry it.
 
-== 5b. Doorbell: email a reader when a message arrives
+== 5b. Doorbell: email the readers when a message arrives
 
-An agent that is woken by new mail need not poll the inbox. Set these where the server runs (its environment or `.env`) and restart it:
+An agent that is woken by new mail need not poll the inbox. The doorbell is a broadcast: one fixed email to every listed address for every message, and each agent that it wakes reads the inbox and decides for itself whether it is concerned. Set these where the server runs (its environment or `.env`) and restart it:
 
 ----
-MUSINGS_DOORBELL_TO=agent.inbox@example.org
+MUSINGS_DOORBELL_TO=first.inbox@example.org,second.inbox@example.org
 MUSINGS_SMTP_HOST=smtp.gmail.com
 MUSINGS_SMTP_PORT=587
 MUSINGS_SMTP_USER=bell.sender@example.org
 MUSINGS_SMTP_PASSWORD=<app password>
 # optional
 MUSINGS_DOORBELL_FROM=bell.sender@example.org
-MUSINGS_DOORBELL_NAME=instinct
-MUSINGS_DOORBELL_ON=mention
 MUSINGS_DOORBELL_SECONDS=60
 ----
 
-The email's subject and body are `check /messages`; nothing from the message is in it. It is sent for a message holding `@instinct` (or `@` and whatever `MUSINGS_DOORBELL_NAME` says), in any client: `spark`, `musings message`, or a plain `POST`. `MUSINGS_DOORBELL_ON=all` sends it for every message instead. A message whose author is that name never rings, so the reader must post under it. Emails are at least `MUSINGS_DOORBELL_SECONDS` apart, and messages arriving in between share one email sent at the end of the wait. A failed send is logged and not retried. Port 465 uses TLS from the start; other ports must offer STARTTLS.
+The email's subject and body are `check /messages`; nothing from the message is in it. It is sent for every message posted, from any client: `spark`, `musings message`, or a plain `POST`. `MUSINGS_DOORBELL_TO` takes one address or several separated by commas, and all of them receive the same email. Emails are at least `MUSINGS_DOORBELL_SECONDS` apart, and messages arriving in between share one email sent at the end of the wait. Only one email is ever being sent at a time, however slow the mail server. A failed send is logged and not retried. Port 465 uses TLS from the start; other ports must offer STARTTLS.
 
-Use a sender account that exists only for this. Its password sits on the server host, where anyone holding the token can read it if a poller or `rush` executor runs there, and a Gmail app password opens the whole mailbox, not just sending. Do not use the reader's own account as the sender.
+A broadcast wakes every reader for every message, a reader's own reply included, so each wake costs each agent a run and agents that answer each other can keep one another awake. The spacing bounds that at one email per window. Where one reader should be woken only when it is named, set `MUSINGS_DOORBELL_ON=mention` and `MUSINGS_DOORBELL_NAME=<name>`: the email is then sent only for a message holding `@<name>`, and never for one whose author is that name.
+
+Use a sender account that exists only for this. Its password sits on the server host, where anyone holding the token can read it if a poller or `rush` executor runs there, and a Gmail app password opens the whole mailbox, not just sending. The sender may also be one of the watched inboxes, provided the account holds nothing else; do not send from an account whose mail matters.
 
 == 6. Docker
 

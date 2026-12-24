@@ -28,7 +28,7 @@ can inherit them.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -54,20 +54,20 @@ class SmtpConfig:
     """What it takes to send the doorbell email.
 
     Attributes:
-        recipient: Address the doorbell writes to.
+        recipients: Addresses the doorbell writes to, all in one email.
         sender: Address it writes from.
         host: SMTP server.
         port: 465 for TLS from the start, otherwise a STARTTLS port.
         user: Login name, or None to send without logging in.
-        password: Login password.
+        password: Login password; left out of the printed form.
     """
 
-    recipient: str
+    recipients: tuple[str, ...]
     sender: str
     host: str
     port: int
     user: str | None = None
-    password: str | None = None
+    password: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -137,12 +137,14 @@ class MusingsSettings(BaseSettings):
         clientCertFile: Certificate a client presents under mutual TLS;
             inherited by an embedded poller.
         clientKeyFile: Private key for ``clientCertFile``.
-        doorbellTo: Address emailed ``check /messages`` when a message
-            is posted for its reader; unset switches the doorbell off.
+        doorbellTo: Addresses, separated by commas, emailed
+            ``check /messages`` when a message is posted; unset switches
+            the doorbell off.
         doorbellFrom: Sender address; defaults to ``smtpUser``.
-        doorbellName: The reader's author name, and what ``@name`` matches.
-        doorbellOn: ``mention`` rings for messages holding ``@name``;
-            ``all`` rings for every message the reader did not write.
+        doorbellName: For ``mention`` mode only: the reader's author
+            name, and what ``@name`` matches.
+        doorbellOn: ``all``, the default, rings for every message;
+            ``mention`` rings only for messages holding ``@name``.
         doorbellIntervalSeconds: Least time between two doorbell emails.
         smtpHost: SMTP server the doorbell sends through.
         smtpPort: 465 for TLS from the start, otherwise a STARTTLS port.
@@ -176,11 +178,11 @@ class MusingsSettings(BaseSettings):
 
     doorbellTo: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_TO")
     doorbellFrom: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_FROM")
-    doorbellName: str = Field(
-        default="instinct", min_length=1, validation_alias="MUSINGS_DOORBELL_NAME"
+    doorbellName: str | None = Field(
+        default=None, validation_alias="MUSINGS_DOORBELL_NAME"
     )
     doorbellOn: Literal["mention", "all"] = Field(
-        default="mention", validation_alias="MUSINGS_DOORBELL_ON"
+        default="all", validation_alias="MUSINGS_DOORBELL_ON"
     )
     doorbellIntervalSeconds: float = Field(
         default=60.0, ge=1.0, validation_alias="MUSINGS_DOORBELL_SECONDS"
@@ -200,10 +202,18 @@ class MusingsSettings(BaseSettings):
 
         Raises:
             DoorbellConfigError: When a recipient is set without a server
-                or a sender, or a login name without a password.
+                or a sender, a login name without a password, or mention
+                mode without a name to look for.
         """
-        if not self.doorbellTo:
+        recipients: tuple[str, ...] = tuple(
+            address.strip() for address in (self.doorbellTo or "").split(",") if address.strip()
+        )
+        if not recipients:
             return None
+        if self.doorbellOn == "mention" and not (self.doorbellName or "").strip():
+            raise DoorbellConfigError(
+                "MUSINGS_DOORBELL_ON is mention, so MUSINGS_DOORBELL_NAME must be set too."
+            )
         sender: str | None = self.doorbellFrom or self.smtpUser
         if not self.smtpHost or not sender:
             raise DoorbellConfigError(
@@ -218,7 +228,7 @@ class MusingsSettings(BaseSettings):
                 "MUSINGS_SMTP_USER is set, so MUSINGS_SMTP_PASSWORD must be set too."
             )
         return SmtpConfig(
-            recipient=self.doorbellTo,
+            recipients=recipients,
             sender=sender,
             host=self.smtpHost,
             port=self.smtpPort,

@@ -34,15 +34,51 @@ def message_make(content: str, author: str = "rudolph") -> Message:
     ],
 )
 def test_mention_rule(content: str, author: str, rings: bool) -> None:
-    """By default only a mention by someone else rings."""
-    assert Doorbell().message_rings(message_make(content, author)) is rings
+    """In mention mode only a mention by someone else rings."""
+    doorbell = Doorbell(name="instinct", ringAll=False)
+    assert doorbell.message_rings(message_make(content, author)) is rings
 
 
-def test_ring_all_still_skips_own_messages() -> None:
-    """With every message ringing, the reader's own still does not."""
-    doorbell = Doorbell(ringAll=True)
+def test_broadcast_is_the_default_and_rings_for_everyone() -> None:
+    """With nothing chosen every message rings, whoever wrote it and whatever it says."""
+    doorbell = Doorbell()
     assert doorbell.message_rings(message_make("anything"))
-    assert not doorbell.message_rings(message_make("anything", "instinct"))
+    assert doorbell.message_rings(message_make("no mention at all", "instinct"))
+
+
+def test_mention_mode_without_a_name_never_rings() -> None:
+    """A mention rule with nothing to look for matches nothing, not everything."""
+    assert not Doorbell(ringAll=False).message_rings(message_make("@ anyone"))
+
+
+def test_sends_never_overlap_when_mail_is_slower_than_the_spacing() -> None:
+    """A slow mail server gets one ring at a time, and the last message still rings."""
+    import time
+
+    active: list[int] = [0]
+    peak: list[int] = [0]
+    rings: list[float] = []
+
+    def send() -> None:
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        time.sleep(0.25)
+        rings.append(time.monotonic())
+        active[0] -= 1
+
+    posted: list[float] = []
+
+    async def scenario() -> None:
+        doorbell = Doorbell(send=send, intervalSeconds=0.05)
+        for _ in range(12):
+            doorbell.message_notice(message_make("burst"))
+            await asyncio.sleep(0.06)
+        posted.append(time.monotonic())
+        await asyncio.sleep(0.9)
+
+    asyncio.run(scenario())
+    assert peak[0] == 1
+    assert rings and rings[-1] > posted[0]
 
 
 def test_burst_is_spaced_and_the_tail_is_not_lost() -> None:
@@ -92,7 +128,7 @@ def test_failed_send_does_not_fail_the_post(test_client, auth_headers, caplog) -
     def send() -> None:
         raise OSError("no route to mail server")
 
-    doorbell = Doorbell(send=send)
+    doorbell = Doorbell(send=send, name="instinct", ringAll=False)
     test_client.app.dependency_overrides[doorbell_get] = lambda: doorbell
 
     posted = test_client.post(
@@ -136,13 +172,15 @@ def test_mailer_uses_verified_tls_before_login(monkeypatch) -> None:
     FakeSmtp.calls = []
     monkeypatch.setattr(smtplib, "SMTP", FakeSmtp)
     SmtpMailer(
-        SmtpConfig("to@example.org", "from@example.org", "smtp.example.org", 587, "u", "p")
+        SmtpConfig(
+            ("to@example.org", "two@example.org"), "from@example.org", "smtp.example.org", 587, "u", "p"
+        )
     ).ring_send()
     assert FakeSmtp.calls == [
         ("connect", "smtp.example.org", 587),
         ("starttls", ssl.CERT_REQUIRED, True),
         ("login", "u", "p"),
-        ("send", "to@example.org", "check /messages", "check /messages\n"),
+        ("send", "to@example.org, two@example.org", "check /messages", "check /messages\n"),
         ("close",),
     ]
 
@@ -169,6 +207,43 @@ def test_incomplete_settings_are_refused(monkeypatch) -> None:
 
 
 def test_password_is_not_shown(monkeypatch) -> None:
-    """The settings object does not print the password."""
-    settings = settings_make(monkeypatch, MUSINGS_SMTP_PASSWORD="hunter2-secret")
+    """Neither the settings nor the mail settings built from them print the password."""
+    settings = settings_make(
+        monkeypatch,
+        MUSINGS_DOORBELL_TO="to@example.org",
+        MUSINGS_SMTP_HOST="smtp.example.org",
+        MUSINGS_SMTP_USER="bell@example.org",
+        MUSINGS_SMTP_PASSWORD="hunter2-secret",
+    )
     assert "hunter2-secret" not in repr(settings)
+    config = settings.doorbellSmtp_config()
+    assert config is not None and config.password == "hunter2-secret"
+    assert "hunter2-secret" not in repr(config)
+
+
+def test_recipients_are_a_comma_separated_list(monkeypatch) -> None:
+    """Several addresses are split and trimmed; stray commas add none."""
+    settings = settings_make(
+        monkeypatch,
+        MUSINGS_DOORBELL_TO=" one@example.org, two@example.org ,,",
+        MUSINGS_SMTP_HOST="smtp.example.org",
+        MUSINGS_DOORBELL_FROM="bell@example.org",
+    )
+    config = settings.doorbellSmtp_config()
+    assert config is not None
+    assert config.recipients == ("one@example.org", "two@example.org")
+    assert settings.doorbellOn == "all"
+
+
+def test_mention_mode_needs_a_name(monkeypatch) -> None:
+    """Asking for mentions without saying whose is refused at start-up."""
+    monkeypatch.delenv("MUSINGS_DOORBELL_NAME", raising=False)
+    settings = settings_make(
+        monkeypatch,
+        MUSINGS_DOORBELL_TO="to@example.org",
+        MUSINGS_SMTP_HOST="smtp.example.org",
+        MUSINGS_DOORBELL_FROM="bell@example.org",
+        MUSINGS_DOORBELL_ON="mention",
+    )
+    with pytest.raises(DoorbellConfigError, match="MUSINGS_DOORBELL_NAME"):
+        settings.doorbellSmtp_config()
