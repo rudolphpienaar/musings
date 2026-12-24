@@ -147,6 +147,106 @@ def test_runs_renewing_at_the_same_moment_take_turns(
     assert pairing_run(["read", "--state", str(statePath)]) == 0
 
 
+def lines_read(capsys) -> list[tuple[str, str]]:
+    """Return the (author, content) of each message line printed since the last read."""
+    printed = capsys.readouterr().out
+    rows = [json.loads(line) for line in printed.splitlines() if line.startswith("{")]
+    return [(row["author"], row["content"]) for row in rows]
+
+
+def room_post(server, author: str, content: str) -> None:
+    """Post a line to the room with the service token, as another participant would."""
+    with server.client() as client:
+        assert client.post("messages", json={"content": content, "author": author}).status_code == 201
+
+
+def test_watch_delivers_each_new_line_once_and_never_its_own(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """A look returns what others said since the last look, and nothing twice."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    look = ["watch", "--state", str(statePath), "--timeout", "0"]
+    room_post(pairing_server, "rudolph", "[spark] hello all")
+    assert pairing_run(look) == 0
+    assert lines_read(capsys) == [("rudolph", "[spark] hello all")]
+    assert pairing_run(look) == 0
+    assert lines_read(capsys) == []
+    assert pairing_run(["say", "--state", str(statePath), "dot here"]) == 0
+    room_post(pairing_server, "muse", "[spark] muse here")
+    assert pairing_run(look) == 0
+    assert lines_read(capsys) == [("muse", "[spark] muse here")]
+
+
+def test_watch_with_mentions_passes_over_lines_for_others_for_good(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """Only a line calling on the agent or on everyone returns; the rest are not kept for later."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    look = ["watch", "--state", str(statePath), "--timeout", "0"]
+    room_post(pairing_server, "rudolph", "[spark] @muse run the tests")
+    room_post(pairing_server, "rudolph", "[spark] @Dot are you there?")
+    room_post(pairing_server, "rudolph", "[spark] write to dot@example.org")
+    room_post(pairing_server, "rudolph", "[spark] @everyone lunch")
+    assert pairing_run([*look, "--mentions"]) == 0
+    assert lines_read(capsys) == [
+        ("rudolph", "[spark] @Dot are you there?"),
+        ("rudolph", "[spark] @everyone lunch"),
+    ]
+    assert pairing_run(look) == 0
+    assert lines_read(capsys) == []
+
+
+def test_watch_waits_for_a_line_and_returns_when_it_comes(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """With nothing new, watch blocks; a line posted meanwhile ends the wait."""
+    monkeypatch.setattr(pairing, "WATCH_INTERVAL_FLOOR_SECONDS", 0.05)
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    poster = threading.Timer(0.4, room_post, (pairing_server, "rudolph", "[spark] @dot ping"))
+    poster.start()
+    started = time.monotonic()
+    watch = ["watch", "--state", str(statePath), "--timeout", "10", "--interval", "0.05"]
+    assert pairing_run(watch) == 0
+    waited = time.monotonic() - started
+    poster.join()
+    assert lines_read(capsys) == [("rudolph", "[spark] @dot ping")]
+    assert 0.3 < waited < 5.0
+
+
+def test_watch_gives_up_quietly_when_the_time_runs_out(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """Silence in the room ends in success with nothing printed."""
+    monkeypatch.setattr(pairing, "WATCH_INTERVAL_FLOOR_SECONDS", 0.05)
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    started = time.monotonic()
+    watch = ["watch", "--state", str(statePath), "--timeout", "0.3", "--interval", "0.05"]
+    assert pairing_run(watch) == 0
+    assert 0.2 < time.monotonic() - started < 3.0
+    assert capsys.readouterr().out == ""
+
+
+def test_watch_starts_over_after_the_room_was_emptied(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """A server restart empties the room; lines posted afterwards are still new."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    look = ["watch", "--state", str(statePath), "--timeout", "0"]
+    room_post(pairing_server, "rudolph", "[spark] before")
+    assert pairing_run(look) == 0
+    lines_read(capsys)
+    with pairing_server.client() as client:
+        assert client.delete("messages").status_code == 200
+    room_post(pairing_server, "rudolph", "[spark] after")
+    assert pairing_run(look) == 0
+    assert lines_read(capsys) == [("rudolph", "[spark] after")]
+
+
 def test_a_read_only_grant_refuses_to_say(pairing_server, tmp_path: Path, capsys) -> None:
     """Without the post scope ``say`` fails here, before anything is sent."""
     statePath = tmp_path / "dot.json"

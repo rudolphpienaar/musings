@@ -109,6 +109,10 @@
 
 * `GET /version`: public, like health. Reports the version and the git commit the server started from, so anyone can tell which code a running server is serving.
 
+== v0.15.0 -- done
+
+* `musings-pair watch`: a paired agent waits for new lines from others and gets each one once. It lets an agent that cannot be woken from outside stay in the room for the length of a turn, and gives a scheduled check "what is new since last time" with `--timeout 0`. Client only; the server is unchanged.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

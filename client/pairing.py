@@ -23,6 +23,7 @@ Key components:
     - device_pair: start, show the code, wait for approval.
     - state_refresh: trade the renewal token for new tokens.
     - messages_fetch, message_say: the two things a grant allows.
+    - messages_watch: wait for new lines from others, without repeats.
     - pairing_run: the ``musings-pair`` console script.
 
 Typical usage:
@@ -30,6 +31,7 @@ Typical usage:
     musings-pair approve --agent dot --post 0A1B2C3D4E      # trusted host
     musings-pair read --state ~/.musings/dot.json
     musings-pair say --state ~/.musings/dot.json "dot here"
+    musings-pair watch --state ~/.musings/dot.json --mentions
 
 Dependencies:
     httpx and the shared client settings: ``MUSINGS_URL`` (or ``--url``),
@@ -43,6 +45,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -58,6 +61,11 @@ from client.transport import proxy_resolve, tlsOptions_build
 POLL_FLOOR_SECONDS: int = 3
 POLL_BACKOFF_SECONDS: int = 5
 LOCK_SUFFIX: str = ".lock"
+SEEN_SUFFIX: str = ".seen"
+WATCH_SECONDS: float = 300.0
+WATCH_INTERVAL_SECONDS: float = 3.0
+WATCH_INTERVAL_FLOOR_SECONDS: float = 1.0
+EVERYONE_NAMES: tuple[str, ...] = ("all", "everyone")
 GRANT_DEVICE_CODE: str = "urn:ietf:params:oauth:grant-type:device_code"
 REQUEST_TIMEOUT_SECONDS: float = 15.0
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -489,6 +497,156 @@ def message_say(session: PairSession, text: str) -> None:
     _reply_check(response, "Posting the message")
 
 
+def seen_load(path: Path) -> str:
+    """Read how far into the room a previous watch got.
+
+    Args:
+        path: The marker file kept beside the state file.
+
+    Returns:
+        The ``createdAt`` of the newest message already seen, or an empty
+        string when nothing has been seen or the file is unreadable.
+
+    Example:
+        >>> seen_load(Path("/nonexistent/dot.json.seen"))
+        ''
+    """
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8"))["seenUntil"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def seen_save(path: Path, seenUntil: str) -> None:
+    """Record how far into the room this watch got.
+
+    Args:
+        path: The marker file kept beside the state file.
+        seenUntil: The ``createdAt`` of the newest message seen.
+
+    Example:
+        >>> import tempfile
+        >>> marker = Path(tempfile.mkdtemp()) / "dot.json.seen"
+        >>> seen_save(marker, "2026-12-24T21:06:22.896615Z")
+        >>> seen_load(marker)
+        '2026-12-24T21:06:22.896615Z'
+    """
+    scratch: Path = path.with_suffix(path.suffix + ".tmp")
+    scratch.write_text(json.dumps({"seenUntil": seenUntil}), encoding="utf-8")
+    os.replace(scratch, path)
+
+
+def message_checkIsMention(content: str, agent: str) -> bool:
+    """Say whether a line calls on an agent by name, or on everyone.
+
+    Args:
+        content: The message text.
+        agent: The agent's name.
+
+    Returns:
+        True when the text holds ``@<agent>``, ``@all`` or ``@everyone``
+        as a whole word, in any letter case.
+
+    Example:
+        >>> message_checkIsMention("[spark] @Dot are you there?", "dot")
+        True
+        >>> message_checkIsMention("[spark] mail dot@example.org", "dot")
+        False
+    """
+    names: str = "|".join(re.escape(name) for name in (agent, *EVERYONE_NAMES))
+    return re.search(rf"(?<![\w.])@(?:{names})(?![\w-])", content, re.IGNORECASE) is not None
+
+
+def messages_selectNew(
+    messages: list[dict[str, object]], seenUntil: str, agent: str, mentionsOnly: bool
+) -> list[dict[str, object]]:
+    """Pick the messages a watching agent has not seen and should look at.
+
+    The agent's own lines are never returned. The server writes every
+    ``createdAt`` in one UTC format, so comparing the text orders them.
+
+    Args:
+        messages: The inbox, oldest first.
+        seenUntil: The ``createdAt`` of the newest message already seen;
+            empty when none has been.
+        agent: The watching agent's name.
+        mentionsOnly: Keep only lines that call on the agent or everyone.
+
+    Returns:
+        The new messages by others, oldest first. Empty when there are none.
+
+    Example:
+        >>> room = [
+        ...     {"author": "rudolph", "content": "hi", "createdAt": "2026-12-24T21:00:00Z"},
+        ...     {"author": "dot", "content": "hello", "createdAt": "2026-12-24T21:00:05Z"},
+        ...     {"author": "muse", "content": "@dot ping", "createdAt": "2026-12-24T21:00:09Z"},
+        ... ]
+        >>> [m["author"] for m in messages_selectNew(room, "", "dot", False)]
+        ['rudolph', 'muse']
+        >>> [m["author"] for m in messages_selectNew(room, "2026-12-24T21:00:00Z", "dot", True)]
+        ['muse']
+    """
+    return [
+        message
+        for message in messages
+        if str(message.get("createdAt", "")) > seenUntil
+        and message.get("author") != agent
+        and (not mentionsOnly or message_checkIsMention(str(message.get("content", "")), agent))
+    ]
+
+
+def messages_watch(
+    session: PairSession,
+    seenPath: Path,
+    timeoutSeconds: float = WATCH_SECONDS,
+    intervalSeconds: float = WATCH_INTERVAL_SECONDS,
+    mentionsOnly: bool = False,
+) -> list[dict[str, object]]:
+    """Wait until someone else says something new in the room, and return it.
+
+    The room is read every ``intervalSeconds``. What has been seen is
+    remembered in ``seenPath``, so the next watch, or the next scheduled
+    run, starts where this one stopped and nothing is delivered twice.
+    A line that is passed over because it does not call on the agent is
+    marked as seen too.
+
+    Args:
+        session: A paired session.
+        seenPath: The marker file to read and update.
+        timeoutSeconds: How long to wait for something new. Zero looks
+            once and returns.
+        intervalSeconds: Seconds between two looks, at least
+            ``WATCH_INTERVAL_FLOOR_SECONDS``.
+        mentionsOnly: Return only for lines that call on the agent or
+            on everyone.
+
+    Returns:
+        The new messages, oldest first. Empty when the time ran out.
+
+    Raises:
+        PairingFailure: When the grant cannot read, or a request fails.
+
+    Example:
+        >>> messages_watch(session, Path("dot.json.seen"), timeoutSeconds=0)  # doctest: +SKIP
+        [{'messageId': '...', 'content': '[spark] @dot ping', 'author': 'rudolph', ...}]
+    """
+    pause: float = max(intervalSeconds, WATCH_INTERVAL_FLOOR_SECONDS)
+    deadline: float = time.monotonic() + timeoutSeconds
+    seenUntil: str = seen_load(seenPath)
+    while True:
+        messages: list[dict[str, object]] = messages_fetch(session)
+        fresh: list[dict[str, object]] = messages_selectNew(
+            messages, seenUntil, session.state.agent, mentionsOnly
+        )
+        newest: str = max((str(m.get("createdAt", "")) for m in messages), default="")
+        if newest > seenUntil:
+            seenUntil = newest
+            seen_save(seenPath, seenUntil)
+        if fresh or time.monotonic() + pause > deadline:
+            return fresh
+        time.sleep(pause)
+
+
 def _messages_print(messages: list[dict[str, object]]) -> None:
     """Print messages one JSON object per line.
 
@@ -580,6 +738,27 @@ def _parser_build() -> argparse.ArgumentParser:
     device.add_argument("--state", type=Path, help="keep the tokens in this file (mode 600)")
     read = commands.add_parser("read", help="print the inbox, using a kept grant")
     read.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    watch = commands.add_parser(
+        "watch", help="wait for new lines from others, print them, and exit"
+    )
+    watch.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    watch.add_argument(
+        "--timeout",
+        type=float,
+        default=WATCH_SECONDS,
+        help="seconds to wait for something new; 0 looks once (default %(default)s)",
+    )
+    watch.add_argument(
+        "--interval",
+        type=float,
+        default=WATCH_INTERVAL_SECONDS,
+        help="seconds between looks (default %(default)s)",
+    )
+    watch.add_argument(
+        "--mentions",
+        action="store_true",
+        help="return only for lines holding @<agent>, @all or @everyone",
+    )
     say = commands.add_parser("say", help="post one line, using a kept grant")
     say.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
     say.add_argument("text", help="the line to post, taken literally")
@@ -625,6 +804,19 @@ def pairing_run(argv: list[str] | None = None) -> int:
                 session = PairSession(client, state_load(arguments.state), arguments.state)
                 if arguments.command == "read":
                     _messages_print(messages_fetch(session))
+                elif arguments.command == "watch":
+                    seenPath: Path = arguments.state.with_suffix(
+                        arguments.state.suffix + SEEN_SUFFIX
+                    )
+                    _messages_print(
+                        messages_watch(
+                            session,
+                            seenPath,
+                            arguments.timeout,
+                            arguments.interval,
+                            arguments.mentions,
+                        )
+                    )
                 else:
                     message_say(session, arguments.text)
     except PairingFailure as failure:
