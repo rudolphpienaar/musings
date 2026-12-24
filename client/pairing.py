@@ -1,141 +1,642 @@
-"""Interactive message-only test client. No token is printed or saved.
+"""Pair a device for message-only access, and use or administer the grant.
 
-Run the device command in the originating process; run approve/revoke
-on the trusted admin machine. Nothing in the inbox is executed.
+An agent that must not hold the service token pairs instead. It runs
+``musings-pair device``, which prints a short verification code. On a
+trusted host that does hold the service token, the administrator runs
+``musings-pair approve`` with that code. The device then holds a
+one-hour access token for reading and posting messages and a renewal
+token for the next one, and nothing it can do anything else with.
+The exchange is the OAuth device grant (RFC 8628) and refresh grant
+(RFC 6749, section 6); see ``docs/api.adoc``.
+
+Neither token is ever printed. Without ``--state`` they live only in
+the running process, which offers a small prompt (``read``, ``say``,
+``quit``). With ``--state FILE`` they are kept in that file, readable by
+its owner only, and later ``read`` and ``say`` runs use and renew them
+unattended, which is what an agent woken by the doorbell needs.
+
+Nothing read from the inbox is ever executed.
+
+Key components:
+    - PairState: the tokens a paired device holds, as kept on disk.
+    - PairingFailure: a pairing step that did not work, with the reason.
+    - device_pair: start, show the code, wait for approval.
+    - state_refresh: trade the renewal token for new tokens.
+    - messages_fetch, message_say: the two things a grant allows.
+    - pairing_run: the ``musings-pair`` console script.
+
+Typical usage:
+    musings-pair device --agent dot --post --state ~/.musings/dot.json
+    musings-pair approve --agent dot --post 0A1B2C3D4E      # trusted host
+    musings-pair read --state ~/.musings/dot.json
+    musings-pair say --state ~/.musings/dot.json "dot here"
+
+Dependencies:
+    httpx and the shared client settings: ``MUSINGS_URL`` (or ``--url``),
+    ``MUSINGS_PROXY``, ``MUSINGS_CA_CERT``. ``MUSINGS_TOKEN`` is read only
+    by ``approve``, ``grants`` and ``revoke``.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import sys
 import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 
 from client.env import env_load
+from client.spark import SPARK_MARKER
 from client.transport import proxy_resolve, tlsOptions_build
+
+POLL_FLOOR_SECONDS: int = 3
+POLL_BACKOFF_SECONDS: int = 5
+LOCK_SUFFIX: str = ".lock"
+GRANT_DEVICE_CODE: str = "urn:ietf:params:oauth:grant-type:device_code"
+REQUEST_TIMEOUT_SECONDS: float = 15.0
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+READ_SCOPE: str = "messages:read"
+POST_SCOPE: str = "messages:post"
+ADMIN_COMMANDS: frozenset[str] = frozenset({"approve", "grants", "revoke"})
+
+
+class PairingFailure(Exception):
+    """A pairing step did not work; the message says why, without secrets.
+
+    Example:
+        >>> str(PairingFailure("Pairing timed out."))
+        'Pairing timed out.'
+    """
+
+
+@dataclass
+class PairState:
+    """The tokens a paired device holds, as kept in memory or on disk.
+
+    Attributes:
+        accessToken: Bearer token for the message routes.
+        refreshToken: One-use renewal token.
+        agent: Author name the server stamps on this device's posts.
+        scope: Granted scopes, space separated.
+        grantId: Public handle of the grant.
+
+    Example:
+        >>> state = PairState("msg_secret", "rfr_secret", "dot", "messages:read", "g1")
+        >>> "secret" in repr(state)
+        False
+    """
+
+    accessToken: str = field(repr=False)
+    refreshToken: str = field(repr=False)
+    agent: str
+    scope: str
+    grantId: str
+
+    def scope_checkHas(self, scope: str) -> bool:
+        """Report whether the grant carries a scope.
+
+        Args:
+            scope: A scope name.
+
+        Returns:
+            True when it was granted.
+
+        Example:
+            >>> PairState("a", "r", "dot", "messages:read", "g").scope_checkHas("messages:post")
+            False
+        """
+        return scope in self.scope.split()
 
 
 def url_check(url: str) -> str:
+    """Check a service URL before any secret is sent to it.
+
+    Args:
+        url: The musings base URL.
+
+    Returns:
+        The URL without a trailing slash.
+
+    Raises:
+        PairingFailure: When it carries credentials, a query or a
+            fragment, does not end in ``/api/v1``, or is not ``https``
+            (plain ``http`` is allowed to loopback only, for testing).
+
+    Example:
+        >>> url_check("https://musings.example.org/api/v1/")
+        'https://musings.example.org/api/v1'
+    """
     parts = urlsplit(url)
     if parts.username or parts.password or parts.query or parts.fragment:
-        raise ValueError("URL may not contain credentials, query, or fragment.")
+        raise PairingFailure("The URL may not contain credentials, a query or a fragment.")
     if not parts.hostname or parts.path.rstrip("/") != "/api/v1":
-        raise ValueError("Supply the Musings base URL ending in /api/v1.")
+        raise PairingFailure("Give the musings base URL, ending in /api/v1.")
     if parts.scheme != "https" and not (
-        parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
+        parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS
     ):
-        raise ValueError("HTTPS required except for local loopback testing.")
+        raise PairingFailure("HTTPS is required, except to loopback for testing.")
     return url.rstrip("/")
 
 
-def device(client: httpx.Client, agent: str, post: bool) -> None:
-    scopes = ["messages:read"] + (["messages:post"] if post else [])
-    response = client.post("pairing/start", json={"agent": agent, "scopes": scopes})
-    response.raise_for_status()
-    pending = response.json()
+def client_open(url: str) -> httpx.Client:
+    """Open an HTTP client for pairing, with no bearer token of its own.
+
+    The shared ``client_build`` is not used because it requires the
+    service token, which a pairing device does not have. Redirects are
+    never followed, so a secret is only ever sent to the URL given.
+
+    Args:
+        url: The checked musings base URL.
+
+    Returns:
+        A client using the musings proxy and TLS settings.
+
+    Example:
+        >>> client_open("https://musings.example.org/api/v1").base_url.host
+        'musings.example.org'
+    """
+    tls = tlsOptions_build(url)
+    return httpx.Client(
+        base_url=url + "/",
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        follow_redirects=False,
+        trust_env=False,
+        proxy=proxy_resolve(),
+        verify=tls.sslContext_build() if tls else True,
+    )
+
+
+def _reply_check(response: httpx.Response, step: str) -> None:
+    """Turn an error status into a failure that names the step.
+
+    Args:
+        response: The server's answer.
+        step: What was being attempted, for the message.
+
+    Raises:
+        PairingFailure: When the status is 400 or above.
+    """
+    if response.status_code >= 400:
+        raise PairingFailure(f"{step} failed: HTTP {response.status_code}")
+
+
+def _oauthError_read(response: httpx.Response) -> str:
+    """Read the OAuth error code from an answer, if it is an error.
+
+    Args:
+        response: An answer from an ``/oauth`` endpoint.
+
+    Returns:
+        The ``error`` code of a 400 answer, or an empty string for a
+        success or for an error in some other shape.
+    """
+    if response.status_code != httpx.codes.BAD_REQUEST:
+        return ""
+    try:
+        return str(response.json().get("error", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
+def _state_parse(answer: dict[str, object]) -> PairState:
+    """Read a token answer into a state.
+
+    Args:
+        answer: The JSON body of a token or refresh answer.
+
+    Returns:
+        The tokens and what they stand for.
+
+    Raises:
+        PairingFailure: When a field is missing.
+    """
+    try:
+        return PairState(
+            accessToken=str(answer["access_token"]),
+            refreshToken=str(answer["refresh_token"]),
+            agent=str(answer["agent"]),
+            scope=str(answer["scope"]),
+            grantId=str(answer["grant_id"]),
+        )
+    except KeyError as error:
+        raise PairingFailure("The server's token answer was incomplete.") from error
+
+
+def state_save(state: PairState, path: Path) -> None:
+    """Write the tokens to a file only its owner can read.
+
+    Args:
+        state: The tokens to keep.
+        path: Where to keep them; parent directories are created.
+
+    Example:
+        >>> import tempfile
+        >>> target = Path(tempfile.mkdtemp()) / "dot.json"
+        >>> state_save(PairState("a", "r", "dot", "messages:read", "g"), target)
+        >>> oct(target.stat().st_mode & 0o777)
+        '0o600'
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch: Path = path.with_suffix(path.suffix + ".tmp")
+    descriptor: int = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(asdict(state), handle)
+    os.replace(scratch, path)
+
+
+def state_load(path: Path) -> PairState:
+    """Read the tokens a previous run kept.
+
+    Args:
+        path: The state file.
+
+    Returns:
+        The stored tokens.
+
+    Raises:
+        PairingFailure: When the file is missing or not a state file.
+
+    Example:
+        >>> try:
+        ...     state_load(Path("/nonexistent/dot.json"))
+        ... except PairingFailure as failure:
+        ...     print(failure)
+        No pairing state at /nonexistent/dot.json; pair first.
+    """
+    try:
+        return PairState(**json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError as error:
+        raise PairingFailure(f"No pairing state at {path}; pair first.") from error
+    except (OSError, ValueError, TypeError) as error:
+        raise PairingFailure(f"The pairing state at {path} is unreadable.") from error
+
+
+def device_pair(client: httpx.Client, agent: str, withPost: bool) -> PairState:
+    """Start a pairing, show the verification code, and wait for approval.
+
+    Args:
+        client: An open pairing client.
+        agent: Author name to ask for.
+        withPost: Ask to post as well as read.
+
+    Returns:
+        The tokens, once the administrator has approved.
+
+    Raises:
+        PairingFailure: When the server refuses, or nobody approves in time.
+
+    Example:
+        >>> device_pair(client, "dot", withPost=True)  # doctest: +SKIP
+        Verification code: 0A1B2C3D4E
+    """
+    scopes: list[str] = [READ_SCOPE] + ([POST_SCOPE] if withPost else [])
+    response = client.post(
+        "oauth/device_authorization", data={"client_id": agent, "scope": " ".join(scopes)}
+    )
+    _reply_check(response, "Starting the pairing")
+    pending: dict[str, object] = response.json()
     print(f"Verification code: {pending['user_code']}", flush=True)
-    print(f"Approve as {agent}, scopes={','.join(scopes)}, on the trusted admin host.", flush=True)
-    interval = max(3, int(pending["interval"]))
-    deadline = time.monotonic() + int(pending["expires_in"])
+    print(
+        f"Approve as {agent}, scopes {','.join(scopes)}, on the trusted admin host.", flush=True
+    )
+    interval: int = max(POLL_FLOOR_SECONDS, int(str(pending["interval"])))
+    deadline: float = time.monotonic() + int(str(pending["expires_in"]))
     while time.monotonic() < deadline:
-        response = client.post("pairing/token", json={"device_code": pending["device_code"]})
-        if response.status_code in (202, 429):
-            time.sleep(interval)
+        time.sleep(interval)
+        response = client.post(
+            "oauth/token",
+            data={
+                "grant_type": GRANT_DEVICE_CODE,
+                "device_code": pending["device_code"],
+                "client_id": agent,
+            },
+        )
+        waiting: str = _oauthError_read(response)
+        if waiting == "authorization_pending":
             continue
-        response.raise_for_status()
-        break
-    else:
-        raise ValueError("Pairing timed out.")
-    grant = response.json()
-    headers = {"Authorization": f"Bearer {grant['access_token']}"}
-    allowed = set(grant["scope"].split())
-    # Avoid a token-bearing response repr or debug output. Display only
-    # a public revocation ID, agent and scopes.
-    print(f"Paired as {grant['agent']}; grant={grant['grant_id']}", flush=True)
+        if waiting == "slow_down":
+            # RFC 8628 section 3.5: back off for good, not for one poll.
+            interval += POLL_BACKOFF_SECONDS
+            continue
+        if waiting == "expired_token":
+            break
+        _reply_check(response, "Collecting the tokens")
+        return _state_parse(response.json())
+    raise PairingFailure("Pairing timed out; nobody approved the code.")
+
+
+def state_refresh(client: httpx.Client, state: PairState) -> PairState:
+    """Trade the renewal token for a new pair of tokens.
+
+    The old renewal token is dead after this, so the caller must keep
+    the returned state in place of the old one.
+
+    Args:
+        client: An open pairing client.
+        state: The current tokens.
+
+    Returns:
+        The new tokens.
+
+    Raises:
+        PairingFailure: When the grant has lapsed or been revoked; the
+            device must pair again.
+
+    Example:
+        >>> state = state_refresh(client, state)  # doctest: +SKIP
+    """
+    response = client.post(
+        "oauth/token", data={"grant_type": "refresh_token", "refresh_token": state.refreshToken}
+    )
+    if _oauthError_read(response) == "invalid_grant":
+        raise PairingFailure("The grant has lapsed or was revoked; pair again.")
+    _reply_check(response, "Renewing the tokens")
+    return _state_parse(response.json())
+
+
+@dataclass
+class PairSession:
+    """A paired device at work: its client, its tokens and where they are kept.
+
+    Attributes:
+        client: An open pairing client.
+        state: The current tokens; replaced when they are renewed.
+        path: State file to rewrite on renewal, or None to keep the
+            tokens in memory only.
+
+    Example:
+        >>> session = PairSession(client, state, Path("dot.json"))  # doctest: +SKIP
+    """
+
+    client: httpx.Client
+    state: PairState
+    path: Path | None = None
+
+    def request_send(self, method: str, json: dict[str, str] | None = None) -> httpx.Response:
+        """Send one request to ``/messages``, renewing the access token once if it expired.
+
+        Args:
+            method: ``GET`` or ``POST``.
+            json: Body for a post.
+
+        Returns:
+            The server's answer to the request, after any renewal.
+
+        Raises:
+            PairingFailure: When renewal fails; see ``state_refresh``.
+
+        Example:
+            >>> session.request_send("GET").status_code  # doctest: +SKIP
+            200
+        """
+        response: httpx.Response = self._messages_request(method, json)
+        if response.status_code == 401:
+            self._tokens_renew()
+            response = self._messages_request(method, json)
+        return response
+
+    def _tokens_renew(self) -> None:
+        """Renew the tokens, letting only one run per state file do it.
+
+        A refresh token is good for one use, and the server revokes the
+        grant when it sees one twice. Two runs woken together would both
+        find the access token expired and both present the same refresh
+        token. So renewal holds a lock beside the state file, and looks
+        at the file again once it has the lock: if another run renewed
+        in the meantime, its tokens are taken up and nothing is sent.
+
+        Raises:
+            PairingFailure: When renewal fails; see ``state_refresh``.
+        """
+        if self.path is None:
+            self.state = state_refresh(self.client, self.state)
+            return
+        lockPath: Path = self.path.with_suffix(self.path.suffix + LOCK_SUFFIX)
+        with open(lockPath, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            kept: PairState = state_load(self.path)
+            if kept.refreshToken != self.state.refreshToken:
+                self.state = kept
+                return
+            self.state = state_refresh(self.client, self.state)
+            state_save(self.state, self.path)
+
+    def _messages_request(self, method: str, json: dict[str, str] | None) -> httpx.Response:
+        """Send one request to ``/messages`` with the current access token.
+
+        Args:
+            method: ``GET`` or ``POST``.
+            json: Body for a post.
+
+        Returns:
+            The server's answer, whatever its status.
+        """
+        return self.client.request(
+            method,
+            "messages",
+            json=json,
+            headers={"Authorization": f"Bearer {self.state.accessToken}"},
+        )
+
+
+def messages_fetch(session: PairSession) -> list[dict[str, object]]:
+    """Read the inbox.
+
+    Args:
+        session: A paired session.
+
+    Returns:
+        The messages, oldest first. Empty when the inbox is.
+
+    Raises:
+        PairingFailure: When the grant cannot read, or the request fails.
+
+    Example:
+        >>> messages_fetch(session)  # doctest: +SKIP
+        [{'messageId': '...', 'content': '[spark] hello', 'author': 'rudolph', ...}]
+    """
+    response = session.request_send("GET")
+    _reply_check(response, "Reading messages")
+    messages: list[dict[str, object]] = response.json()
+    return messages
+
+
+def message_say(session: PairSession, text: str) -> None:
+    """Post one line to the room, as the paired agent.
+
+    The line carries the room's marker so ``spark`` shows it. The server
+    sets the author from the grant, whatever the client sends.
+
+    Args:
+        session: A paired session.
+        text: The line to post, taken literally.
+
+    Raises:
+        PairingFailure: When the grant cannot post, or the request fails.
+
+    Example:
+        >>> message_say(session, "dot here")  # doctest: +SKIP
+    """
+    if not session.state.scope_checkHas(POST_SCOPE):
+        raise PairingFailure("This grant is read-only; pair again with --post to say anything.")
+    response = session.request_send("POST", json={"content": SPARK_MARKER + text})
+    _reply_check(response, "Posting the message")
+
+
+def _messages_print(messages: list[dict[str, object]]) -> None:
+    """Print messages one JSON object per line.
+
+    JSON with ASCII escapes keeps a message from sending control
+    characters to the terminal.
+
+    Args:
+        messages: Messages as the server returned them.
+    """
+    for message in messages:
+        print(json.dumps(message, ensure_ascii=True), flush=True)
+
+
+def _prompt_run(session: PairSession) -> None:
+    """Offer ``read``, ``say`` and ``quit`` until the user leaves.
+
+    Args:
+        session: A paired session whose tokens live in this process only.
+    """
     print("Commands: read | say <literal text> | quit", flush=True)
     while True:
         try:
-            command = input("pairing> ").strip()
+            command: str = input("pairing> ").strip()
         except EOFError:
             return
-        if command == "quit":
-            return
-        if command == "read":
-            response = client.get("messages", headers=headers)
-        elif command.startswith("say ") and "messages:post" in allowed:
-            response = client.post(
-                "messages", json={"content": "[spark] " + command[4:]}, headers=headers,
-            )
-        else:
-            print("Expected read, say <literal text> (post grant required), or quit.")
-            continue
-        if response.status_code not in (200, 201):
-            print(f"Request failed: HTTP {response.status_code}")
-            if response.status_code == 401:
+        try:
+            if command == "quit":
                 return
-            continue
-        # JSON escaping prevents raw terminal control characters in messages.
-        print(json.dumps(response.json(), ensure_ascii=True), flush=True)
+            if command == "read":
+                _messages_print(messages_fetch(session))
+            elif command.startswith("say "):
+                message_say(session, command[4:])
+            else:
+                print("Expected read, say <literal text>, or quit.")
+        except PairingFailure as failure:
+            print(failure)
 
 
-def admin(client: httpx.Client, args: argparse.Namespace) -> None:
-    legacy = os.environ.get("MUSINGS_TOKEN")
-    if not legacy:
-        raise ValueError("Set MUSINGS_TOKEN on the trusted admin host.")
-    headers = {"Authorization": "Bearer " + legacy}
-    if args.command == "approve":
-        scopes = ["messages:read"] + (["messages:post"] if args.post else [])
+def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
+    """Run ``approve``, ``grants`` or ``revoke`` with the service token.
+
+    Args:
+        client: An open pairing client.
+        arguments: Parsed command line.
+
+    Raises:
+        PairingFailure: When ``MUSINGS_TOKEN`` is unset or the server refuses.
+    """
+    token: str = os.environ.get("MUSINGS_TOKEN", "")
+    if not token:
+        raise PairingFailure("Set MUSINGS_TOKEN; this command is for the trusted admin host.")
+    headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
+    if arguments.command == "approve":
+        scopes: list[str] = [READ_SCOPE] + ([POST_SCOPE] if arguments.post else [])
         response = client.post(
             "pairing/approve",
-            json={"user_code": args.code, "agent": args.agent, "scopes": scopes},
+            json={"user_code": arguments.code.upper(), "agent": arguments.agent, "scopes": scopes},
             headers=headers,
         )
+        _reply_check(response, "Approving")
+        print(response.json()["status"])
+    elif arguments.command == "revoke":
+        response = client.delete(f"pairing/grants/{arguments.grantId}", headers=headers)
+        _reply_check(response, "Revoking")
+        print(response.json()["status"])
     else:
-        response = client.delete(f"pairing/grants/{args.grant_id}", headers=headers)
-    response.raise_for_status()
-    print(response.json()["status"])
+        response = client.get("pairing/grants", headers=headers)
+        _reply_check(response, "Listing grants")
+        for grant in response.json():
+            until: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(grant["renewable_until"]))
+            print(f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}  until {until}")
 
 
-def pairing_run() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", required=True, help="Musings HTTPS base URL, ending /api/v1")
+def _parser_build() -> argparse.ArgumentParser:
+    """Build the ``musings-pair`` argument parser.
+
+    Returns:
+        A parser with the device, use and admin subcommands.
+    """
+    parser = argparse.ArgumentParser(
+        prog="musings-pair",
+        description="Pair a device for message-only access, and use or administer the grant.",
+    )
+    parser.add_argument("--url", help="musings base URL ending in /api/v1; default MUSINGS_URL")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("device", "approve"):
-        sub = commands.add_parser(name)
-        sub.add_argument("--agent", required=True)
-        sub.add_argument("--post", action="store_true", help="Request or approve post scope")
-        if name == "approve":
-            sub.add_argument("code")
-    revoke = commands.add_parser("revoke")
-    revoke.add_argument("grant_id")
-    args = parser.parse_args()
+    device = commands.add_parser("device", help="pair this device; prints a verification code")
+    device.add_argument("--agent", required=True, help="author name to pair as")
+    device.add_argument("--post", action="store_true", help="ask to post as well as read")
+    device.add_argument("--state", type=Path, help="keep the tokens in this file (mode 600)")
+    read = commands.add_parser("read", help="print the inbox, using a kept grant")
+    read.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    say = commands.add_parser("say", help="post one line, using a kept grant")
+    say.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    say.add_argument("text", help="the line to post, taken literally")
+    approve = commands.add_parser("approve", help="admin: approve a verification code")
+    approve.add_argument("--agent", required=True, help="the agent being let in")
+    approve.add_argument("--post", action="store_true", help="grant posting as well as reading")
+    approve.add_argument("code", help="the verification code the device printed")
+    commands.add_parser("grants", help="admin: list who is paired")
+    revoke = commands.add_parser("revoke", help="admin: revoke one grant")
+    revoke.add_argument("grantId", metavar="GRANT_ID", help="the grant's id, from device or grants")
+    return parser
+
+
+def pairing_run(argv: list[str] | None = None) -> int:
+    """Run the ``musings-pair`` console script.
+
+    Args:
+        argv: Arguments without the program name; None reads ``sys.argv``.
+
+    Returns:
+        0 on success, 1 when a step failed, 130 when interrupted.
+
+    Example:
+        >>> pairing_run(["--url", "ftp://nowhere/api/v1", "grants"])
+        1
+    """
+    arguments = _parser_build().parse_args(argv)
     env_load()
     try:
-        # Reuse Musings' explicit proxy and verified TLS configuration.
-        # Never follow redirects carrying grants.
-        base_url = url_check(args.url)
-        tls = tlsOptions_build(base_url)
-        with httpx.Client(
-            base_url=base_url + "/", timeout=10, follow_redirects=False, trust_env=False,
-            proxy=proxy_resolve(), verify=tls.sslContext_build() if tls else True,
-        ) as client:
-            if args.command == "device":
-                device(client, args.agent, args.post)
+        url: str = url_check(arguments.url or os.environ.get("MUSINGS_URL", ""))
+        with client_open(url) as client:
+            if arguments.command in ADMIN_COMMANDS:
+                _admin_run(client, arguments)
+            elif arguments.command == "device":
+                state: PairState = device_pair(client, arguments.agent, arguments.post)
+                print(f"Paired as {state.agent}; grant {state.grantId}", flush=True)
+                if arguments.state is not None:
+                    state_save(state, arguments.state)
+                    print(f"Tokens kept in {arguments.state}", flush=True)
+                else:
+                    _prompt_run(PairSession(client, state))
             else:
-                admin(client, args)
-    except httpx.HTTPStatusError as exc:
-        print(f"Pairing request failed: HTTP {exc.response.status_code}", file=sys.stderr)
-        raise SystemExit(1) from None
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
-        print(f"Pairing failed: {type(exc).__name__}", file=sys.stderr)
-        raise SystemExit(1) from None
+                session = PairSession(client, state_load(arguments.state), arguments.state)
+                if arguments.command == "read":
+                    _messages_print(messages_fetch(session))
+                else:
+                    message_say(session, arguments.text)
+    except PairingFailure as failure:
+        print(f"musings-pair: {failure}", file=sys.stderr)
+        return 1
+    except httpx.HTTPError as error:
+        print(f"musings-pair: could not reach the server: {type(error).__name__}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
-        raise SystemExit(130) from None
+        return 130
+    return 0
 
 
 if __name__ == "__main__":
-    pairing_run()
+    raise SystemExit(pairing_run())

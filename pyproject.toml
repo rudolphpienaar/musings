@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musings"
-version = "0.12.0"
+version = "0.13.0"
 description = "A mortal FastAPI service for file injection and command execution."
 authors = [
     {name = "Rudolph Pienaar", email = "rudolph.pienaar@childrens.harvard.edu"}
@@ -34,6 +34,7 @@ rush = "client.rush:rush_run"
 musings-rush-executor = "client.rush_executor:executor_run"
 mush = "client.mush:mush_run"
 spark = "client.spark:spark_run"
+musings-pair = "client.pairing:pairing_run"
 
 [tool.setuptools.packages.find]
 include = ["app*", "client*"]
