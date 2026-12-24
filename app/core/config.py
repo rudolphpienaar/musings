@@ -176,6 +176,8 @@ class MusingsSettings(BaseSettings):
     )
     clientKeyFile: Path | None = Field(default=None, validation_alias="MUSINGS_CLIENT_KEY")
 
+    pairingEnabled: bool = Field(default=False, validation_alias="MUSINGS_PAIRING_ENABLED")
+
     doorbellTo: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_TO")
     doorbellFrom: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_FROM")
     doorbellName: str | None = Field(

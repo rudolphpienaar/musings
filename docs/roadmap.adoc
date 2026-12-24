@@ -100,6 +100,11 @@
 
 * Doorbell: the server can email `check /messages` to readers that are woken by mail and cannot poll. It is a broadcast: every message rings every address in `MUSINGS_DOORBELL_TO`, and each reader decides from the inbox whether it is concerned; a mention-only mode for one named reader is a setting. The email carries nothing from the message. Rings are spaced, messages inside the spacing share one, and only one email is in flight at a time. Off unless configured.
 
+== v0.13.0 -- done
+
+* Pairing: an agent that must not hold the service token can pair for a grant of its own (`musings-pair`). The agent shows a short code, the administrator approves it with the service token, and the agent's process collects a one-hour access token that works on `GET` and `POST /messages` only, with its author stamped by the server. A one-use renewal token buys the next pair unattended, and one seen twice revokes the grant. Grants are stored as digests and survive a restart; each can be listed and revoked by itself. Off unless `MUSINGS_PAIRING_ENABLED` is set. The exchange is the standard OAuth device grant (RFC 8628) and refresh grant at `/oauth/device_authorization` and `/oauth/token`. This is the first scoped credential, and the base for the planned MCP connector.
+* Every route is listed with its guard in `docs/api.adoc`.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

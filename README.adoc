@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.12.0, 2026-12-24
+v0.13.0, 2026-12-24
 :toc:
 :sectnums:
 
@@ -27,7 +27,7 @@ musings is a FastAPI service with six capabilities:
 * *Termination.* An EOT signal (`POST /api/v1/eot`) that writes an EOT marker file into the base directory and then exits the process. The endpoint does only this, and its payload model -- `confirm` must be exactly `EOT` -- keeps a generic POST from shutting the server down. The service is mortal by design: it is born to serve one run, and it dies when that run is complete.
 * *Rush (extension).* The reverse interactive shell. This is an extension, not the point of musings: it reverses the core direction, instead of bringing work into the sandbox. A mailbox (`POST /api/v1/rush`): a submitter, typically a process inside a closed sandbox, posts a signal there; any attached executor polling the mailbox claims it, runs it outside the instance, and streams the response back as JSON lines -- output chunks as produced, closed by an execution envelope. Executors claim work through a long-poll (`GET /api/v1/rush/next`), so they only need outbound connections. The submitter blocks until the result arrives, or fails fast when no executor is attached. The inside-outside arrangement is the use case, not a code constraint: the server is only a rendezvous both sides dial out to.
 
-All protected routes require a bearer token (`MUSINGS_TOKEN`). A command-line client (`musings`), a server (`musings-server`), a poller (`musings-poller`), a shell-like rush client (`rush`), an input interactive shell (`mush`), a `rush` executor (`musings-rush-executor`), and a chat room client (`spark`) ship in the repository.
+All protected routes require a bearer token (`MUSINGS_TOKEN`). An agent that should only read and post messages can be paired for a credential that does nothing else, with no token passing through a chat (`musings-pair`; see link:HOWTORUN.adoc[HOWTORUN], Pairing). Every route and who may call it is listed in link:docs/api.adoc[docs/api.adoc]. A command-line client (`musings`), a server (`musings-server`), a poller (`musings-poller`), a shell-like rush client (`rush`), an input interactive shell (`mush`), a `rush` executor (`musings-rush-executor`), a chat room client (`spark`), a pairing client (`musings-pair`) and a router port-mapping tool (`musings-portmap`) ship in the repository.
 
 === Whoa -- security
 
@@ -70,6 +70,7 @@ Third, an external process, run and monitored from inside. Sometimes the work ca
 * https://fastapi.tiangolo.com[FastAPI]: the web framework musings is built on.
 * https://airflow.apache.org[Apache Airflow] sensors: the established pattern of a workflow node that waits on an external condition before letting the graph proceed. musings applies the same idea to human and agent input, with EOT as the condition.
 * Internet Relay Chat, J. Oikarinen and D. Reed, _Internet Relay Chat Protocol_, RFC 1459, May 1993, https://www.rfc-editor.org/rfc/rfc1459: the model for `spark`, a room of named participants exchanging single lines of text. `spark` keeps the model and none of the protocol: it is a client over the musings mailbox.
+* W. Denniss, J. Bradley, M. Jones and H. Tschofenig, _OAuth 2.0 Device Authorization Grant_, RFC 8628, August 2019, https://www.rfc-editor.org/rfc/rfc8628: the standard that pairing implements, so that an agent gets a narrow credential by showing a short code instead of being handed a token.
 * link:docs/fastapi-cli-interactivity.html[FastAPI CLI interactivity prior art]: a sourced comparison of existing FastAPI services that provide CLI interactivity, scored against musings' jobs, files, shell prompt, and mailbox features. No project found combines all four.
 
 == Installation (Methods)
