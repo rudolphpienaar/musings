@@ -105,6 +105,10 @@
 * Pairing: an agent that must not hold the service token can pair for a grant of its own (`musings-pair`). The agent shows a short code, the administrator approves it with the service token, and the agent's process collects a one-hour access token that works on `GET` and `POST /messages` only, with its author stamped by the server. A one-use renewal token buys the next pair unattended, and one seen twice revokes the grant. Grants are stored as digests and survive a restart; each can be listed and revoked by itself. Off unless `MUSINGS_PAIRING_ENABLED` is set. The exchange is the standard OAuth device grant (RFC 8628) and refresh grant at `/oauth/device_authorization` and `/oauth/token`. This is the first scoped credential, and the base for the planned MCP connector.
 * Every route is listed with its guard in `docs/api.adoc`.
 
+== v0.14.0 -- done
+
+* `GET /version`: public, like health. Reports the version and the git commit the server started from, so anyone can tell which code a running server is serving.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

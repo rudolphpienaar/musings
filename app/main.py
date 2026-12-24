@@ -206,6 +206,44 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
         sweeper.cancel()
 
 
+REVISION_TIMEOUT_SECONDS: float = 2.0
+
+
+def revision_read(checkout: Path | None = None) -> str | None:
+    """Read the short git revision of the checkout the server runs from.
+
+    The banner shows it so that a server run from a working tree, as an
+    editable install is, says exactly which commit it is serving.
+
+    Args:
+        checkout: Directory to ask git about; None means the directory
+            holding this package's source.
+
+    Returns:
+        The abbreviated commit hash of ``HEAD``, or None when the source is
+        not inside a git checkout, git is not installed, or git does not
+        answer within ``REVISION_TIMEOUT_SECONDS``.
+
+    Example:
+        >>> revision_read(Path("/"))  # doctest: +SKIP
+    """
+    directory: Path = checkout if checkout is not None else Path(__file__).resolve().parent
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=REVISION_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision: str = completed.stdout.strip()
+    if completed.returncode != 0 or not revision:
+        return None
+    return revision
+
+
 def app_create() -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -213,6 +251,9 @@ def app_create() -> FastAPI:
         The configured application.
     """
     app = FastAPI(title="musings", version=__version__, lifespan=app_lifespan)
+    # Read once, here: the checkout can move to another commit while the
+    # process keeps serving the code it loaded at start.
+    app.state.revision = revision_read()
     app.include_router(api_router, prefix="/api/v1")
     app.get("/")(health_get)
     return app
@@ -345,44 +386,6 @@ SPLASH_ART: str = r"""
 /_/ /_/ /_/\__,_/____/_/_/ /_/\__, /____/
                              /____/
 """
-
-
-REVISION_TIMEOUT_SECONDS: float = 2.0
-
-
-def revision_read(checkout: Path | None = None) -> str | None:
-    """Read the short git revision of the checkout the server runs from.
-
-    The banner shows it so that a server run from a working tree, as an
-    editable install is, says exactly which commit it is serving.
-
-    Args:
-        checkout: Directory to ask git about; None means the directory
-            holding this package's source.
-
-    Returns:
-        The abbreviated commit hash of ``HEAD``, or None when the source is
-        not inside a git checkout, git is not installed, or git does not
-        answer within ``REVISION_TIMEOUT_SECONDS``.
-
-    Example:
-        >>> revision_read(Path("/"))  # doctest: +SKIP
-    """
-    directory: Path = checkout if checkout is not None else Path(__file__).resolve().parent
-    try:
-        completed = subprocess.run(
-            ["git", "-C", str(directory), "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=REVISION_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    revision: str = completed.stdout.strip()
-    if completed.returncode != 0 or not revision:
-        return None
-    return revision
 
 
 def splash_render(version: str, address: str, withPoller: bool, revision: str | None = None) -> str:

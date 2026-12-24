@@ -6,6 +6,8 @@ import json
 import time
 from collections.abc import Iterator
 
+from app import __version__
+from app.main import app_create
 from app.services import termination
 from tests.conftest import LiveServer
 
@@ -16,6 +18,30 @@ def test_health_is_public(test_client) -> None:
     assert response.status_code == 200
     assert response.json()["service"] == "musings"
     assert response.json()["status"] == "ok"
+
+
+def test_version_is_public_and_reports_the_revision_the_server_started_from(
+    test_client, monkeypatch
+) -> None:
+    """Version needs no token, and gives the release and the recorded commit."""
+    monkeypatch.setattr(test_client.app.state, "revision", "abc1234", raising=False)
+    response = test_client.get("/api/v1/version")
+    assert response.status_code == 200
+    assert response.json() == {"service": "musings", "version": __version__, "revision": "abc1234"}
+
+
+def test_version_outside_a_git_checkout_has_no_revision(test_client, monkeypatch) -> None:
+    """An installed server, with no checkout to ask, reports a null revision."""
+    monkeypatch.setattr(test_client.app.state, "revision", None, raising=False)
+    assert test_client.get("/api/v1/version").json()["revision"] is None
+
+
+def test_the_revision_is_read_once_when_the_application_is_created(monkeypatch) -> None:
+    """Moving the checkout later does not change what a running server reports."""
+    monkeypatch.setattr("app.main.revision_read", lambda: "1111111")
+    application = app_create()
+    monkeypatch.setattr("app.main.revision_read", lambda: "2222222")
+    assert application.state.revision == "1111111"
 
 
 def test_eot_writes_bare_marker_without_exiting(
