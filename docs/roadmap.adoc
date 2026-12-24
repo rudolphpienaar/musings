@@ -91,6 +91,11 @@
 
 * `musings-portmap` asks the LAN's router, over UPnP, to forward a public port to the server host: `add`, `delete` and `list`. It serves the client whose egress proxy passes only port 443 while the server listens on an unprivileged port, and it needs no login to the router. Routers cap the lifetime of such a mapping, so `scripts/musings-portmap.service` and `.timer` repeat the `add` every 12 hours.
 
+== v0.11.1 -- done
+
+* Test fixes, no change in behaviour. `test_session_lost_by_the_server_closes_the_terminal` had failed in CI since 0.8.0: a running server notices a vanished session record one keepalive period (10 s) later, and the test allowed exactly 10 s. The test now shortens the keepalive, as its neighbours do.
+* The test server fixture now stops in about a second after a test that leaves a response held open on purpose. Three tests had each spent ten seconds waiting for a shutdown that then gave up without stopping the server.
+
 == v0.12.0 -- done
 
 * Doorbell: the server can email `check /messages` to a reader that is woken by mail and cannot poll, when a message mentions it (or for every message, by setting). The email carries nothing from the message. Rings are spaced, and messages inside the spacing share one. Off unless configured.
