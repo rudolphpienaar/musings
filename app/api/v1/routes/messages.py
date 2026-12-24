@@ -3,7 +3,8 @@
 Posting adds a message and listing returns every message still in the
 inbox. The two DELETE routes take messages out: one message by
 identifier (pop), or all of them (clear). Every route requires the
-bearer token.
+bearer token. A post may also email a reader who cannot poll the
+inbox (see ``app.services.doorbell``).
 
 Key components:
     - message_post: ``POST /messages``.
@@ -26,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.security import token_verify
 from app.models.message import Message, MessageCreate, MessagesCleared
+from app.services.doorbell import Doorbell, doorbell_get
 from app.services.message_store import MessageStore, message_store_get
 
 router = APIRouter(dependencies=[Depends(token_verify)])
@@ -35,18 +37,24 @@ router = APIRouter(dependencies=[Depends(token_verify)])
     "/messages", response_model=Message, status_code=status.HTTP_201_CREATED
 )
 async def message_post(
-    payload: MessageCreate, store: MessageStore = Depends(message_store_get)
+    payload: MessageCreate,
+    store: MessageStore = Depends(message_store_get),
+    doorbell: Doorbell = Depends(doorbell_get),
 ) -> Message:
     """Post a message to the inbox.
 
     Args:
         payload: Submission payload.
         store: Message store.
+        doorbell: Emails a reader about messages posted for it, when
+            configured. The response does not wait for the mail.
 
     Returns:
         The stored message.
     """
-    return await store.message_post(payload)
+    message: Message = await store.message_post(payload)
+    doorbell.message_notice(message)
+    return message
 
 
 @router.get("/messages", response_model=list[Message])

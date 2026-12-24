@@ -96,6 +96,10 @@
 * Test fixes, no change in behaviour. `test_session_lost_by_the_server_closes_the_terminal` had failed in CI since 0.8.0: a running server notices a vanished session record one keepalive period (10 s) later, and the test allowed exactly 10 s. The test now shortens the keepalive, as its neighbours do.
 * The test server fixture now stops in about a second after a test that leaves a response held open on purpose. Three tests had each spent ten seconds waiting for a shutdown that then gave up without stopping the server.
 
+== v0.12.0 -- done
+
+* Doorbell: the server can email `check /messages` to readers that are woken by mail and cannot poll. It is a broadcast: every message rings every address in `MUSINGS_DOORBELL_TO`, and each reader decides from the inbox whether it is concerned; a mention-only mode for one named reader is a setting. The email carries nothing from the message. Rings are spaced, messages inside the spacing share one, and only one email is in flight at a time. Off unless configured.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
