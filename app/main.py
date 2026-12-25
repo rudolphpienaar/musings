@@ -62,6 +62,7 @@ from fastapi import FastAPI
 from app import __version__
 from app.api.v1.router import api_router
 from app.api.v1.routes.authorize import wellKnown_register
+from app.api.v1.routes.connector import connectorKey_write, mcp_register
 from app.api.v1.routes.system import health_get
 from app.core.config import (
     API_PREFIX,
@@ -195,6 +196,9 @@ async def presence_sweep_loop() -> None:
 async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Run the presence sweeper for as long as the app serves.
 
+    The connector key is written here too, before the first request, so
+    that the connector process finds this run's key when it needs it.
+
     Args:
         app: The application being served.
 
@@ -202,6 +206,7 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
         Nothing; the sweeper runs until the app shuts down.
     """
     sweeper = asyncio.create_task(presence_sweep_loop())
+    connectorKey_write(settings_get().musingsBaseDir)
     try:
         yield
     finally:
@@ -259,6 +264,7 @@ def app_create() -> FastAPI:
     app.include_router(api_router, prefix=API_PREFIX)
     app.get("/")(health_get)
     wellKnown_register(app)
+    mcp_register(app)
     return app
 
 

@@ -836,6 +836,39 @@ class PairingStore:
                     return grant
             raise TokenInvalidError("Invalid or expired bearer token.")
 
+    def grant_inspect(self, token: str, resource: str | None = None) -> Grant:
+        """Find the grant an access token belongs to, whatever its scopes.
+
+        Args:
+            token: The bearer token presented.
+            resource: The resource the caller is, or None for the message
+                routes of this server.
+
+        Returns:
+            The grant the token belongs to.
+
+        Raises:
+            TokenInvalidError: When the token is unknown, expired, revoked
+                or was issued for another resource.
+
+        Example:
+            >>> try:
+            ...     PairingStore().grant_inspect("msg_nothing")
+            ... except TokenInvalidError as error:
+            ...     print(error)
+            Invalid or expired bearer token.
+        """
+        with self._lock:
+            now: float = time.time()
+            self._stale_prune(now)
+            digest: str = secret_digest(token)
+            for grant in self.grants.values():
+                if secrets.compare_digest(grant.accessDigest, digest):
+                    if grant.accessExpires <= now or grant.resource != resource:
+                        break
+                    return grant
+            raise TokenInvalidError("Invalid or expired bearer token.")
+
     def grant_revoke(self, grantId: str) -> None:
         """Revoke a grant; its access and renewal tokens stop at once.
 

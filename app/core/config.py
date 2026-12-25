@@ -113,6 +113,9 @@ class TlsServerConfig:
 
 API_PREFIX: str = "/api/v1"
 MCP_PATH: str = "/mcp"
+CONNECTOR_KEY_DIR_NAME: str = "connector"
+CONNECTOR_KEY_FILE_NAME: str = "key"
+CONNECTOR_KEY_HEADER: str = "X-Musings-Connector-Key"
 
 class MusingsSettings(BaseSettings):
     """Settings for the musings server and clients.
@@ -143,6 +146,9 @@ class MusingsSettings(BaseSettings):
         pairingEnabled: Whether agents may pair for a message-only grant.
         oauthIssuer: The server's public ``https`` origin. Setting it,
             with pairing on, switches on browser sign-in for connectors.
+        connectorUrl: Loopback address of the ``musings-mcp`` process.
+            Setting it, with sign-in on, switches on the ``/mcp`` forward
+            and the routes the connector calls.
         doorbellTo: Addresses, separated by commas, emailed
             ``check /messages`` when a message is posted; unset switches
             the doorbell off.
@@ -184,6 +190,46 @@ class MusingsSettings(BaseSettings):
 
     pairingEnabled: bool = Field(default=False, validation_alias="MUSINGS_PAIRING_ENABLED")
     oauthIssuer: str | None = Field(default=None, validation_alias="MUSINGS_OAUTH_ISSUER")
+    connectorUrl: str | None = Field(default=None, validation_alias="MUSINGS_CONNECTOR_URL")
+
+    @field_validator("connectorUrl")
+    @classmethod
+    def connectorUrl_check(cls, value: str | None) -> str | None:
+        """Check where the connector process listens.
+
+        The server forwards ``/mcp`` there with the caller's bearer token
+        in the request, so the address is held to this machine: the
+        forward is plain ``http`` and must not leave it.
+
+        Args:
+            value: The configured value, or None.
+
+        Returns:
+            The origin, or None when unset or empty.
+
+        Raises:
+            ValueError: When it is not ``http`` to a loopback host with a
+                port, or has a path, query, fragment or credentials.
+        """
+        if value is None or not value.strip():
+            return None
+        origin: str = value.strip().rstrip("/")
+        parts = urlparse(origin)
+        if (
+            parts.scheme != "http"
+            or parts.hostname not in LOOPBACK_HOSTS
+            or parts.port is None
+            or parts.path
+            or parts.query
+            or parts.fragment
+            or parts.username
+            or parts.password
+        ):
+            raise ValueError(
+                "MUSINGS_CONNECTOR_URL must be http to this machine with a port, "
+                "such as http://127.0.0.1:8790"
+            )
+        return origin
 
     @field_validator("oauthIssuer")
     @classmethod
