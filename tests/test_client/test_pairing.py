@@ -272,6 +272,51 @@ def test_admin_lists_and_revokes_and_the_device_is_told_to_pair_again(
     assert "pair again" in capsys.readouterr().err
 
 
+def test_admin_denies_a_code_and_the_device_stops_waiting(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """``deny`` ends a pairing: the waiting device is told and keeps no tokens."""
+    statePath = tmp_path / "dot.json"
+    thread, code = device_pairInThread(statePath, capsys)
+    assert pairing_run(["deny", code]) == 0
+    assert capsys.readouterr().out.strip() == "denied"
+    thread.join(10.0)
+    assert not thread.is_alive()
+    assert not statePath.exists()
+    assert pairing_run(["deny", code]) == 1
+
+
+def test_admin_registers_lists_and_removes_a_connector(pairing_server, capsys) -> None:
+    """``client add`` shows the secret once; ``list`` never does; ``remove`` ends it."""
+    redirect = "https://connector.example.org/oauth/callback"
+    assert pairing_run(["client", "add", "--agent", "gemini", "--redirect", redirect]) == 0
+    printed = capsys.readouterr().out
+    clientId = re.search(r"client_id:\s+(mcp_[0-9a-f]{16})", printed).group(1)
+    secret = re.search(r"client_secret:\s+(mcs_\S+)", printed).group(1)
+    assert pairing_run(["client", "list"]) == 0
+    listing = capsys.readouterr().out
+    assert clientId in listing and "gemini" in listing and redirect in listing
+    assert secret not in listing
+    assert pairing_run(["client", "remove", clientId]) == 0
+    assert capsys.readouterr().out.strip() == "removed"
+    assert pairing_run(["client", "list"]) == 0
+    assert capsys.readouterr().out == ""
+    assert pairing_run(["client", "remove", clientId]) == 1
+
+
+def test_a_public_connector_gets_no_secret_and_a_bad_redirect_is_refused(
+    pairing_server, capsys
+) -> None:
+    """``--public`` prints an id only; a plain-http redirect address is turned down."""
+    redirect = "https://connector.example.org/oauth/callback"
+    assert pairing_run(["client", "add", "--agent", "probe", "--redirect", redirect, "--public"]) == 0
+    printed = capsys.readouterr().out
+    assert "client_id:" in printed and "client_secret" not in printed
+    bad = ["client", "add", "--agent", "probe", "--redirect", "http://connector.example.org/cb"]
+    assert pairing_run(bad) == 1
+    assert "HTTP 422" in capsys.readouterr().err
+
+
 def test_admin_commands_need_the_service_token(pairing_server, capsys, monkeypatch) -> None:
     """Without MUSINGS_TOKEN the admin commands stop before calling the server."""
     monkeypatch.delenv("MUSINGS_TOKEN")

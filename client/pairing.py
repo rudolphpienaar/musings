@@ -71,7 +71,7 @@ REQUEST_TIMEOUT_SECONDS: float = 15.0
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 READ_SCOPE: str = "messages:read"
 POST_SCOPE: str = "messages:post"
-ADMIN_COMMANDS: frozenset[str] = frozenset({"approve", "grants", "revoke"})
+ADMIN_COMMANDS: frozenset[str] = frozenset({"approve", "deny", "grants", "revoke", "client"})
 
 
 class PairingFailure(Exception):
@@ -332,6 +332,8 @@ def device_pair(client: httpx.Client, agent: str, withPost: bool) -> PairState:
             # RFC 8628 section 3.5: back off for good, not for one poll.
             interval += POLL_BACKOFF_SECONDS
             continue
+        if waiting == "access_denied":
+            raise PairingFailure("The administrator refused the pairing.")
         if waiting == "expired_token":
             break
         _reply_check(response, "Collecting the tokens")
@@ -686,7 +688,7 @@ def _prompt_run(session: PairSession) -> None:
 
 
 def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
-    """Run ``approve``, ``grants`` or ``revoke`` with the service token.
+    """Run ``approve``, ``deny``, ``grants``, ``revoke`` or ``client`` with the service token.
 
     Args:
         client: An open pairing client.
@@ -708,16 +710,75 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         )
         _reply_check(response, "Approving")
         print(response.json()["status"])
+    elif arguments.command == "deny":
+        response = client.post(
+            "pairing/deny", json={"user_code": arguments.code.upper()}, headers=headers
+        )
+        _reply_check(response, "Denying")
+        print(response.json()["status"])
     elif arguments.command == "revoke":
         response = client.delete(f"pairing/grants/{arguments.grantId}", headers=headers)
         _reply_check(response, "Revoking")
         print(response.json()["status"])
+    elif arguments.command == "client":
+        _clients_run(client, arguments, headers)
     else:
         response = client.get("pairing/grants", headers=headers)
         _reply_check(response, "Listing grants")
         for grant in response.json():
             until: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(grant["renewable_until"]))
-            print(f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}  until {until}")
+            via: str = f"  via {grant['client_id']}" if grant.get("client_id") else ""
+            print(
+                f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}"
+                f"  until {until}{via}"
+            )
+
+
+def _clients_run(
+    client: httpx.Client, arguments: argparse.Namespace, headers: dict[str, str]
+) -> None:
+    """Run ``client add``, ``client list`` or ``client remove``.
+
+    ``add`` prints the new client's secret. That is the one place a
+    secret is printed by this program: it exists nowhere else, cannot be
+    shown again, and has to be typed into the connector's settings.
+
+    Args:
+        client: An open pairing client.
+        arguments: Parsed command line.
+        headers: The service token header.
+
+    Raises:
+        PairingFailure: When the server refuses.
+    """
+    if arguments.action == "add":
+        response = client.post(
+            "pairing/clients",
+            json={
+                "agent": arguments.agent,
+                "redirect_uris": arguments.redirect,
+                "public": arguments.public,
+            },
+            headers=headers,
+        )
+        _reply_check(response, "Registering the client")
+        made: dict[str, object] = response.json()
+        print(f"client_id:     {made['client_id']}")
+        if made.get("client_secret"):
+            print(f"client_secret: {made['client_secret']}")
+            print("The secret is shown this once. Enter both in the connector's settings.")
+        else:
+            print("Public client: no secret. Enter the client_id in the connector's settings.")
+    elif arguments.action == "remove":
+        response = client.delete(f"pairing/clients/{arguments.clientId}", headers=headers)
+        _reply_check(response, "Removing the client")
+        print(response.json()["status"])
+    else:
+        response = client.get("pairing/clients", headers=headers)
+        _reply_check(response, "Listing clients")
+        for item in response.json():
+            kind: str = "public" if item["public"] else "secret"
+            print(f"{item['client_id']}  {item['agent']:<16} {kind}  {' '.join(item['redirect_uris'])}")
 
 
 def _parser_build() -> argparse.ArgumentParser:
@@ -766,7 +827,26 @@ def _parser_build() -> argparse.ArgumentParser:
     approve.add_argument("--agent", required=True, help="the agent being let in")
     approve.add_argument("--post", action="store_true", help="grant posting as well as reading")
     approve.add_argument("code", help="the verification code the device printed")
+    deny = commands.add_parser("deny", help="admin: refuse a verification code")
+    deny.add_argument("code", help="the verification code the device or sign-in page showed")
     commands.add_parser("grants", help="admin: list who is paired")
+    clients = commands.add_parser("client", help="admin: register connectors as OAuth clients")
+    actions = clients.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add", help="register a connector; prints its client id and secret")
+    add.add_argument("--agent", required=True, help="author name the connector will post under")
+    add.add_argument(
+        "--redirect",
+        action="append",
+        required=True,
+        metavar="URL",
+        help="an exact address its sign-in may return to; repeat for more",
+    )
+    add.add_argument(
+        "--public", action="store_true", help="a client that cannot keep a secret gets none"
+    )
+    actions.add_parser("list", help="list the registered clients")
+    remove = actions.add_parser("remove", help="remove a client and revoke its grants")
+    remove.add_argument("clientId", metavar="CLIENT_ID", help="the client's id, from add or list")
     revoke = commands.add_parser("revoke", help="admin: revoke one grant")
     revoke.add_argument("grantId", metavar="GRANT_ID", help="the grant's id, from device or grants")
     return parser

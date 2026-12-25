@@ -22,9 +22,21 @@ OAuth security practice recommends it (Lodderstedt et al., 2025,
 RFC 9700, section 4.14). The store knows nothing of the wire format, so
 a second way of approving a grant can be added in front of it.
 
+A connector cannot show a person a code and poll, so it signs in with
+the authorization code grant instead (Hardt, 2012, RFC 6749, section
+4.1) with PKCE (Sakimura et al., 2015, RFC 7636). The store treats that
+as the same pending request with one difference: approval yields a
+one-use authorization code, bound to the client, its redirect address,
+its PKCE challenge and the resource, and the code is exchanged for the
+tokens. Such a grant names its client and its resource (Campbell et
+al., 2020, RFC 8707), renews only for that client, and is refused
+anywhere but at that resource.
+
 Key components:
     - PairingStore: pending requests and grants, with every operation.
     - Grant: one approved agent, as stored.
+    - SignIn, SignInOutcome: a connector's browser sign-in and where it stands.
+    - AuthorizationCode: a code waiting to be exchanged, with what it is bound to.
     - TokenSet: raw tokens, handed out once and never stored.
     - PairingError and its subclasses: what can be refused.
     - pairing_store_get: FastAPI dependency returning the shared store.
@@ -45,6 +57,7 @@ Dependencies:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -54,6 +67,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
+from typing import Literal
 from functools import lru_cache
 from pathlib import Path
 
@@ -75,6 +89,9 @@ RATE_WINDOW_SECONDS: float = 60.0
 GRANTS_FILE_NAME: str = "pairing-grants.json"
 ACCESS_PREFIX: str = "msg_"
 REFRESH_PREFIX: str = "rfr_"
+CODE_PREFIX: str = "mac_"
+CODE_SECONDS: int = 60
+CODE_MEMORY_SECONDS: int = 600
 
 
 class PairingError(Exception):
@@ -102,12 +119,43 @@ class PairingApprovedError(PairingError):
     """The request was approved already."""
 
 
+class PairingDeniedError(PairingError):
+    """The administrator refused the request."""
+
+
+class CodeInvalidError(PairingError):
+    """The authorization code is unknown, expired, used, or does not fit the request."""
+
+
 class TokenInvalidError(PairingError):
     """The token is unknown, expired or revoked."""
 
 
 class ScopeMissingError(PairingError):
     """The token is good but does not carry the scope the route needs."""
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """What a connector's browser sign-in asked for, kept until it is settled.
+
+    Attributes:
+        clientId: The registered client that started the sign-in.
+        redirectUri: Where the browser is sent back, exactly as registered.
+        state: The client's own correlation value, returned unchanged.
+        codeChallenge: The PKCE S256 challenge (Sakimura et al., 2015, RFC 7636).
+        resource: The resource the tokens are for (Campbell et al., 2020, RFC 8707).
+
+    Example:
+        >>> SignIn("mcp_1", "https://e.org/cb", "xyz", "challenge", "https://m.org/mcp").state
+        'xyz'
+    """
+
+    clientId: str
+    redirectUri: str
+    state: str | None
+    codeChallenge: str
+    resource: str
 
 
 @dataclass
@@ -122,6 +170,9 @@ class PendingPair:
         expires: Epoch seconds after which the request lapses.
         approvedScopes: Scopes granted, once approved.
         lastPoll: Epoch seconds of the device's last poll.
+        signIn: For a connector's browser sign-in, what it asked for;
+            None for a device pairing.
+        isDenied: Whether the administrator refused the request.
     """
 
     userCode: str
@@ -131,6 +182,8 @@ class PendingPair:
     expires: float
     approvedScopes: frozenset[Scope] | None = None
     lastPoll: float | None = None
+    signIn: SignIn | None = None
+    isDenied: bool = False
 
 
 @dataclass
@@ -147,6 +200,10 @@ class Grant:
         refreshExpires: Epoch seconds the renewal token stops working.
         spentDigest: Digest of the renewal token last traded in; seeing it
             again means it was copied.
+        clientId: The registered client the grant was given to, or None
+            for a device pairing.
+        resource: The resource the tokens are for, or None for a device
+            pairing, whose tokens are for the message routes themselves.
 
     Example:
         >>> Grant("g1", "dot", ["messages:read"], "a", 1.0, "r", 2.0).agent
@@ -161,6 +218,57 @@ class Grant:
     refreshDigest: str
     refreshExpires: float
     spentDigest: str | None = None
+    clientId: str | None = None
+    resource: str | None = None
+
+
+@dataclass
+class AuthorizationCode:
+    """An authorization code waiting to be exchanged, held in memory only.
+
+    Attributes:
+        signIn: The sign-in it was issued for.
+        agent: Author name approved.
+        scopes: Scopes approved, sorted.
+        expires: Epoch seconds after which it cannot be exchanged.
+        forgetAt: Epoch seconds until which it is remembered, so that a
+            second use can be recognised.
+        grantId: The grant it was exchanged for, once it has been.
+    """
+
+    signIn: SignIn
+    agent: str
+    scopes: list[str]
+    expires: float
+    forgetAt: float
+    grantId: str | None = None
+
+
+@dataclass(frozen=True)
+class SignInOutcome:
+    """Where a connector's browser sign-in stands.
+
+    Attributes:
+        status: ``pending``, ``approved`` or ``denied``.
+        userCode: The code the page shows for the administrator.
+        agent: Author name asked for.
+        scopes: Scopes asked for, sorted.
+        signIn: What the connector asked for.
+        code: With ``approved``, the authorization code, issued once.
+
+    Example:
+        >>> signIn = SignIn("mcp_1", "https://e.org/cb", None, "c", "https://m.org/mcp")
+        >>> outcome = SignInOutcome("approved", "0A1B2C3D4E", "gemini", [], signIn, "secret")
+        >>> "secret" in repr(outcome)
+        False
+    """
+
+    status: Literal["pending", "approved", "denied"]
+    userCode: str
+    agent: str
+    scopes: list[str]
+    signIn: SignIn
+    code: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -198,6 +306,23 @@ class TokenSet:
     accessToken: str = field(repr=False)
     refreshToken: str = field(repr=False)
     grant: Grant
+
+
+def challenge_derive(codeVerifier: str) -> str:
+    """Derive the PKCE S256 challenge from a verifier (RFC 7636, section 4.2).
+
+    Args:
+        codeVerifier: The verifier the client kept to itself.
+
+    Returns:
+        The unpadded URL-safe base64 of the verifier's SHA-256 digest.
+
+    Example:
+        >>> challenge_derive("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+    """
+    digest: bytes = hashlib.sha256(codeVerifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
 def secret_digest(value: str) -> str:
@@ -246,6 +371,7 @@ class PairingStore:
         self.path: Path | None = path
         self.pending: dict[str, PendingPair] = {}
         self.grants: dict[str, Grant] = {}
+        self.codes: dict[str, AuthorizationCode] = {}
         self._starts: deque[tuple[float, str]] = deque()
         self._lock = threading.Lock()
         self._grants_load()
@@ -283,6 +409,7 @@ class PairingStore:
             now: Current epoch seconds.
         """
         self.pending = {key: pair for key, pair in self.pending.items() if pair.expires > now}
+        self.codes = {key: code for key, code in self.codes.items() if code.forgetAt > now}
         live: dict[str, Grant] = {
             key: grant for key, grant in self.grants.items() if grant.refreshExpires > now
         }
@@ -311,7 +438,13 @@ class PairingStore:
         self._grants_save()
         return TokenSet(accessToken=accessToken, refreshToken=refreshToken, grant=grant)
 
-    def pairing_start(self, agent: str, scopes: frozenset[Scope], address: str) -> PairStart:
+    def pairing_start(
+        self,
+        agent: str,
+        scopes: frozenset[Scope],
+        address: str,
+        signIn: SignIn | None = None,
+    ) -> PairStart:
         """Open a request to be paired.
 
         Anyone can call this, so it is bounded: in all, per minute, and
@@ -321,6 +454,9 @@ class PairingStore:
             agent: Author name asked for.
             scopes: Scopes asked for.
             address: Network address of the caller.
+            signIn: For a connector's browser sign-in, what it asked for.
+                The secret returned is then the browser's, to poll
+                ``signin_poll`` with, and ``pairing_redeem`` refuses it.
 
         Returns:
             The device code and the verification code.
@@ -357,6 +493,7 @@ class PairingStore:
                 scopes=scopes,
                 address=address,
                 expires=now + PAIR_SECONDS,
+                signIn=signIn,
             )
             return PairStart(deviceCode=deviceCode, userCode=userCode)
 
@@ -383,13 +520,41 @@ class PairingStore:
             pair: PendingPair | None = next(
                 (item for item in self.pending.values() if item.userCode == userCode), None
             )
-            if pair is None:
+            if pair is None or pair.isDenied:
                 raise PairingUnknownError("Pairing expired or unknown.")
             if pair.approvedScopes is not None:
                 raise PairingApprovedError("Pairing already approved.")
             if agent != pair.agent or not scopes.issubset(pair.scopes):
                 raise PairingMismatchError("Agent/scopes do not match the pending request.")
             pair.approvedScopes = scopes
+
+    def pairing_deny(self, userCode: str) -> None:
+        """Refuse a pending request. The caller has proved it is the administrator.
+
+        An approval not yet collected is withdrawn as well. The request
+        stays until its device or browser next asks, so that it can be
+        told plainly, and then it is gone.
+
+        Args:
+            userCode: Verification code the device or page displayed.
+
+        Raises:
+            PairingUnknownError: When no pending request has that code.
+
+        Example:
+            >>> store = PairingStore()
+            >>> started = store.pairing_start("dot", frozenset({"messages:read"}), "a")
+            >>> store.pairing_deny(started.userCode)
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            pair: PendingPair | None = next(
+                (item for item in self.pending.values() if item.userCode == userCode), None
+            )
+            if pair is None:
+                raise PairingUnknownError("Pairing expired or unknown.")
+            pair.isDenied = True
+            pair.approvedScopes = None
 
     def pairing_redeem(self, deviceCode: str) -> TokenSet | None:
         """Collect the tokens for an approved request, once.
@@ -402,6 +567,7 @@ class PairingStore:
 
         Raises:
             PairingUnknownError: When the request lapsed or was collected.
+            PairingDeniedError: When the administrator refused it.
             PairingBusyError: When polled sooner than ``INTERVAL_SECONDS``
                 after the last poll, or the grant table is full.
 
@@ -416,8 +582,13 @@ class PairingStore:
             self._stale_prune(now)
             key: str = secret_digest(deviceCode)
             pair: PendingPair | None = self.pending.get(key)
-            if pair is None:
+            # A browser sign-in ends in an authorization code, never in
+            # tokens handed straight to whoever holds the browser's secret.
+            if pair is None or pair.signIn is not None:
                 raise PairingUnknownError("Pairing expired, used, or unknown.")
+            if pair.isDenied:
+                del self.pending[key]
+                raise PairingDeniedError("Pairing was denied.")
             if pair.lastPoll is not None and now - pair.lastPoll < INTERVAL_SECONDS:
                 raise PairingBusyError("Poll slower.")
             pair.lastPoll = now
@@ -425,27 +596,164 @@ class PairingStore:
                 return None
             if len(self.grants) >= MAX_GRANTS:
                 raise PairingBusyError("Grant capacity reached; retry later.")
-            grant = Grant(
-                grantId=secrets.token_hex(16),
-                agent=pair.agent,
-                scopes=sorted(pair.approvedScopes),
-                accessDigest="",
-                accessExpires=0.0,
-                refreshDigest="",
-                refreshExpires=0.0,
-            )
-            self.grants[grant.grantId] = grant
+            grant: Grant = self._grant_create(pair.agent, sorted(pair.approvedScopes), None)
             del self.pending[key]
             return self._tokens_mint(grant, now)
 
-    def tokens_refresh(self, refreshToken: str) -> TokenSet:
+    def _grant_create(self, agent: str, scopes: list[str], signIn: SignIn | None) -> Grant:
+        """Add a grant with no tokens yet; ``_tokens_mint`` gives it its first.
+
+        Args:
+            agent: Author name approved.
+            scopes: Scopes approved, sorted.
+            signIn: The connector sign-in it comes from, or None for a device.
+
+        Returns:
+            The new grant, already in the table.
+        """
+        grant = Grant(
+            grantId=secrets.token_hex(16),
+            agent=agent,
+            scopes=scopes,
+            accessDigest="",
+            accessExpires=0.0,
+            refreshDigest="",
+            refreshExpires=0.0,
+            clientId=None if signIn is None else signIn.clientId,
+            resource=None if signIn is None else signIn.resource,
+        )
+        self.grants[grant.grantId] = grant
+        return grant
+
+    def signin_poll(self, browserSecret: str) -> SignInOutcome:
+        """Report where a browser sign-in stands, issuing its code once approved.
+
+        The first call after approval returns the authorization code and
+        ends the request, so a second call finds nothing. The code is
+        short-lived and good for one exchange.
+
+        Args:
+            browserSecret: The secret ``pairing_start`` returned for the
+                sign-in, which only the browser that started it holds.
+
+        Returns:
+            The status, what was asked for and, once approved, the code.
+
+        Raises:
+            PairingUnknownError: When the sign-in lapsed, was settled, or
+                the secret belongs to a device pairing.
+
+        Example:
+            >>> store = PairingStore()
+            >>> signIn = SignIn("mcp_1", "https://e.org/cb", None, "c", "https://m.org/mcp")
+            >>> started = store.pairing_start("gemini", frozenset({"messages:read"}), "a", signIn)
+            >>> store.signin_poll(started.deviceCode).status
+            'pending'
+        """
+        with self._lock:
+            now: float = time.time()
+            self._stale_prune(now)
+            key: str = secret_digest(browserSecret)
+            pair: PendingPair | None = self.pending.get(key)
+            if pair is None or pair.signIn is None:
+                raise PairingUnknownError("Sign-in expired, settled, or unknown.")
+            asked: list[str] = sorted(pair.scopes)
+            if pair.isDenied:
+                del self.pending[key]
+                return SignInOutcome("denied", pair.userCode, pair.agent, asked, pair.signIn)
+            if pair.approvedScopes is None:
+                return SignInOutcome("pending", pair.userCode, pair.agent, asked, pair.signIn)
+            code: str = CODE_PREFIX + secrets.token_urlsafe(32)
+            self.codes[secret_digest(code)] = AuthorizationCode(
+                signIn=pair.signIn,
+                agent=pair.agent,
+                scopes=sorted(pair.approvedScopes),
+                expires=now + CODE_SECONDS,
+                forgetAt=now + CODE_MEMORY_SECONDS,
+            )
+            del self.pending[key]
+            return SignInOutcome("approved", pair.userCode, pair.agent, asked, pair.signIn, code)
+
+    def code_redeem(
+        self,
+        code: str,
+        clientId: str,
+        redirectUri: str,
+        codeVerifier: str,
+        resource: str | None = None,
+    ) -> TokenSet:
+        """Exchange an authorization code for tokens, once.
+
+        The code is bound to the client, the redirect address, the PKCE
+        challenge and the resource of the sign-in it came from, and all
+        of them must match. A code presented a second time means it was
+        copied, so the grant it bought is revoked (Hardt, 2012, RFC 6749,
+        section 4.1.2).
+
+        Args:
+            code: The authorization code from the redirect.
+            clientId: The client presenting it, already authenticated.
+            redirectUri: The redirect address of the sign-in.
+            codeVerifier: The PKCE verifier matching the sign-in's challenge.
+            resource: The resource named in the token request, if any.
+
+        Returns:
+            Access and renewal tokens for a new grant.
+
+        Raises:
+            CodeInvalidError: When the code is unknown, expired, used, or
+                any of the bound values does not match.
+            PairingBusyError: When the grant table is full.
+
+        Example:
+            >>> try:
+            ...     PairingStore().code_redeem("mac_nothing", "mcp_1", "https://e.org/cb", "v")
+            ... except CodeInvalidError as error:
+            ...     print(error)
+            Invalid or expired authorization code.
+        """
+        with self._lock:
+            now: float = time.time()
+            self._stale_prune(now)
+            entry: AuthorizationCode | None = self.codes.get(secret_digest(code))
+            if entry is None:
+                raise CodeInvalidError("Invalid or expired authorization code.")
+            if entry.grantId is not None:
+                if self.grants.pop(entry.grantId, None) is not None:
+                    self._grants_save()
+                    LOGGER.warning(
+                        "pairing: authorization code reused; grant %s (%s) revoked",
+                        entry.grantId,
+                        entry.agent,
+                    )
+                raise CodeInvalidError("Invalid or expired authorization code.")
+            signIn: SignIn = entry.signIn
+            fits: bool = (
+                entry.expires > now
+                and clientId == signIn.clientId
+                and redirectUri == signIn.redirectUri
+                and resource in (None, signIn.resource)
+                and secrets.compare_digest(challenge_derive(codeVerifier), signIn.codeChallenge)
+            )
+            if not fits:
+                raise CodeInvalidError("Invalid or expired authorization code.")
+            if len(self.grants) >= MAX_GRANTS:
+                raise PairingBusyError("Grant capacity reached; retry later.")
+            grant: Grant = self._grant_create(entry.agent, entry.scopes, signIn)
+            entry.grantId = grant.grantId
+            return self._tokens_mint(grant, now)
+
+    def tokens_refresh(self, refreshToken: str, clientId: str | None = None) -> TokenSet:
         """Trade a renewal token for a new pair of tokens.
 
         The token traded in stops working. If one already traded in is
         presented again, two parties hold it, and the grant is revoked.
+        A grant given to a registered client renews only for that client.
 
         Args:
             refreshToken: The renewal token from the last token answer.
+            clientId: The registered client presenting it, already
+                authenticated, or None for a paired device.
 
         Returns:
             New access and renewal tokens for the same grant.
@@ -481,16 +789,25 @@ class PairingStore:
                     )
                     raise TokenInvalidError("Invalid or expired renewal token.")
                 if secrets.compare_digest(grant.refreshDigest, digest):
+                    if grant.clientId != clientId:
+                        break
                     grant.spentDigest = digest
                     return self._tokens_mint(grant, now)
             raise TokenInvalidError("Invalid or expired renewal token.")
 
-    def grant_verify(self, token: str, scope: Scope) -> Grant:
-        """Check an access token against a scope.
+    def grant_verify(self, token: str, scope: Scope, resource: str | None = None) -> Grant:
+        """Check an access token against a scope and the resource it is used at.
+
+        A token is good only where it was issued for (RFC 8707). A paired
+        device's token is for the message routes and has no resource; a
+        connector's token names the connector's address, and is refused
+        on the message routes themselves.
 
         Args:
             token: The bearer token presented.
             scope: The scope the route needs.
+            resource: The resource the caller is, or None for the message
+                routes of this server.
 
         Returns:
             The grant the token belongs to.
@@ -512,7 +829,7 @@ class PairingStore:
             digest: str = secret_digest(token)
             for grant in self.grants.values():
                 if secrets.compare_digest(grant.accessDigest, digest):
-                    if grant.accessExpires <= now:
+                    if grant.accessExpires <= now or grant.resource != resource:
                         break
                     if scope not in grant.scopes:
                         raise ScopeMissingError("Insufficient message scope.")
@@ -541,6 +858,30 @@ class PairingStore:
                 raise PairingUnknownError("Grant not found.")
             del self.grants[grantId]
             self._grants_save()
+
+    def grants_revokeByClient(self, clientId: str) -> int:
+        """Revoke every grant given to one registered client.
+
+        Args:
+            clientId: The client whose grants go.
+
+        Returns:
+            How many grants were revoked.
+
+        Example:
+            >>> PairingStore().grants_revokeByClient("mcp_missing")
+            0
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            doomed: list[str] = [
+                key for key, grant in self.grants.items() if grant.clientId == clientId
+            ]
+            for key in doomed:
+                del self.grants[key]
+            if doomed:
+                self._grants_save()
+            return len(doomed)
 
     def grants_list(self) -> list[Grant]:
         """List the live grants, for the administrator.

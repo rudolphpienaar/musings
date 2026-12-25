@@ -19,6 +19,8 @@ Key components:
     - PairGrant: one grant as the administrator sees it.
     - PairStatus: a one-word outcome of an administrator's step.
     - OAuthError: the standard error answer of the ``/oauth`` endpoints.
+    - ClientCreate, ClientInfo, ClientCreated: registering a connector.
+    - ServerMetadata, ResourceMetadata: the two discovery documents.
 
 Typical usage:
     request = PairRequest(agent="dot", scopes=frozenset({"messages:read"}))
@@ -32,8 +34,9 @@ Dependencies:
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Scope = Literal["messages:read", "messages:post"]
 
@@ -41,6 +44,44 @@ AGENT_PATTERN: str = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 USER_CODE_PATTERN: str = r"^[0-9A-F]{10}$"
 SECRET_PATTERN: str = r"^[A-Za-z0-9_-]+$"
 SECRET_MAX_LENGTH: int = 128
+REDIRECT_MAX_LENGTH: int = 512
+REDIRECT_MAX_COUNT: int = 5
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+ALL_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
+
+
+def redirectUri_check(value: str) -> str:
+    """Check an address a sign-in may return to.
+
+    Args:
+        value: The redirect address as given.
+
+    Returns:
+        The same address, unchanged: it is later compared character for
+        character with what a client sends.
+
+    Raises:
+        ValueError: When it is not an absolute ``https`` address (``http``
+            is allowed for loopback only), carries a fragment or
+            credentials, or is longer than ``REDIRECT_MAX_LENGTH``.
+
+    Example:
+        >>> redirectUri_check("https://example.org/oauth/callback")
+        'https://example.org/oauth/callback'
+    """
+    parts = urlsplit(value)
+    isLoopback: bool = parts.hostname in LOOPBACK_HOSTS
+    if (
+        len(value) > REDIRECT_MAX_LENGTH
+        or parts.scheme not in ("https", "http")
+        or (parts.scheme == "http" and not isLoopback)
+        or not parts.hostname
+        or parts.fragment
+        or parts.username
+        or parts.password
+    ):
+        raise ValueError("A redirect address must be an absolute https URL with no fragment.")
+    return value
 
 
 class PairRequest(BaseModel):
@@ -186,6 +227,10 @@ class PairGrant(BaseModel):
         scopes: What the agent may do.
         renewableUntil: Epoch seconds at which the grant lapses unless
             its device renews before then.
+        clientId: The registered client the grant was given to, or None
+            for a paired device.
+        resource: The resource the grant's tokens are for, or None for a
+            paired device.
 
     Example:
         >>> grant = PairGrant(grantId="g1", agent="dot", scopes=["messages:read"], renewableUntil=9.0)
@@ -199,20 +244,206 @@ class PairGrant(BaseModel):
     agent: str
     scopes: list[str]
     renewableUntil: float = Field(serialization_alias="renewable_until")
+    clientId: str | None = Field(default=None, serialization_alias="client_id")
+    resource: str | None = None
 
 
 class PairStatus(BaseModel):
     """A one-word outcome of an administrator's step.
 
     Attributes:
-        status: ``approved`` or ``revoked``.
+        status: ``approved``, ``denied``, ``revoked`` or ``removed``.
 
     Example:
         >>> PairStatus(status="approved").model_dump()
         {'status': 'approved'}
     """
 
-    status: Literal["approved", "revoked"]
+    status: Literal["approved", "denied", "revoked", "removed"]
+
+
+class PairDenial(BaseModel):
+    """The administrator refuses one pending request.
+
+    Attributes:
+        userCode: The verification code the device or sign-in page displayed.
+
+    Example:
+        >>> PairDenial(user_code="0A1B2C3D4E").userCode
+        '0A1B2C3D4E'
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    userCode: str = Field(pattern=USER_CODE_PATTERN, alias="user_code")
+
+
+class ClientCreate(BaseModel):
+    """The administrator registers a connector as an OAuth client.
+
+    Attributes:
+        agent: Author name a grant to this client will post under.
+        redirectUris: The exact addresses its sign-in may return to.
+        isPublic: True for a client that cannot keep a secret; it then
+            gets none and relies on PKCE alone.
+
+    Example:
+        >>> made = ClientCreate(agent="gemini", redirect_uris=["https://example.org/cb"])
+        >>> made.isPublic
+        False
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    agent: str = Field(pattern=AGENT_PATTERN)
+    redirectUris: list[str] = Field(
+        min_length=1, max_length=REDIRECT_MAX_COUNT, alias="redirect_uris"
+    )
+    isPublic: bool = Field(default=False, alias="public")
+
+    @field_validator("redirectUris")
+    @classmethod
+    def redirectUris_check(cls, value: list[str]) -> list[str]:
+        """Check every redirect address.
+
+        Args:
+            value: The addresses as given.
+
+        Returns:
+            The same addresses.
+
+        Raises:
+            ValueError: When one is not an acceptable redirect address.
+        """
+        return [redirectUri_check(item) for item in value]
+
+
+class ClientInfo(BaseModel):
+    """One registered client as the administrator sees it: no secret, no digest.
+
+    Attributes:
+        clientId: Public identifier the client presents.
+        agent: Author name a grant to this client posts under.
+        redirectUris: The exact addresses its sign-in may return to.
+        isPublic: Whether the client has no secret.
+        createdAt: Epoch seconds of registration.
+
+    Example:
+        >>> info = ClientInfo(clientId="mcp_1", agent="gemini", redirectUris=[], isPublic=True, createdAt=0.0)
+        >>> sorted(info.model_dump(by_alias=True))
+        ['agent', 'client_id', 'created_at', 'public', 'redirect_uris']
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    clientId: str = Field(serialization_alias="client_id")
+    agent: str
+    redirectUris: list[str] = Field(serialization_alias="redirect_uris")
+    isPublic: bool = Field(serialization_alias="public")
+    createdAt: float = Field(serialization_alias="created_at")
+
+
+class ClientCreated(ClientInfo):
+    """A new registration, with the secret that is shown this once.
+
+    Attributes:
+        clientSecret: The client secret, or None for a public client.
+
+    Example:
+        >>> made = ClientCreated(
+        ...     clientId="mcp_1", agent="gemini", redirectUris=[], isPublic=False,
+        ...     createdAt=0.0, clientSecret="mcs_x",
+        ... )
+        >>> made.model_dump(by_alias=True)["client_secret"]
+        'mcs_x'
+    """
+
+    clientSecret: str | None = Field(default=None, serialization_alias="client_secret")
+
+
+class ServerMetadata(BaseModel):
+    """Authorization server metadata (Jones et al., 2018, RFC 8414, section 2).
+
+    Attributes:
+        issuer: The server's identifier, an ``https`` origin.
+        authorizationEndpoint: Where a browser sign-in starts.
+        tokenEndpoint: Where codes and renewal tokens are exchanged.
+        deviceAuthorizationEndpoint: Where a device pairing starts (RFC 8628, section 4).
+        responseTypesSupported: Only ``code``.
+        grantTypesSupported: Authorization code, refresh and device code.
+        codeChallengeMethodsSupported: Only ``S256``.
+        tokenEndpointAuthMethodsSupported: How a client proves itself.
+        scopesSupported: The scopes a grant may carry.
+        issParameterSupported: The redirect carries ``iss`` (RFC 9207).
+
+    Example:
+        >>> ServerMetadata(
+        ...     issuer="https://m.org", authorizationEndpoint="a", tokenEndpoint="t",
+        ...     deviceAuthorizationEndpoint="d",
+        ... ).model_dump(by_alias=True)["code_challenge_methods_supported"]
+        ['S256']
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    issuer: str
+    authorizationEndpoint: str = Field(serialization_alias="authorization_endpoint")
+    tokenEndpoint: str = Field(serialization_alias="token_endpoint")
+    deviceAuthorizationEndpoint: str = Field(serialization_alias="device_authorization_endpoint")
+    responseTypesSupported: list[str] = Field(
+        default=["code"], serialization_alias="response_types_supported"
+    )
+    grantTypesSupported: list[str] = Field(
+        default=[
+            "authorization_code",
+            "refresh_token",
+            "urn:ietf:params:oauth:grant-type:device_code",
+        ],
+        serialization_alias="grant_types_supported",
+    )
+    codeChallengeMethodsSupported: list[str] = Field(
+        default=["S256"], serialization_alias="code_challenge_methods_supported"
+    )
+    tokenEndpointAuthMethodsSupported: list[str] = Field(
+        default=["client_secret_basic", "client_secret_post", "none"],
+        serialization_alias="token_endpoint_auth_methods_supported",
+    )
+    scopesSupported: list[str] = Field(
+        default=list(ALL_SCOPES), serialization_alias="scopes_supported"
+    )
+    issParameterSupported: bool = Field(
+        default=True, serialization_alias="authorization_response_iss_parameter_supported"
+    )
+
+
+class ResourceMetadata(BaseModel):
+    """Protected resource metadata (Jones et al., 2025, RFC 9728, section 2).
+
+    Attributes:
+        resource: The protected resource's identifier, the connector's address.
+        authorizationServers: The issuers whose tokens it accepts.
+        scopesSupported: The scopes it understands.
+        bearerMethodsSupported: Only the ``Authorization`` header.
+        resourceName: A name a person can read.
+
+    Example:
+        >>> ResourceMetadata(
+        ...     resource="https://m.org/mcp", authorizationServers=["https://m.org"],
+        ... ).model_dump(by_alias=True)["bearer_methods_supported"]
+        ['header']
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    resource: str
+    authorizationServers: list[str] = Field(serialization_alias="authorization_servers")
+    scopesSupported: list[str] = Field(
+        default=list(ALL_SCOPES), serialization_alias="scopes_supported"
+    )
+    bearerMethodsSupported: list[str] = Field(
+        default=["header"], serialization_alias="bearer_methods_supported"
+    )
+    resourceName: str = Field(default="musings room", serialization_alias="resource_name")
 
 
 class OAuthError(BaseModel):

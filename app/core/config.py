@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_PORT = 8000
@@ -111,6 +111,9 @@ class TlsServerConfig:
         return kwargs
 
 
+API_PREFIX: str = "/api/v1"
+MCP_PATH: str = "/mcp"
+
 class MusingsSettings(BaseSettings):
     """Settings for the musings server and clients.
 
@@ -137,6 +140,9 @@ class MusingsSettings(BaseSettings):
         clientCertFile: Certificate a client presents under mutual TLS;
             inherited by an embedded poller.
         clientKeyFile: Private key for ``clientCertFile``.
+        pairingEnabled: Whether agents may pair for a message-only grant.
+        oauthIssuer: The server's public ``https`` origin. Setting it,
+            with pairing on, switches on browser sign-in for connectors.
         doorbellTo: Addresses, separated by commas, emailed
             ``check /messages`` when a message is posted; unset switches
             the doorbell off.
@@ -177,6 +183,49 @@ class MusingsSettings(BaseSettings):
     clientKeyFile: Path | None = Field(default=None, validation_alias="MUSINGS_CLIENT_KEY")
 
     pairingEnabled: bool = Field(default=False, validation_alias="MUSINGS_PAIRING_ENABLED")
+    oauthIssuer: str | None = Field(default=None, validation_alias="MUSINGS_OAUTH_ISSUER")
+
+    @field_validator("oauthIssuer")
+    @classmethod
+    def oauthIssuer_check(cls, value: str | None) -> str | None:
+        """Check the public address connectors sign in at.
+
+        The issuer is published in the discovery documents and compared
+        by clients character for character (Jones et al., 2018, RFC 8414,
+        section 3.3), so it is held to one form: an origin, with no path,
+        query or trailing slash.
+
+        Args:
+            value: The configured value, or None.
+
+        Returns:
+            The origin, or None when unset or empty.
+
+        Raises:
+            ValueError: When it is not an ``https`` origin (``http`` is
+                allowed for loopback only, for testing), or has a path,
+                query, fragment or credentials.
+        """
+        if value is None or not value.strip():
+            return None
+        origin: str = value.strip().rstrip("/")
+        parts = urlparse(origin)
+        isLoopback: bool = parts.hostname in LOOPBACK_HOSTS
+        if (
+            parts.scheme not in ("https", "http")
+            or (parts.scheme == "http" and not isLoopback)
+            or not parts.hostname
+            or parts.path
+            or parts.query
+            or parts.fragment
+            or parts.username
+            or parts.password
+        ):
+            raise ValueError(
+                "MUSINGS_OAUTH_ISSUER must be an https origin with no path, "
+                "such as https://musings.example.org"
+            )
+        return origin
 
     doorbellTo: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_TO")
     doorbellFrom: str | None = Field(default=None, validation_alias="MUSINGS_DOORBELL_FROM")
