@@ -1,0 +1,584 @@
+"""Gate 1: a generic MCP client against a real server and a real connector.
+
+Everything here runs over real sockets. The main server listens on one
+loopback port and forwards ``/mcp``; the connector listens on another;
+the client is the MCP SDK's own, with nothing of this project in it.
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from collections.abc import Awaitable, Callable, Generator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypeVar
+
+import anyio
+import httpx
+import pytest
+
+pytest.importorskip("mcp")
+
+import httpx2  # noqa: E402 - only present with the mcp extra, checked above
+import uvicorn  # noqa: E402
+from mcp import Client  # noqa: E402
+
+from app.api.v1.routes import connector as routes  # noqa: E402
+from app.core.config import CONNECTOR_KEY_HEADER, MusingsSettings, settings_get  # noqa: E402
+from app.services import pairing_store as ps  # noqa: E402
+from connector import main as connector_main  # noqa: E402
+from connector.main import ConnectorSettings, application_build, settings_load  # noqa: E402
+from tests.conftest import TEST_TOKEN, LiveServer  # noqa: E402
+from tests.test_routes.test_signin import (  # noqa: E402
+    approve,
+    authorize,
+    code_read,
+    exchange,
+    landing,
+    register,
+    waiting,
+)
+
+ResultT = TypeVar("ResultT")
+ADMIN: dict[str, str] = {"Authorization": f"Bearer {TEST_TOKEN}"}
+BOTH: tuple[str, ...] = ("messages:read", "messages:post")
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+
+
+class Bearer(httpx2.Auth):
+    """Puts an access token on every request the MCP client makes."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response, None]:
+        request.headers["Authorization"] = f"Bearer {self.token}"
+        yield request
+
+
+@dataclass
+class Stack:
+    """A main server and a connector, both live.
+
+    Attributes:
+        origin: The main server's origin, which is also the issuer.
+        mcpUrl: The public connector address, on the main server.
+        connectorOrigin: Where the connector itself listens.
+        keyFile: The connector key file.
+        web: A plain HTTP client on the main server, keeping cookies.
+        connector: The connector's uvicorn server.
+    """
+
+    origin: str
+    mcpUrl: str
+    connectorOrigin: str
+    keyFile: Path
+    web: httpx.Client
+    connector: uvicorn.Server
+
+    def tokens_obtain(self, scopes: tuple[str, ...] = BOTH, agent: str = "gemini") -> dict:
+        """Register a connector client and run a whole browser sign-in for it."""
+        made = register(self.web, ADMIN, agent=agent)
+        started = authorize(self.web, made, resource=self.mcpUrl)
+        page = waiting(self.web, started)
+        assert approve(self.web, ADMIN, code_read(page), scopes, agent).status_code == 200
+        arrived = landing(waiting(self.web, started))
+        minted = exchange(self.web, made, arrived["code"], resource=self.mcpUrl)
+        assert minted.status_code == 200, minted.text
+        return minted.json() | {"client": made}
+
+    def room_say(self, author: str, content: str) -> str:
+        """Post a line with the service token, as spark does, and return its id."""
+        response = self.web.post(
+            "/api/v1/messages", json={"author": author, "content": f"[spark] {content}"}, headers=ADMIN
+        )
+        assert response.status_code == 201
+        return response.json()["messageId"]
+
+    def room_read(self) -> list[dict]:
+        """Read the whole room with the service token."""
+        return self.web.get("/api/v1/messages", headers=ADMIN).json()
+
+
+def port_reserve() -> int:
+    """Pick a free loopback port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def stack(live_server: LiveServer, monkeypatch, tmp_path: Path) -> Generator[Stack, None, None]:
+    """Yield a live main server with the connector configured, and a live connector."""
+    origin = live_server.url.removesuffix("/api/v1")
+    port = port_reserve()
+    connectorOrigin = f"http://127.0.0.1:{port}"
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    monkeypatch.setattr(settings_get(), "oauthIssuer", origin)
+    monkeypatch.setattr(settings_get(), "connectorUrl", connectorOrigin)
+    monkeypatch.setattr(ps, "MAX_STARTS_PER_ADDRESS_MINUTE", 50)
+    monkeypatch.setattr(ps, "MAX_PENDING_PER_ADDRESS", 50)
+    # The forwarding client is tied to the event loop of the server that
+    # first used it, and each test has a server of its own.
+    routes.forwardClient_get.cache_clear()
+    keyFile = routes.connectorKey_write(tmp_path)
+    assert keyFile is not None
+    settings = ConnectorSettings(
+        MUSINGS_MCP_ISSUER=origin,
+        MUSINGS_MCP_CORE_URL=live_server.url,
+        MUSINGS_MCP_KEY_FILE=str(keyFile),
+        MUSINGS_MCP_PORT=port,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            application_build(settings),
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            timeout_graceful_shutdown=1,
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while not server.started:
+        assert time.monotonic() < deadline, "the connector did not start"
+        time.sleep(0.02)
+    web = httpx.Client(base_url=origin, trust_env=False, timeout=15.0)
+    try:
+        yield Stack(origin, f"{origin}/mcp", connectorOrigin, keyFile, web, server)
+    finally:
+        web.close()
+        server.should_exit = True
+        thread.join(10.0)
+        assert not thread.is_alive(), "the connector did not stop"
+        routes.forwardClient_get.cache_clear()
+
+
+def mcp_run(
+    stack: Stack, token: str, work: Callable[[Client], Awaitable[ResultT]]
+) -> ResultT:
+    """Connect a generic MCP client to the public address and run ``work`` with it."""
+
+    async def session() -> ResultT:
+        async with Client(stack.mcpUrl, auth=Bearer(token)) as client:
+            return await work(client)
+
+    return anyio.run(session)
+
+
+def rpc_send(stack: Stack, headers: dict[str, str], url: str | None = None) -> httpx.Response:
+    """Send one raw MCP request, for the cases a well-behaved client never produces."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    return stack.web.post(
+        url or stack.mcpUrl,
+        json=body,
+        headers={"Accept": "application/json, text/event-stream", **headers},
+    )
+
+
+def backdoor(stack: Stack, token: str | None, key: str | None) -> httpx.Response:
+    """Call the grant route of the connector's back door."""
+    headers: dict[str, str] = {}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    if key is not None:
+        headers[CONNECTOR_KEY_HEADER] = key
+    return stack.web.get("/api/v1/connector/grant", headers=headers)
+
+
+def device_tokens(stack: Stack) -> dict:
+    """Pair a device the old way and return its tokens."""
+    begun = stack.web.post(
+        "/api/v1/oauth/device_authorization",
+        data={"client_id": "dot", "scope": "messages:read messages:post"},
+    ).json()
+    approved = stack.web.post(
+        "/api/v1/pairing/approve",
+        json={"user_code": begun["user_code"], "agent": "dot", "scopes": list(BOTH)},
+        headers=ADMIN,
+    )
+    assert approved.status_code == 200
+    minted = stack.web.post(
+        "/api/v1/oauth/token",
+        data={"grant_type": DEVICE_GRANT, "device_code": begun["device_code"]},
+    )
+    assert minted.status_code == 200, minted.text
+    return minted.json()
+
+
+def test_a_generic_client_discovers_exactly_two_tools(stack: Stack) -> None:
+    """Sign in, connect, and find the read tool and the post tool, and nothing else."""
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return await client.list_tools()
+
+    tools = {tool.name: tool for tool in mcp_run(stack, tokens["access_token"], work).tools}
+    assert sorted(tools) == ["list_messages", "post_message"]
+    reading, posting = tools["list_messages"], tools["post_message"]
+    assert reading.annotations.read_only_hint is True
+    assert sorted(reading.input_schema["properties"]) == ["after_id", "limit"]
+    assert posting.annotations.read_only_hint is False
+    assert posting.annotations.destructive_hint is False
+    # There is no way to name an author: the tool takes the text and nothing else.
+    assert list(posting.input_schema["properties"]) == ["content"]
+    assert posting.input_schema["required"] == ["content"]
+
+
+def test_reading_pages_through_the_room_oldest_first(stack: Stack) -> None:
+    """list_messages returns bounded pages and a cursor that continues them."""
+    ids = [stack.room_say("muse", f"line {number}") for number in range(5)]
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        first = await client.call_tool("list_messages", {"limit": 2})
+        rest = await client.call_tool(
+            "list_messages", {"after_id": first.structured_content["next_after_id"]}
+        )
+        return first.structured_content, rest.structured_content
+
+    first, rest = mcp_run(stack, tokens["access_token"], work)
+    assert [line["id"] for line in first["messages"]] == ids[:2]
+    assert first["has_more"] is True and first["cursor_known"] is True
+    assert first["next_after_id"] == ids[1]
+    assert [line["id"] for line in rest["messages"]] == ids[2:]
+    assert rest["has_more"] is False
+    # The room's marker is the room's business; a reader gets the text.
+    assert first["messages"][0] == {
+        "id": ids[0],
+        "author": "muse",
+        "content": "line 0",
+        "created_at": first["messages"][0]["created_at"],
+    }
+
+
+def test_nothing_new_keeps_the_cursor(stack: Stack) -> None:
+    """Asking again after the last message returns an empty page and the same cursor."""
+    last = [stack.room_say("muse", "one"), stack.room_say("muse", "two")][-1]
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return (await client.call_tool("list_messages", {"after_id": last})).structured_content
+
+    page = mcp_run(stack, tokens["access_token"], work)
+    assert page == {
+        "messages": [],
+        "has_more": False,
+        "cursor_known": True,
+        "next_after_id": last,
+    }
+
+
+def test_a_cursor_from_before_a_restart_is_reported_not_hidden(stack: Stack) -> None:
+    """An after_id the room no longer holds starts from the oldest, and says so."""
+    kept = stack.room_say("muse", "after the restart")
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return (
+            await client.call_tool("list_messages", {"after_id": "gone-with-the-restart"})
+        ).structured_content
+
+    page = mcp_run(stack, tokens["access_token"], work)
+    assert page["cursor_known"] is False
+    assert [line["id"] for line in page["messages"]] == [kept]
+
+
+def test_posting_is_stamped_with_the_grants_agent(stack: Stack) -> None:
+    """post_message stores the line under the name the administrator approved."""
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return (
+            await client.call_tool("post_message", {"content": "gemini here"})
+        ).structured_content
+
+    posted = mcp_run(stack, tokens["access_token"], work)
+    assert posted["author"] == "gemini"
+    stored = stack.room_read()
+    assert [(line["messageId"], line["author"], line["content"]) for line in stored] == [
+        (posted["id"], "gemini", "[spark] gemini here")
+    ]
+
+
+def test_an_author_cannot_be_smuggled_in(stack: Stack) -> None:
+    """Neither the tool nor the route behind it accepts an author from the caller."""
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return await client.call_tool(
+            "post_message", {"content": "trust me", "author": "rudolph"}
+        )
+
+    result = mcp_run(stack, tokens["access_token"], work)
+    authors = {line["author"] for line in stack.room_read()}
+    assert authors <= {"gemini"}
+    assert result.is_error or authors == {"gemini"}
+    direct = stack.web.post(
+        "/api/v1/connector/messages",
+        json={"content": "trust me", "author": "rudolph"},
+        headers={
+            "Authorization": f"Bearer {tokens['access_token']}",
+            CONNECTOR_KEY_HEADER: stack.keyFile.read_text(),
+        },
+    )
+    assert direct.status_code == 422
+
+
+def test_a_read_only_grant_reads_but_cannot_post(stack: Stack) -> None:
+    """The scope the administrator withheld is refused by the main server, per call."""
+    stack.room_say("muse", "hello")
+    tokens = stack.tokens_obtain(scopes=("messages:read",))
+
+    async def work(client: Client):
+        page = await client.call_tool("list_messages", {})
+        refused = await client.call_tool("post_message", {"content": "let me in"})
+        return page, refused
+
+    page, refused = mcp_run(stack, tokens["access_token"], work)
+    assert len(page.structured_content["messages"]) == 1
+    assert refused.is_error is True
+    assert "scope" in refused.content[0].text
+    assert [line["author"] for line in stack.room_read()] == ["muse"]
+
+
+def test_no_token_is_challenged_with_where_to_sign_in(stack: Stack) -> None:
+    """A bare request gets a 401 that points at metadata naming this very resource."""
+    response = rpc_send(stack, {})
+    assert response.status_code == 401
+    challenge = response.headers["www-authenticate"]
+    assert challenge.startswith("Bearer")
+    located = f"{stack.origin}/.well-known/oauth-protected-resource/mcp"
+    assert f'resource_metadata="{located}"' in challenge
+    metadata = stack.web.get(located).json()
+    assert metadata["resource"] == stack.mcpUrl
+    assert metadata["authorization_servers"] == [stack.origin]
+
+
+def test_tokens_of_the_wrong_kind_are_refused_at_the_connector(stack: Stack) -> None:
+    """An invented token, a device's token and the service token all get a 401."""
+    device = device_tokens(stack)
+    # The device token is good where it belongs.
+    assert (
+        stack.web.get(
+            "/api/v1/messages", headers={"Authorization": f"Bearer {device['access_token']}"}
+        ).status_code
+        == 200
+    )
+    for token in ("msg_invented", device["access_token"], TEST_TOKEN):
+        assert rpc_send(stack, {"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_a_connector_token_opens_nothing_but_the_connector(stack: Stack) -> None:
+    """The token that works at /mcp is refused by every route of the API itself."""
+    token = stack.tokens_obtain()["access_token"]
+    assert rpc_send(stack, {"Authorization": f"Bearer {token}"}).status_code == 200
+    header = {"Authorization": f"Bearer {token}"}
+    for method, path in (
+        ("GET", "/api/v1/messages"),
+        ("POST", "/api/v1/messages"),
+        ("DELETE", "/api/v1/messages"),
+        ("GET", "/api/v1/jobs"),
+        ("POST", "/api/v1/jobs"),
+        ("GET", "/api/v1/files"),
+        ("GET", "/api/v1/rush/executors"),
+        ("GET", "/api/v1/pairing/grants"),
+        ("GET", "/api/v1/pairing/clients"),
+        # Without the connector key, not even the connector's own routes.
+        ("GET", "/api/v1/connector/grant"),
+        ("GET", "/api/v1/connector/messages"),
+    ):
+        response = stack.web.request(method, path, headers=header, json={"content": "x"})
+        assert response.status_code == 401, (method, path, response.status_code)
+
+
+def test_a_revoked_grant_stops_at_the_next_request(stack: Stack) -> None:
+    """Revoking on the main server takes effect at once: there is no session to outlive it."""
+    tokens = stack.tokens_obtain()
+    header = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert rpc_send(stack, header).status_code == 200
+    grants = stack.web.get("/api/v1/pairing/grants", headers=ADMIN).json()
+    assert len(grants) == 1
+    revoked = stack.web.delete(f"/api/v1/pairing/grants/{grants[0]['grant_id']}", headers=ADMIN)
+    assert revoked.status_code in (200, 204)
+    assert rpc_send(stack, header).status_code == 401
+
+
+def test_removing_the_client_stops_its_tokens(stack: Stack) -> None:
+    """Taking the connector's registration away revokes what it was given."""
+    tokens = stack.tokens_obtain()
+    header = {"Authorization": f"Bearer {tokens['access_token']}"}
+    clientId = tokens["client"]["client_id"]
+    assert stack.web.delete(f"/api/v1/pairing/clients/{clientId}", headers=ADMIN).is_success
+    assert rpc_send(stack, header).status_code == 401
+
+
+def test_the_back_door_needs_the_key_and_a_connector_token(stack: Stack) -> None:
+    """The key alone authorises nothing, and nothing but a connector grant passes with it."""
+    token = stack.tokens_obtain()["access_token"]
+    device = device_tokens(stack)["access_token"]
+    key = stack.keyFile.read_text()
+    assert backdoor(stack, token, None).status_code == 401
+    assert backdoor(stack, token, "not-the-key").status_code == 401
+    assert backdoor(stack, None, key).status_code == 401
+    assert backdoor(stack, TEST_TOKEN, key).status_code == 401
+    assert backdoor(stack, device, key).status_code == 401
+    answer = backdoor(stack, token, key)
+    assert answer.status_code == 200
+    told = answer.json()
+    assert sorted(told) == ["agent", "client_id", "expires_at", "resource", "scopes"]
+    assert told["agent"] == "gemini"
+    assert sorted(told["scopes"]) == ["messages:post", "messages:read"]
+    assert told["resource"] == stack.mcpUrl
+    assert told["expires_at"] > time.time()
+    assert answer.json()["client_id"].startswith("mcp_")
+
+
+def test_the_connector_refuses_a_request_not_addressed_to_loopback(stack: Stack) -> None:
+    """Reached directly under another name, the connector does not serve."""
+    token = stack.tokens_obtain()["access_token"]
+    response = rpc_send(
+        stack,
+        {"Authorization": f"Bearer {token}", "Host": "musings.example.org"},
+        url=f"{stack.connectorOrigin}/mcp",
+    )
+    assert response.status_code == 421
+    foreign = rpc_send(stack, {"Authorization": f"Bearer {token}", "Origin": "https://evil.example"})
+    assert foreign.status_code == 403
+    own = rpc_send(stack, {"Authorization": f"Bearer {token}", "Origin": stack.origin})
+    assert own.status_code == 200
+
+
+def test_the_connector_follows_a_new_key_without_restarting(stack: Stack) -> None:
+    """When the main server starts again and writes a new key, the connector reads it."""
+    token = stack.tokens_obtain()["access_token"]
+    header = {"Authorization": f"Bearer {token}"}
+    before = stack.keyFile.read_text()
+    routes.connector_key_get.cache_clear()
+    try:
+        routes.connectorKey_write(stack.keyFile.parent.parent)
+        assert stack.keyFile.read_text() != before
+        assert rpc_send(stack, header).status_code == 200
+        assert backdoor(stack, token, before).status_code == 401
+    finally:
+        routes.connector_key_get.cache_clear()
+
+
+def test_a_dead_connector_is_a_502_not_a_hang(stack: Stack) -> None:
+    """With the connector process gone, the forward says so."""
+    token = stack.tokens_obtain()["access_token"]
+    stack.connector.should_exit = True
+    deadline = time.monotonic() + 10.0
+    while stack.connector.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    response = rpc_send(stack, {"Authorization": f"Bearer {token}"})
+    assert response.status_code == 502
+
+
+def test_without_the_connector_setting_nothing_is_served(stack: Stack, monkeypatch) -> None:
+    """Sign-in alone does not open /mcp or the back door."""
+    token = stack.tokens_obtain()["access_token"]
+    key = stack.keyFile.read_text()
+    monkeypatch.setattr(settings_get(), "connectorUrl", None)
+    assert rpc_send(stack, {"Authorization": f"Bearer {token}"}).status_code == 404
+    assert backdoor(stack, token, key).status_code == 404
+    monkeypatch.setattr(settings_get(), "connectorUrl", stack.connectorOrigin)
+    monkeypatch.setattr(settings_get(), "oauthIssuer", None)
+    assert rpc_send(stack, {"Authorization": f"Bearer {token}"}).status_code == 404
+    assert backdoor(stack, token, key).status_code == 404
+
+
+def test_the_key_file_is_private_and_only_written_when_configured(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The key lands in a directory of its own, readable by its owner alone."""
+    monkeypatch.setattr(settings_get(), "connectorUrl", None)
+    assert routes.connectorKey_write(tmp_path) is None
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(settings_get(), "connectorUrl", "http://127.0.0.1:8790")
+    written = routes.connectorKey_write(tmp_path)
+    assert written == tmp_path / "connector" / "key"
+    assert written.stat().st_mode & 0o777 == 0o600
+    assert [item.name for item in written.parent.iterdir()] == ["key"]
+    assert written.read_text() == routes.connector_key_get()
+
+
+def test_the_server_writes_the_key_when_it_starts(tmp_path: Path, monkeypatch) -> None:
+    """Start-up, not the first request, puts the key where the connector looks."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app_create
+
+    monkeypatch.setattr(settings_get(), "connectorUrl", "http://127.0.0.1:8790")
+    monkeypatch.setattr(settings_get(), "musingsBaseDir", tmp_path)
+    with TestClient(app_create()):
+        assert (tmp_path / "connector" / "key").read_text() == routes.connector_key_get()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://127.0.0.1:8790",
+        "http://10.0.0.5:8790",
+        "http://musings.example.org:8790",
+        "http://127.0.0.1",
+        "http://127.0.0.1:8790/mcp",
+        "http://user:pw@127.0.0.1:8790",
+    ],
+)
+def test_the_connector_address_must_be_plain_loopback(value: str) -> None:
+    """The forward carries bearer tokens in clear, so it may not leave the machine."""
+    with pytest.raises(ValueError, match="MUSINGS_CONNECTOR_URL"):
+        MusingsSettings(MUSINGS_TOKEN="x", MUSINGS_CONNECTOR_URL=value)
+
+
+def test_the_connector_address_is_accepted_and_trimmed() -> None:
+    """A loopback origin with a port passes; a trailing slash is dropped."""
+    made = MusingsSettings(MUSINGS_TOKEN="x", MUSINGS_CONNECTOR_URL="http://127.0.0.1:8790/")
+    assert made.connectorUrl == "http://127.0.0.1:8790"
+    assert MusingsSettings(MUSINGS_TOKEN="x", MUSINGS_CONNECTOR_URL="").connectorUrl is None
+
+
+def test_the_connector_will_not_start_beside_the_service_token(monkeypatch, capsys) -> None:
+    """musings-mcp refuses an environment that holds the shell credential."""
+    monkeypatch.setenv("MUSINGS_MCP_ISSUER", "https://musings.example.org")
+    monkeypatch.setenv("MUSINGS_MCP_CORE_URL", "http://127.0.0.1:8888/api/v1")
+    monkeypatch.setenv("MUSINGS_MCP_KEY_FILE", "/tmp/key")
+    monkeypatch.setenv("MUSINGS_TOKEN", TEST_TOKEN)
+    with pytest.raises(SystemExit) as stopped:
+        settings_load()
+    assert stopped.value.code == 2
+    assert "MUSINGS_TOKEN" in capsys.readouterr().err
+    monkeypatch.delenv("MUSINGS_TOKEN")
+    loaded = settings_load()
+    assert loaded.resource == "https://musings.example.org/mcp"
+    assert loaded.port == connector_main.DEFAULT_PORT
+
+
+def test_the_connector_names_what_it_is_missing(monkeypatch, capsys) -> None:
+    """Started with nothing set, it says which settings it needs and stops."""
+    for name in ("MUSINGS_TOKEN", "MUSINGS_MCP_ISSUER", "MUSINGS_MCP_CORE_URL", "MUSINGS_MCP_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        settings_load()
+    assert stopped.value.code == 2
+    said = capsys.readouterr().err
+    for name in ("MUSINGS_MCP_ISSUER", "MUSINGS_MCP_CORE_URL", "MUSINGS_MCP_KEY_FILE"):
+        assert name in said
+
+
+def test_the_connector_reads_no_env_file(tmp_path: Path, monkeypatch) -> None:
+    """A .env beside it, token and all, is not looked at."""
+    (tmp_path / ".env").write_text(
+        "MUSINGS_TOKEN=from-the-file\nMUSINGS_MCP_ISSUER=https://from-the-file.example\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MUSINGS_TOKEN", raising=False)
+    monkeypatch.setenv("MUSINGS_MCP_ISSUER", "https://musings.example.org")
+    monkeypatch.setenv("MUSINGS_MCP_CORE_URL", "http://127.0.0.1:8888/api/v1")
+    monkeypatch.setenv("MUSINGS_MCP_KEY_FILE", "/tmp/key")
+    assert settings_load().issuer == "https://musings.example.org"

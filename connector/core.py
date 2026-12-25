@@ -1,0 +1,290 @@
+"""The connector's client for the main server's connector routes.
+
+Everything the connector does, it does by asking the main server, and
+every question carries two things: the bearer token the assistant sent,
+and the connector key. The token is the authority. The main server
+checks, on each call, that it belongs to a grant issued for the
+connector and holding the scope the call needs. The key only shows the
+call came through this process. This module holds no token between
+calls and makes no decision of its own; a refusal from the main server
+is passed up as it is.
+
+The key is read from its file for each call. The main server writes a
+new key every time it starts, and reading it late means the connector
+keeps working across a restart of the main server without one of its
+own.
+
+Key components:
+    - CoreRefusal: the main server said no, with its status and reason.
+    - CoreUnreachable: the main server could not be asked.
+    - CoreClient: grant lookup, a page of messages, one post.
+
+Typical usage:
+    core = CoreClient("https://musings.example.org:8888/api/v1", Path("/srv/musings/connector/key"))
+    grant = await core.grant_get(token)
+    page = await core.messages_list(token, afterId=None, limit=50)
+
+Dependencies:
+    httpx and the wire models of ``app.models``. The main server must be
+    reachable at the given address; for ``https`` its certificate is
+    verified, against ``caFile`` when one is named.
+"""
+
+from __future__ import annotations
+
+import ssl
+from pathlib import Path
+from typing import TypeVar
+
+import httpx
+from pydantic import ValidationError
+
+from app.core.config import CONNECTOR_KEY_HEADER
+from app.models.connector import ConnectorGrant, MessagePage
+from app.models.message import Message
+
+CORE_TIMEOUT_SECONDS: float = 15.0
+ModelT = TypeVar("ModelT", ConnectorGrant, MessagePage, Message)
+HTTP_ERROR_FLOOR: int = 400
+
+
+class CoreRefusal(Exception):
+    """The main server refused a call.
+
+    Attributes:
+        statusCode: The HTTP status it answered with.
+        reason: Its explanation, fit to show a caller.
+
+    Example:
+        >>> CoreRefusal(403, "This grant may not post.").statusCode
+        403
+    """
+
+    def __init__(self, statusCode: int, reason: str) -> None:
+        """Record the refusal.
+
+        Args:
+            statusCode: The HTTP status of the answer.
+            reason: The main server's explanation.
+        """
+        super().__init__(reason)
+        self.statusCode: int = statusCode
+        self.reason: str = reason
+
+
+class CoreUnreachable(Exception):
+    """The main server could not be asked, or did not answer sensibly.
+
+    Example:
+        >>> str(CoreUnreachable("The room is not answering."))
+        'The room is not answering.'
+    """
+
+
+class CoreClient:
+    """Asks the main server to check a token and act for it.
+
+    Attributes:
+        baseUrl: The main server's API address, including ``/api/v1``.
+        keyFile: Where the main server writes the connector key.
+
+    Example:
+        >>> core = CoreClient("http://127.0.0.1:8888/api/v1", Path("/tmp/key"))
+        >>> core.baseUrl
+        'http://127.0.0.1:8888/api/v1'
+    """
+
+    def __init__(self, baseUrl: str, keyFile: Path, caFile: Path | None = None) -> None:
+        """Prepare the client. Nothing is sent until a call is made.
+
+        Args:
+            baseUrl: The main server's API address, including ``/api/v1``.
+            keyFile: Where the main server writes the connector key.
+            caFile: PEM authority to verify an ``https`` main server
+                against, or None for the system trust store.
+        """
+        self.baseUrl: str = baseUrl.rstrip("/")
+        self.keyFile: Path = keyFile
+        verify: ssl.SSLContext | bool = (
+            ssl.create_default_context(cafile=str(caFile)) if caFile is not None else True
+        )
+        # The address is this installation's own server, so no proxy from the
+        # environment applies, and a redirect would only ever be a mistake.
+        self._client: httpx.AsyncClient = httpx.AsyncClient(
+            timeout=CORE_TIMEOUT_SECONDS, verify=verify, trust_env=False, follow_redirects=False
+        )
+
+    def _key_read(self) -> str:
+        """Read the connector key of the main server's current run.
+
+        Returns:
+            The key.
+
+        Raises:
+            CoreUnreachable: When the key file is missing or unreadable.
+        """
+        try:
+            return self.keyFile.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise CoreUnreachable("The connector key is not readable.") from error
+
+    async def _request_send(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        params: dict[str, str] | None = None,
+        body: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Send one call to the main server and refuse on its refusal.
+
+        Args:
+            method: HTTP method.
+            path: Route under ``/connector``.
+            token: The assistant's bearer token, passed on unchanged.
+            params: Query parameters, if any.
+            body: JSON body, if any.
+
+        Returns:
+            The successful answer.
+
+        Raises:
+            CoreRefusal: When the main server answers with an error status.
+            CoreUnreachable: When it cannot be reached, or the key file
+                cannot be read.
+        """
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {token}",
+            CONNECTOR_KEY_HEADER: self._key_read(),
+        }
+        try:
+            response: httpx.Response = await self._client.request(
+                method,
+                f"{self.baseUrl}/connector{path}",
+                headers=headers,
+                params=params,
+                json=body,
+            )
+        except httpx.HTTPError as error:
+            raise CoreUnreachable("The room is not answering.") from error
+        if response.status_code >= HTTP_ERROR_FLOOR:
+            raise CoreRefusal(response.status_code, _reason_read(response))
+        return response
+
+    async def grant_get(self, token: str) -> ConnectorGrant:
+        """Ask who a token is.
+
+        Args:
+            token: The assistant's bearer token.
+
+        Returns:
+            The grant the token belongs to.
+
+        Raises:
+            CoreRefusal: 401 when the token is not a live connector grant's.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> grant = await core.grant_get(token)  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send("GET", "/grant", token)
+        return _answer_parse(ConnectorGrant, response)
+
+    async def messages_list(self, token: str, afterId: str | None, limit: int) -> MessagePage:
+        """Read a page of the room, oldest first.
+
+        Args:
+            token: The assistant's bearer token.
+            afterId: Return only messages after the one with this id.
+            limit: The most messages to return.
+
+        Returns:
+            The page.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without the read scope,
+                422 for a limit out of range.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> page = await core.messages_list(token, None, 50)  # doctest: +SKIP
+        """
+        params: dict[str, str] = {"limit": str(limit)}
+        if afterId is not None:
+            params["after_id"] = afterId
+        response: httpx.Response = await self._request_send(
+            "GET", "/messages", token, params=params
+        )
+        return _answer_parse(MessagePage, response)
+
+    async def message_post(self, token: str, content: str) -> Message:
+        """Post one line to the room as the token's agent.
+
+        Args:
+            token: The assistant's bearer token.
+            content: The line.
+
+        Returns:
+            The stored message.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without the post scope,
+                422 for a line that is empty or too long.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> message = await core.message_post(token, "gemini here")  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send(
+            "POST", "/messages", token, body={"content": content}
+        )
+        return _answer_parse(Message, response)
+
+    async def client_close(self) -> None:
+        """Close the connection pool.
+
+        Example:
+            >>> await core.client_close()  # doctest: +SKIP
+        """
+        await self._client.aclose()
+
+
+def _reason_read(response: httpx.Response) -> str:
+    """Take the main server's explanation out of an error answer.
+
+    Args:
+        response: An answer with an error status.
+
+    Returns:
+        The ``detail`` text when the answer has one, else a plain
+        sentence naming the status.
+    """
+    try:
+        detail: object = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, str) and detail:
+        return detail
+    return f"The room refused the request (status {response.status_code})."
+
+
+def _answer_parse(model: type[ModelT], response: httpx.Response) -> ModelT:
+    """Validate a successful answer into its model.
+
+    Args:
+        model: The model the route answers with.
+        response: The answer.
+
+    Returns:
+        The validated model.
+
+    Raises:
+        CoreUnreachable: When the body is not what the route promises,
+            which means something other than the main server answered.
+    """
+    try:
+        return model.model_validate_json(response.content)
+    except ValidationError as error:
+        raise CoreUnreachable(
+            "The room gave an answer the connector does not understand."
+        ) from error

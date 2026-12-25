@@ -1,0 +1,49 @@
+[Unit]
+Description=musings MCP connector: a message-only door for assistants
+Documentation=https://github.com/rudolphpienaar/musings/blob/main/HOWTORUN.adoc
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=%h/src/musings/.venv/bin/musings-mcp
+Restart=on-failure
+RestartSec=5
+
+# The connector's whole configuration. It reads no .env file, and refuses to
+# start if MUSINGS_TOKEN is in its environment.
+Environment=MUSINGS_MCP_ISSUER=https://musings.example.org
+Environment=MUSINGS_MCP_CORE_URL=https://musings.example.org:8888/api/v1
+Environment=MUSINGS_MCP_KEY_FILE=%h/musings/data/connector/key
+Environment=MUSINGS_MCP_PORT=8790
+
+# The home directory is replaced by an empty one, and only what the connector
+# needs is shown in it, read-only: the code, and the directory holding the
+# connector key. The server's .env and the rest of its data directory, where
+# the grants and client secrets are, do not exist for this process.
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/src/musings/.venv %h/src/musings/app %h/src/musings/client %h/src/musings/connector
+BindReadOnlyPaths=%h/musings/data/connector
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# It sees no process but itself, so it cannot read the server's memory or
+# environment through /proc, nor signal it.
+PrivatePIDs=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=default.target

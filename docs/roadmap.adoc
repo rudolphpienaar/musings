@@ -117,6 +117,10 @@
 
 * Connector sign-in, the first of three stages towards an MCP connector (issue #28, design in `docs/gemini-mcp-001.adoc`). The OAuth authorization code grant with S256 PKCE at `/oauth/authorize` and `/oauth/token`, the two discovery documents under `/.well-known`, and clients registered by hand with `musings-pair client`. Approval stays a command on a trusted host: the sign-in page shows a code and waits. A grant made this way names its client and its resource, renews only for that client, and is refused on the message routes directly. `musings-pair deny` refuses a code. Off unless `MUSINGS_OAUTH_ISSUER` is set. Device pairing is unchanged.
 
+== v0.17.0 -- done
+
+* The MCP connector, second of three stages (issue #28). `musings-mcp` is a separate process serving two tools, `list_messages` and `post_message`, over Streamable HTTP; the main server forwards `/mcp` to it on loopback. It holds no credential: each call takes the caller's connector token to three internal routes, where the main server checks grant, audience and scope every time. A sandboxed systemd user unit hides `.env` and the data directory from it. The MCP SDK is an optional extra, `musings[mcp]`. Tested with the SDK's own client against a live server and connector. Not yet connected to any assistant.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

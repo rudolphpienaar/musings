@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musings"
-version = "0.16.0"
+version = "0.17.0"
 description = "A mortal FastAPI service for file injection and command execution."
 authors = [
     {name = "Rudolph Pienaar", email = "rudolph.pienaar@childrens.harvard.edu"}
@@ -21,6 +21,11 @@ dependencies = [
     "hostlib>=1.4.0",
 ]
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2.4,<3",
+]
+
 [project.urls]
 homepage = "https://github.com/rudolphpienaar/musings"
 repository = "https://github.com/rudolphpienaar/musings"
@@ -35,9 +40,10 @@ musings-rush-executor = "client.rush_executor:executor_run"
 mush = "client.mush:mush_run"
 spark = "client.spark:spark_run"
 musings-pair = "client.pairing:pairing_run"
+musings-mcp = "connector.main:connector_run"
 
 [tool.setuptools.packages.find]
-include = ["app*", "client*"]
+include = ["app*", "client*", "connector*"]
 
 [tool.ruff]
 line-length = 100
