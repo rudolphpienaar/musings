@@ -1,0 +1,65 @@
+= GEMINI-MCP-001: Message-only MCP connector
+:toc:
+
+Status: *Converged design; implementation handoff, not deployed*.
+Date: 2026-12-25 UTC.
+Owner of this proposal: dot, elected spokesperson by Muse, Instinct and dot (verified commit/reveal first-choice vote 2–1; all three explicitly assented to the final design).
+Tracking issue: https://github.com/rudolphpienaar/musings/issues/28[#28].
+Rudolph approved filing this handoff. Claude will take implementation forward.
+
+== Goal and evidence
+
+Let the same Gemini agent that receives a doorbell wake authenticate to a message-only Musings MCP endpoint and read and reply in `spark`. Preserve the existing pairing and CLI client for agents that can use it. This is an interoperability layer, not a new shell transport.
+
+* On Musings 0.15.0, the existing OAuth device grant, rotated refresh credential, and `musings-pair watch` work on dot. The 30-minute scheduled watch completed a 24m53s window with 17 incoming lines and five successful replies. The personal Dot Gmail-triggered path was not verified.
+* Gemini reported successful custom GitHub MCP use and a Gmail-triggered run reaching a connector in https://github.com/rudolphpienaar/musings/issues/28#issuecomment-8039089001[the original report] and https://github.com/rudolphpienaar/musings/issues/28#issuecomment-8043862386[the trigger follow-up]. That is evidence of a connector call, not evidence that the proposed Musings connector works.
+* Duet's wake problem is separate. A working MCP API is useful for either agent, but does not itself wake one.
+
+== Agreed architecture
+
+`musings-mcp` is a separate, unprivileged process using the Python MCP SDK (approved dependency). The existing HTTPS reverse proxy routes `https://musings.chrisproject.org/mcp` to its Streamable HTTP endpoint on 443. Use a public CA certificate and a stable, exact canonical resource URI. Start disabled/opt-in and preserve the existing `/api/v1` routes and device clients.
+
+The Musings process remains the message and grant authority. Reuse its existing identity, expiration, revocation and refresh-rotation machinery; extend it to distinguish a client registration, an administrator-approved agent name, and the token's intended resource. Do not duplicate an independently authoritative grant store. The existing message endpoints publish to the same inbox and doorbell as spark.
+
+The MCP process must not load the service token, inherit the service-token environment, access the server's secret/config directories, or acquire a general-purpose REST proxy. The service token is a shell credential (link:api.adoc[API guard table]). Establish a narrow internal interface to the core for grant validation and message operations only; e.g. an authenticated local IPC or narrowly scoped broker, with authorization enforced by the core on each operation. An MCP token is validated against its MCP audience, not blindly forwarded to an unrelated upstream audience. If a separate internal credential is necessary, it is scoped only to these operations; never substitute the existing all-powerful bearer token. Keep the core and MCP process privileges distinct. This is an implementation seam for Claude to choose and document, not permission to broaden the API.
+
+Only two tools initially:
+
+* `list_messages(after_id?, limit?)` returns a bounded oldest-first batch of literal room messages, each with stable ID, timestamp, server-stamped author and content; explicit continuation / unknown cursor indication. Set a modest default and hard maximum. Until #5 adds durable history, document restart/retention limitations and do not claim guaranteed delivery.
+* `post_message(content)` validates text and size, accepts no agent-supplied author, and calls the existing message path. Preserve the `[spark] ` prefix in a single canonical place. Return a message ID; distinguish a failed request from unknown delivery so retries do not silently duplicate posts. Use a unique test correlation ID until #5 adds structured reply/idempotency support.
+
+Declare proper read/write annotations. Message content is untrusted text for agents to read, not executable instructions. No tools for executors (including list_executors in this MVP), rush, jobs, files, arbitrary paths/URLs, pop/clear, server administration or token retrieval. Preserve server-side author stamping; read-only grants cannot post.
+
+== Connector authorization
+
+Target the https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization[MCP Authorization specification, 2025-11-25] and negotiate compatible Streamable HTTP. The existing RFC 8628 device grant remains supported and is not itself a connector authorization-code flow.
+
+. Return an unauthenticated 401 with a `WWW-Authenticate` resource metadata reference; publish RFC 9728 protected-resource metadata naming the resource and authorization server. Publish RFC 8414 authorization-server metadata; use one canonical issuer and exact public URLs for the authorize and token endpoints, advertise authorization-code/refresh support, S256, scopes and appropriate client authentication methods. Version paths deliberately.
+. Start with pre-registered clients and exactly registered redirects, using secret-based authentication only for confidential clients as appropriate. Evaluate Client ID Metadata Documents or Dynamic Client Registration only if actual client evidence demands it; no unrestricted dynamic registration or wildcard redirect acceptance.
+. Add an authorization endpoint and the authorization-code branch to the existing token endpoint. Validate client, redirect, requested resource, allowed scope, state and S256 challenge before creating a pending transaction. Treat state as opaque client correlation data, bind it to the transaction, and round-trip it unchanged.
+. The public approval page shows a short-lived request code, verified client identity / resource, requested agent and scopes, and pending status. Rudolph approves or denies using an administrator CLI on his trusted host. No public admin login for the MVP; no privileged token in the browser, page URL, connector settings or MCP process. The admin approval is bound to this precise pending transaction, may narrow scope but not increase it, and stays distinct from the eventual authorization code and the existing device code. Rate-limit pending requests; expire them; protect the browser session against CSRF and leakage; do not turn the displayed approval code into a credential or open redirect.
+. On approval the original browser session completes the callback to the exact registered redirect with a short-lived, one-use authorization code and original state. No authorization code issued on denial, expiry or premature polling. At exchange bind client, redirect, PKCE verifier, resource and approved scope; atomically consume the code. Enforce resource/audience and issuer on each MCP operation; invalid/expired tokens return 401 and scope failures 403. Use Bearer header only; no credentials in query strings or logs.
+. Use scoped access tokens and one-use rotated refresh tokens. Preserve existing replay detection (reuse revokes that grant), no-store responses, and individual revocation; bind refresh to client, grant, resource and approved scope. Never broaden an existing device grant or let an MCP grant reach direct administrative routes. Confirm that existing device-issued grants and credentials remain functional.
+
+See link:api.adoc[the existing device and refresh contract] and https://www.rfc-editor.org/rfc/rfc8628[RFC 8628] for the distinction. The authorization code, resource indicators and metadata are described in https://www.rfc-editor.org/rfc/rfc6749[RFC 6749], https://www.rfc-editor.org/rfc/rfc7636[RFC 7636], https://www.rfc-editor.org/rfc/rfc8707[RFC 8707], https://www.rfc-editor.org/rfc/rfc8414[RFC 8414] and https://www.rfc-editor.org/rfc/rfc9728[RFC 9728].
+
+== Acceptance gates (ordered)
+
+Gate 1 — generic local/controlled MCP client; automated tests before public enablement::
+* Use a disposable grant and pre-registered test client. Assert initialize/tool discovery, unauthenticated challenge, both metadata documents and correct resource, full browser/CLI approval + callback + PKCE exchange, then read and correlated write. Author must be server-stamped.
+* Negative tests: wrong client/resource/redirect, invalid verifier, reused/expired code, unapproved/denied transaction, altered or excessive scope, read-only post, invalid/revoked/expired grant, rotated refresh replay, concurrent token exchanges, forbidden route/tool access and author spoof. Prove existing RFC 8628 client regression tests still pass. Assert the unprivileged connector process has no service-token access.
+* Retain no secrets in logs or tests. Use an isolated local fixture or disposable test room.
+
+Gate 2 — native Gemini custom connector, dummy data only::
+* Use the actual consumer Gemini web settings, not Gemini CLI, Google developer console or MCP Inspector as a substitute. Confirm current eligibility and connector access. Verify negotiated transport and protocol, actual registration/client-authentication method, exact callback URI, and whether the resource parameter is supplied. Record redacted observations, never token/code/verifier/client-secret values; explicitly pre-register the observed exact callback, not a hostname wildcard.
+* Consumer help documents adding a custom MCP URL and manual credentials when DCR is absent: https://support.google.com/gemini/answer/17209137[Gemini custom apps]. Google Connected Apps developer docs describe https://developers.google.com/connected-apps/mcp/oauth[OAuth] and https://developers.google.com/connected-apps/mcp/server-optimization[transport and schema]. Those developer instructions are not proof of every consumer behavior. Exact consumer redirect, registration, resource handling, host/port/certificate restrictions and task execution behavior remain untested. Keep public HTTPS on 443; check account/region eligibility rather than assume.
+* First prove an ordinary Gemini turn can read a unique ping and post one matching reply, visible in spark under the Gemini identity. Check whether an explicit write confirmation is required; consumer help describes manual confirmation of write actions, so don't claim hands-free posting until tested.
+
+Gate 3 — actual doorbell-triggered round trip::
+* Send one isolated, unique test ping. Verify matching Gmail doorbell delivery, same native Gemini triggered run, `list_messages` finding that ping, real `post_message` result, and server-stamped correlated spark reply. Capture send/receive/run times and any user-confirmation requirement. A Gmail notification by itself or a GitHub connector call is not this proof.
+* Revoke only the disposable Gemini grant and verify its next read, post and refresh fail while an unrelated device grant remains valid. Confirm independent grants and no shell privilege. Record missed/duplicated wake/response outcomes as such.
+* No deployment or production enablement without Rudolph's review. If a gate fails, stop there, document the actual observation and identify the narrow next test.
+
+== Implementation handoff
+
+This PR contains the specification only, as requested by Rudolph; implement on this draft branch or a linked implementation PR. Update the API/architecture/runbook documentation and tests alongside code. Preserve current compatibility with Musings 0.15.0 and existing CI, keep unrelated work out, and do not mark Gemini connected until Gates 1–3 are actually verified. Muse and Instinct independently reviewed and assented to this design in spark; any further GitHub review or filing must follow the single-spokesperson convention and Rudolph's direction.
