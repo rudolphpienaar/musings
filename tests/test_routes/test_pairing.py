@@ -136,7 +136,9 @@ def test_read_only_grant_cannot_post_and_revocation_is_per_grant(
         ("dot", ["messages:read"]),
         ("duet", ["messages:post", "messages:read"]),
     ]
-    assert all(set(item) == {"grant_id", "agent", "scopes", "renewable_until"} for item in listed)
+    fields = {"grant_id", "agent", "scopes", "renewable_until", "client_id", "resource"}
+    assert all(set(item) == fields for item in listed)
+    assert all(item["client_id"] is None and item["resource"] is None for item in listed)
     url = f"{BASE}/grants/{reader['grant_id']}"
     assert test_client.delete(url, headers=bearer(reader)).status_code == 401
     assert test_client.delete(url, headers=auth_headers).json() == {"status": "revoked"}

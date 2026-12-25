@@ -8,6 +8,11 @@ service token. The agent polls ``/oauth/token`` and collects its
 tokens, once. After that it renews by itself at the same endpoint with
 the refresh grant (Hardt, 2012, RFC 6749, section 6).
 
+A connector signs in through a browser instead (see ``authorize``), and
+brings the authorization code it was given to the same ``/oauth/token``
+endpoint. A connector is a registered client; the administrator
+registers it through ``/pairing/clients``.
+
 The two ``/oauth`` endpoints speak the standard wire format: form
 encoded requests, the standard JSON answers and error codes. That is
 deliberate. A browser sign-in for connectors can later be put in front
@@ -27,7 +32,8 @@ Key components:
     - device_authorize: ``POST /oauth/device_authorization``.
     - device_page: ``GET /oauth/device``, the ``verification_uri``.
     - token_issue: ``POST /oauth/token``, device code and refresh grants.
-    - pairing_approve: ``POST /pairing/approve``, service token.
+    - pairing_approve, pairing_deny: ``POST /pairing/approve`` and ``/pairing/deny``, service token.
+    - client_register, clients_list, client_remove: ``/pairing/clients``, service token.
     - grants_list: ``GET /pairing/grants``, service token.
     - grant_revoke: ``DELETE /pairing/grants/{grantId}``, service token.
 
@@ -44,7 +50,9 @@ Dependencies:
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs
+import base64
+import binascii
+from urllib.parse import parse_qs, unquote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -53,8 +61,13 @@ from pydantic import ValidationError
 from app.core.config import settings_get
 from app.core.security import token_verify
 from app.models.pairing import (
+    REDIRECT_MAX_LENGTH,
+    ClientCreate,
+    ClientCreated,
+    ClientInfo,
     OAuthError,
     PairApproval,
+    PairDenial,
     PairGrant,
     PairPoll,
     PairRefresh,
@@ -64,10 +77,21 @@ from app.models.pairing import (
     PairTokens,
 )
 from app.services import pairing_store
+from app.services.oauth_clients import (
+    ClientCredentials,
+    ClientError,
+    ClientLimitError,
+    ClientRegistry,
+    ClientUnknownError,
+    OAuthClient,
+    client_registry_get,
+)
 from app.services.pairing_store import (
+    CodeInvalidError,
     Grant,
     PairingApprovedError,
     PairingBusyError,
+    PairingDeniedError,
     PairingMismatchError,
     PairingStore,
     PairingUnknownError,
@@ -82,6 +106,11 @@ FORM_MEDIA_TYPE: str = "application/x-www-form-urlencoded"
 FORM_MAX_BYTES: int = 4096
 GRANT_DEVICE_CODE: str = "urn:ietf:params:oauth:grant-type:device_code"
 GRANT_REFRESH: str = "refresh_token"
+GRANT_CODE: str = "authorization_code"
+SECRET_FIELD_MAX_LENGTH: int = 128
+BASIC_PREFIX: str = "basic "
+VERIFIER_MIN_LENGTH: int = 43
+VERIFIER_MAX_LENGTH: int = 128
 NO_STORE_HEADERS: dict[str, str] = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 DEVICE_PAGE_TEXT: str = (
     "musings device pairing\n\n"
@@ -94,6 +123,10 @@ DEVICE_PAGE_TEXT: str = (
 
 class FormError(Exception):
     """A request body that is not the form the endpoint takes."""
+
+
+class ClientAuthError(Exception):
+    """A caller at the token endpoint that did not prove which client it is."""
 
 
 def pairing_checkIsEnabled() -> None:
@@ -166,6 +199,54 @@ async def _form_read(request: Request) -> dict[str, str]:
     return {name: values[0] for name, values in fields.items()}
 
 
+def _client_identify(
+    request: Request, form: dict[str, str], registry: ClientRegistry, isRequired: bool
+) -> OAuthClient | None:
+    """Work out which registered client is calling the token endpoint.
+
+    A client proves itself with HTTP Basic or with ``client_id`` and
+    ``client_secret`` in the form (RFC 6749, section 2.3.1). A public
+    client sends ``client_id`` alone. A paired device is not a
+    registered client: it sends no credentials, or an agent name the
+    registry does not know, and is then no client at all.
+
+    Args:
+        request: The token request, for its ``Authorization`` header.
+        form: The request's form fields.
+        registry: Client registry.
+        isRequired: Whether the grant can only be used by a registered client.
+
+    Returns:
+        The authenticated client, or None for a caller that is not a
+        registered client when one is not required.
+
+    Raises:
+        ClientAuthError: When credentials are malformed or wrong, or a
+            client is required and none is named.
+    """
+    clientId: str = form.get("client_id", "")
+    secret: str | None = form.get("client_secret")
+    header: str = request.headers.get("authorization", "")
+    isBasic: bool = header.lower().startswith(BASIC_PREFIX)
+    if isBasic:
+        try:
+            decoded: str = base64.b64decode(header[len(BASIC_PREFIX) :], validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError) as error:
+            raise ClientAuthError("Malformed Basic credentials.") from error
+        name, separator, password = decoded.partition(":")
+        if not separator or (clientId and clientId != unquote_plus(name)):
+            raise ClientAuthError("Malformed Basic credentials.")
+        clientId, secret = unquote_plus(name), unquote_plus(password)
+    try:
+        return registry.client_authenticate(clientId, secret)
+    except ClientUnknownError as error:
+        if isRequired or isBasic or secret is not None:
+            raise ClientAuthError("Client authentication failed.") from error
+        return None
+    except ClientError as error:
+        raise ClientAuthError("Client authentication failed.") from error
+
+
 def _tokens_render(tokens: TokenSet) -> PairTokens:
     """Shape a token set as the wire answer.
 
@@ -184,6 +265,24 @@ def _tokens_render(tokens: TokenSet) -> PairTokens:
         scope=" ".join(grant.scopes),
         agent=grant.agent,
         grantId=grant.grantId,
+    )
+
+
+def _client_render(client: OAuthClient) -> ClientInfo:
+    """Shape a registered client as the administrator sees it.
+
+    Args:
+        client: The stored registration.
+
+    Returns:
+        The client without its secret digest.
+    """
+    return ClientInfo(
+        clientId=client.clientId,
+        agent=client.agent,
+        redirectUris=client.redirectUris,
+        isPublic=client.isPublic,
+        createdAt=client.createdAt,
     )
 
 
@@ -260,32 +359,40 @@ def device_page() -> str:
 @router.post(
     "/oauth/token",
     response_model=PairTokens,
-    responses={400: {"model": OAuthError}},
+    responses={400: {"model": OAuthError}, 401: {"model": OAuthError}},
 )
 async def token_issue(
     request: Request,
     response: Response,
     store: PairingStore = Depends(pairing_store_get),
+    registry: ClientRegistry = Depends(client_registry_get),
 ) -> PairTokens | JSONResponse:
-    """Device: collect tokens for an approved pairing, or renew them.
+    """Collect tokens for an approved pairing or sign-in, or renew them.
 
-    The form's ``grant_type`` selects one of two grants. The device code
-    grant (RFC 8628 section 3.4) takes ``device_code``. The refresh grant
-    (RFC 6749 section 6) takes ``refresh_token``.
+    The form's ``grant_type`` selects one of three grants. The device
+    code grant (RFC 8628 section 3.4) takes ``device_code``. The
+    authorization code grant (RFC 6749 section 4.1.3) takes ``code``,
+    ``redirect_uri`` and the PKCE ``code_verifier``, from a registered
+    client that proves itself. The refresh grant (RFC 6749 section 6)
+    takes ``refresh_token``, and for a grant given to a registered
+    client, that client's proof as well.
 
     Args:
         request: The form-encoded request.
         response: The response, to forbid caching.
         store: Pairing store.
+        registry: Client registry.
 
     Returns:
         New access and refresh tokens; or an OAuth error with status 400.
         While polling: ``authorization_pending`` until approved,
-        ``slow_down`` when polled too soon, ``expired_token`` once the
-        request has lapsed or been collected. On renewal:
-        ``invalid_grant`` when the refresh token is unknown, expired,
-        revoked or was used before. Otherwise ``invalid_request`` or
-        ``unsupported_grant_type``.
+        ``slow_down`` when polled too soon, ``access_denied`` when the
+        administrator refused, ``expired_token`` once the request has
+        lapsed or been collected. ``invalid_grant`` for an authorization
+        code or refresh token that is unknown, expired, used before, or
+        does not fit the request. ``invalid_client`` with status 401
+        when a client fails to prove itself. Otherwise
+        ``invalid_request`` or ``unsupported_grant_type``.
     """
     _response_seal(response)
     try:
@@ -295,11 +402,25 @@ async def token_issue(
     grantType: str = form.get("grant_type", "")
     if grantType == GRANT_DEVICE_CODE:
         return _deviceCode_redeem(form, store)
+    if grantType not in (GRANT_CODE, GRANT_REFRESH):
+        if not grantType:
+            return _error_render("invalid_request", "grant_type is required.")
+        return _error_render(
+            "unsupported_grant_type", "Only the device code, authorization code and refresh grants."
+        )
+    try:
+        client: OAuthClient | None = _client_identify(
+            request, form, registry, isRequired=grantType == GRANT_CODE
+        )
+    except ClientAuthError as error:
+        refused: JSONResponse = _error_render(
+            "invalid_client", str(error), status.HTTP_401_UNAUTHORIZED
+        )
+        refused.headers["WWW-Authenticate"] = 'Basic realm="musings"'
+        return refused
     if grantType == GRANT_REFRESH:
-        return _refreshToken_redeem(form, store)
-    if not grantType:
-        return _error_render("invalid_request", "grant_type is required.")
-    return _error_render("unsupported_grant_type", "Only the device code and refresh grants.")
+        return _refreshToken_redeem(form, store, client)
+    return _authorizationCode_redeem(form, store, client)
 
 
 def _deviceCode_redeem(form: dict[str, str], store: PairingStore) -> PairTokens | JSONResponse:
@@ -321,6 +442,8 @@ def _deviceCode_redeem(form: dict[str, str], store: PairingStore) -> PairTokens 
         tokens: TokenSet | None = store.pairing_redeem(poll.deviceCode)
     except PairingUnknownError as error:
         return _error_render("expired_token", str(error))
+    except PairingDeniedError as error:
+        return _error_render("access_denied", str(error))
     except PairingBusyError as error:
         return _error_render("slow_down", str(error))
     if tokens is None:
@@ -328,22 +451,72 @@ def _deviceCode_redeem(form: dict[str, str], store: PairingStore) -> PairTokens 
     return _tokens_render(tokens)
 
 
-def _refreshToken_redeem(form: dict[str, str], store: PairingStore) -> PairTokens | JSONResponse:
+def _authorizationCode_redeem(
+    form: dict[str, str], store: PairingStore, client: OAuthClient | None
+) -> PairTokens | JSONResponse:
+    """Answer the authorization code grant.
+
+    Args:
+        form: The request's form fields.
+        store: Pairing store.
+        client: The authenticated client; the grant requires one.
+
+    Returns:
+        The tokens, or ``invalid_grant`` when the code is unknown,
+        expired, used before, or bound to another client, redirect
+        address, verifier or resource.
+    """
+    code: str = form.get("code", "")
+    redirectUri: str = form.get("redirect_uri", "")
+    verifier: str = form.get("code_verifier", "")
+    isWellFormed: bool = (
+        client is not None
+        and 0 < len(code) <= SECRET_FIELD_MAX_LENGTH
+        and 0 < len(redirectUri) <= REDIRECT_MAX_LENGTH
+        and VERIFIER_MIN_LENGTH <= len(verifier) <= VERIFIER_MAX_LENGTH
+        and verifier.isascii()
+    )
+    if client is None or not isWellFormed:
+        return _error_render(
+            "invalid_request", "code, redirect_uri and code_verifier are required."
+        )
+    try:
+        tokens: TokenSet = store.code_redeem(
+            code, client.clientId, redirectUri, verifier, form.get("resource")
+        )
+    except CodeInvalidError as error:
+        return _error_render("invalid_grant", str(error))
+    except PairingBusyError as error:
+        return _error_render(
+            "temporarily_unavailable", str(error), status.HTTP_429_TOO_MANY_REQUESTS
+        )
+    return _tokens_render(tokens)
+
+
+def _refreshToken_redeem(
+    form: dict[str, str], store: PairingStore, client: OAuthClient | None
+) -> PairTokens | JSONResponse:
     """Answer the refresh grant.
 
     Args:
         form: The request's form fields.
         store: Pairing store.
+        client: The authenticated client, or None for a paired device.
 
     Returns:
-        New tokens, or ``invalid_grant`` when the refresh token is dead.
+        New tokens, or ``invalid_grant`` when the refresh token is dead
+        or belongs to another client.
     """
     try:
         renewal: PairRefresh = PairRefresh(refreshToken=form.get("refresh_token", ""))
     except ValidationError:
         return _error_render("invalid_request", "refresh_token is missing or malformed.")
     try:
-        return _tokens_render(store.tokens_refresh(renewal.refreshToken))
+        return _tokens_render(
+            store.tokens_refresh(
+                renewal.refreshToken, None if client is None else client.clientId
+            )
+        )
     except TokenInvalidError as error:
         return _error_render("invalid_grant", str(error))
 
@@ -405,6 +578,8 @@ def grants_list(
             agent=grant.agent,
             scopes=grant.scopes,
             renewableUntil=grant.refreshExpires,
+            clientId=grant.clientId,
+            resource=grant.resource,
         )
         for grant in store.grants_list()
     ]
@@ -437,3 +612,120 @@ def grant_revoke(
     except PairingUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     return PairStatus(status="revoked")
+
+
+@router.post("/pairing/deny", response_model=PairStatus)
+def pairing_deny(
+    payload: PairDenial,
+    response: Response,
+    store: PairingStore = Depends(pairing_store_get),
+    _token: str = Depends(token_verify),
+) -> PairStatus:
+    """Administrator: refuse the request a device or sign-in page is showing the code for.
+
+    Args:
+        payload: The code.
+        response: The response, to forbid caching.
+        store: Pairing store.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        ``denied``.
+
+    Raises:
+        HTTPException: 404 for an unknown or lapsed code.
+    """
+    _response_seal(response)
+    try:
+        store.pairing_deny(payload.userCode)
+    except PairingUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    return PairStatus(status="denied")
+
+
+@router.post(
+    "/pairing/clients", response_model=ClientCreated, status_code=status.HTTP_201_CREATED
+)
+def client_register(
+    payload: ClientCreate,
+    response: Response,
+    registry: ClientRegistry = Depends(client_registry_get),
+    _token: str = Depends(token_verify),
+) -> ClientCreated:
+    """Administrator: register a connector as an OAuth client.
+
+    Args:
+        payload: The agent name, the redirect addresses, and whether the
+            client is public.
+        response: The response, to forbid caching.
+        registry: Client registry.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        The registration with its ``client_id`` and, for a confidential
+        client, the ``client_secret``, which is not stored and cannot be
+        shown again.
+
+    Raises:
+        HTTPException: 409 when the registry is full.
+    """
+    _response_seal(response)
+    try:
+        made: ClientCredentials = registry.client_register(
+            payload.agent, payload.redirectUris, payload.isPublic
+        )
+    except ClientLimitError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    return ClientCreated(**_client_render(made.client).model_dump(), clientSecret=made.secret)
+
+
+@router.get("/pairing/clients", response_model=list[ClientInfo])
+def clients_list(
+    response: Response,
+    registry: ClientRegistry = Depends(client_registry_get),
+    _token: str = Depends(token_verify),
+) -> list[ClientInfo]:
+    """Administrator: list the registered clients.
+
+    Args:
+        response: The response, to forbid caching.
+        registry: Client registry.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        One entry per client, oldest first. Empty when none is registered.
+    """
+    _response_seal(response)
+    return [_client_render(client) for client in registry.clients_list()]
+
+
+@router.delete("/pairing/clients/{clientId}", response_model=PairStatus)
+def client_remove(
+    clientId: str,
+    response: Response,
+    registry: ClientRegistry = Depends(client_registry_get),
+    store: PairingStore = Depends(pairing_store_get),
+    _token: str = Depends(token_verify),
+) -> PairStatus:
+    """Administrator: remove a client and revoke every grant given to it.
+
+    Args:
+        clientId: The client's identifier.
+        response: The response, to forbid caching.
+        registry: Client registry.
+        store: Pairing store.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        ``removed``.
+
+    Raises:
+        HTTPException: 404 when no such client is registered.
+    """
+    _response_seal(response)
+    try:
+        registry.client_remove(clientId)
+    except ClientUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    store.grants_revokeByClient(clientId)
+    return PairStatus(status="removed")

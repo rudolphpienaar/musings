@@ -61,8 +61,10 @@ from fastapi import FastAPI
 
 from app import __version__
 from app.api.v1.router import api_router
+from app.api.v1.routes.authorize import wellKnown_register
 from app.api.v1.routes.system import health_get
 from app.core.config import (
+    API_PREFIX,
     LOOPBACK_HOSTS,
     DoorbellConfigError,
     TlsConfigError,
@@ -254,8 +256,9 @@ def app_create() -> FastAPI:
     # Read once, here: the checkout can move to another commit while the
     # process keeps serving the code it loaded at start.
     app.state.revision = revision_read()
-    app.include_router(api_router, prefix="/api/v1")
+    app.include_router(api_router, prefix=API_PREFIX)
     app.get("/")(health_get)
+    wellKnown_register(app)
     return app
 
 

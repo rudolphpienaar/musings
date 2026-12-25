@@ -19,10 +19,14 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 os.environ["MUSINGS_TOKEN"] = "test-token-123"
+# A developer's own .env may switch these on; the suite decides for itself.
+os.environ["MUSINGS_PAIRING_ENABLED"] = "false"
+os.environ["MUSINGS_OAUTH_ISSUER"] = ""
 
 from app.core.config import settings_get
 from app.main import app_create
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.oauth_clients import ClientRegistry, client_registry_get
 from app.services.pairing_store import PairingStore, pairing_store_get
 from app.services.file_store import FileStore
 from app.services.file_store import file_store_get
@@ -55,6 +59,8 @@ def test_client(tmp_path) -> Generator[TestClient, None, None]:
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
     pairingStore = PairingStore()
     app.dependency_overrides[pairing_store_get] = lambda: pairingStore
+    clientRegistry = ClientRegistry()
+    app.dependency_overrides[client_registry_get] = lambda: clientRegistry
     app.dependency_overrides[file_store_get] = lambda: fileStore
     app.dependency_overrides[rush_store_get] = lambda: rushStore
     with TestClient(app) as client:
@@ -451,6 +457,8 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
     pairingStore = PairingStore()
     app.dependency_overrides[pairing_store_get] = lambda: pairingStore
+    clientRegistry = ClientRegistry()
+    app.dependency_overrides[client_registry_get] = lambda: clientRegistry
     app.dependency_overrides[file_store_get] = lambda: fileStore
     app.dependency_overrides[rush_store_get] = lambda: rushStore
     with socket.socket() as probe:
