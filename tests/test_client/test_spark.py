@@ -21,6 +21,7 @@ from client.spark import (
     SparkLine,
     line_render,
     palette_choose,
+    pins_parse,
     prompt_build,
     splash_render,
     sent_print,
@@ -32,6 +33,12 @@ from client.spark import (
     spark_run,
 )
 from tests.conftest import LiveServer
+
+
+@pytest.fixture(autouse=True)
+def no_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep spark from reading the .env of whoever runs the suite."""
+    monkeypatch.setattr(spark, "env_load", lambda: None)
 
 
 def input_script(lines: list[str], beforeEach: Callable[[], None] | None = None) -> Callable:
@@ -869,3 +876,61 @@ def test_a_bad_room_name_leaves_the_speaker_where_they_were(
     captured = capsys.readouterr()
     assert "/room failed" in captured.err
     assert [line.text for line in Room(live_server.client(), "x").lines_list()] == ["still here"]
+
+
+def test_the_agents_in_the_room_today_each_get_a_color_of_their_own() -> None:
+    """Six speakers and sixteen colors: by default no two of these share one."""
+    names = ["rudolph", "muse", "instinct", "dot", "gemini", "duet"]
+    for mode in ("dark", "light"):
+        palette = PALETTES[mode]
+        assert len(palette.speakers) == len(set(palette.speakers)) == 16
+        assert len({speaker_color(name, palette) for name in names}) == 6
+
+
+def test_a_pinned_name_gets_its_color_and_everyone_else_keeps_theirs() -> None:
+    """A pin overrides the checksum for that name only, in any letter case."""
+    plain = PALETTES["dark"]
+    pinned = palette_choose_forTest("dark", "Muse:9, dot:201")
+    assert speaker_color("muse", pinned) == 9 and speaker_color("MUSE", pinned) == 9
+    assert speaker_color("dot", pinned) == 201
+    assert speaker_color("instinct", pinned) == speaker_color("instinct", plain)
+    assert pinned.time == plain.time and pinned.speakers == plain.speakers
+    assert plain.pins == ()
+    shown = line_render(SparkLine("m1", "muse", "hi", datetime.now(timezone.utc)), palette=pinned)
+    assert "\x1b[38;5;9mmuse>" in shown
+
+
+def palette_choose_forTest(mode: str, spec: str):
+    """Build a palette with pins, as spark does on a terminal."""
+    from dataclasses import replace
+
+    return replace(PALETTES[mode], pins=pins_parse(spec))
+
+
+def test_pins_are_read_strictly() -> None:
+    """A spec that cannot be read is refused, not half applied."""
+    assert pins_parse("") == () and pins_parse(" , ") == ()
+    assert pins_parse("muse:213,muse:9,dot:0") == (("muse", 213), ("dot", 0))
+    for bad in ("muse", "muse:", ":213", "muse:pink", "muse:256", "muse:-1", "muse:1.5"):
+        with pytest.raises(ValueError):
+            pins_parse(bad)
+
+
+def test_pins_come_from_the_flag_or_the_environment_and_a_bad_one_is_a_usage_error(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--colors and MUSINGS_SPARK_COLORS are checked before anything is sent."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    with pytest.raises(SystemExit) as refused:
+        spark_run(["--name", "rudolph", "--colors", "muse:pink", "--say", "hi"])
+    assert refused.value.code == 2
+    assert "expected name:color" in capsys.readouterr().err
+    monkeypatch.setenv("MUSINGS_SPARK_COLORS", "muse:999")
+    with pytest.raises(SystemExit) as refused:
+        spark_run(["--name", "rudolph", "--say", "hi"])
+    assert refused.value.code == 2 and "0 to 255" in capsys.readouterr().err
+    assert Room(live_server.client(), "x").lines_list() == []
+    monkeypatch.setenv("MUSINGS_SPARK_COLORS", "muse:213")
+    with pytest.raises(SystemExit) as sent:
+        spark_run(["--name", "rudolph", "--say", "hi"])
+    assert sent.value.code == 0

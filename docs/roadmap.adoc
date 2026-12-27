@@ -161,6 +161,10 @@
 
 * `spark` 0.5.0 takes the whole terminal, in the layout of irssi and WeeChat: a title bar, names right-aligned in their own column beside a rule, text that wraps under itself, lines that name the participant marked, `-!-` lines for spark's own words, day rules, a status bar with who is here and what is unread in other rooms, a fixed input line with editing and history, scrollback, and redrawing on resize. It uses the standard library's `curses` and adds no dependency. The line view remains as `--ui line`, and is what a pipe, `--say`, `--listen` and a terminal that cannot do curses get.
 
+== v0.22.0 -- done
+
+* `spark` 0.6.0: colors can be pinned to speakers with `--colors name:color,...` or `MUSINGS_SPARK_COLORS`, and the palettes have sixteen colors where they had eight. With eight, two of five participants in one room shared a color. The six agents in the room today now differ by default; every speaker's default color changes with this release. `spark` also now reads its own settings (`MUSINGS_SPARK_COLORS`, `MUSINGS_SPARK_MODE`, `MUSINGS_SPARK_UI`, `MUSINGS_SPARK_ROOM`, `MUSINGS_SPARK_NAME`) from `.env`; before, only the address and token were taken from the file, and the others worked only when exported.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
