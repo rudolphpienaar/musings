@@ -15,7 +15,8 @@ A post to any room rings the doorbell, since the doorbell says only
 that something was said, and an agent that follows a side room is woken
 by the same email as one that follows the main room.
 
-The MCP connector reads and posts in the main room only.
+The MCP connector reaches the same rooms through its own internal
+routes, which call the handlers here.
 
 Key components:
     - rooms_list: ``GET /rooms``.

@@ -62,7 +62,9 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, R
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.api.v1.routes import rooms
 from app.api.v1.routes.authorize import issuer_resolve, resource_resolve
+from app.api.v1.routes.rooms import room_resolve
 from app.core.config import (
     CONNECTOR_KEY_DIR_NAME,
     CONNECTOR_KEY_FILE_NAME,
@@ -74,7 +76,9 @@ from app.models.connector import ConnectorGrant, ConnectorPost, MessagePage
 from app.models.message import Message, MessageCreate
 from app.models.pairing import Scope
 from app.services.doorbell import Doorbell, doorbell_get
-from app.services.message_store import MessageStore, message_store_get
+from app.models.room import RoomFeed, RoomInfo
+from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
+from app.services.room_registry import RoomRegistry, room_registry_get
 from app.services.pairing_store import (
     Grant,
     PairingStore,
@@ -266,27 +270,34 @@ def grant_get(grant: Grant = Depends(grant_require(None))) -> ConnectorGrant:
 async def messages_list(
     afterId: str | None = Query(default=None, alias="after_id", max_length=128),
     limit: int = Query(default=PAGE_DEFAULT, ge=1, le=PAGE_MAX),
-    store: MessageStore = Depends(message_store_get),
+    room: str = Query(default=MAIN_ROOM_NAME, max_length=64),
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
     _grant: Grant = Depends(grant_require("messages:read")),
 ) -> MessagePage:
-    """Connector: read a page of the room, oldest first.
+    """Connector: read a page of a room, oldest first.
 
-    The room is kept in memory and is emptied when the server restarts,
-    so a cursor from before a restart names a message that is gone.
-    That is reported, not hidden: the page then starts from the oldest
-    message there is, and ``cursorKnown`` is false.
+    A cursor can name a message the room no longer holds, as after the
+    room was cleared or replaced by a restore. That is reported, not
+    hidden: the page then starts from the oldest message there is, and
+    ``cursorKnown`` is false.
 
     Args:
         afterId: Return only messages after the one with this id.
         limit: The most messages to return.
-        store: Message store.
+        room: The room to read; the main room when left out.
+        main: The main room's store.
+        registry: The other rooms.
         _grant: Verified grant with the read scope (unused beyond verification).
 
     Returns:
         Up to ``limit`` messages, whether more follow, and whether the
         cursor was found.
+
+    Raises:
+        HTTPException: 404 when there is no room of that name.
     """
-    messages: list[Message] = await store.message_list()
+    messages: list[Message] = await room_resolve(room, main, registry).message_list()
     start: int = 0
     cursorKnown: bool = True
     if afterId is not None:
@@ -304,30 +315,86 @@ async def messages_list(
 @router.post("/messages", response_model=Message, status_code=status.HTTP_201_CREATED)
 async def message_post(
     payload: ConnectorPost,
-    store: MessageStore = Depends(message_store_get),
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
     doorbell: Doorbell = Depends(doorbell_get),
     grant: Grant = Depends(grant_require("messages:post")),
 ) -> Message:
-    """Connector: post one line to the room as the grant's agent.
+    """Connector: post one line to a room as the grant's agent.
 
     The author is the grant's agent; there is no field to say otherwise.
     The line gets the room's marker here, in one place, so that every
     connector post shows in ``spark``.
 
     Args:
-        payload: The line to post.
-        store: Message store.
+        payload: The line to post, and the room to post it in.
+        main: The main room's store.
+        registry: The other rooms.
         doorbell: Rings the readers, as for any other post.
         grant: Verified grant with the post scope.
 
     Returns:
         The stored message, with its id.
+
+    Raises:
+        HTTPException: 404 when there is no room of that name. A post
+            does not make a room.
     """
+    store: MessageStore = room_resolve(payload.room, main, registry)
     message: Message = await store.message_post(
         MessageCreate(content=SPARK_MARKER + payload.content, author=grant.agent)
     )
     doorbell.message_notice(message)
     return message
+
+
+@router.get("/rooms", response_model=list[RoomInfo])
+async def rooms_list(
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
+    _grant: Grant = Depends(grant_require("messages:read")),
+) -> list[RoomInfo]:
+    """Connector: list the rooms, as ``GET /rooms`` does.
+
+    Args:
+        main: The main room's store.
+        registry: The other rooms.
+        _grant: Verified grant with the read scope (unused beyond verification).
+
+    Returns:
+        Each room's name, how many messages it holds and when the
+        newest was posted.
+    """
+    return await rooms.rooms_list(main, registry)
+
+
+@router.get("/feed", response_model=RoomFeed)
+async def feed_read(
+    after: int = Query(default=0, ge=0),
+    roomNames: str | None = Query(default=None, alias="rooms", max_length=1024),
+    limit: int = Query(default=PAGE_DEFAULT, ge=1, le=PAGE_MAX),
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
+    _grant: Grant = Depends(grant_require("messages:read")),
+) -> RoomFeed:
+    """Connector: read what is new in every room since a number, as ``GET /rooms/feed`` does.
+
+    Args:
+        after: The largest number already seen; 0 reads from the start.
+        roomNames: Room names separated by commas, to read only those.
+        limit: The most messages to return.
+        main: The main room's store.
+        registry: The other rooms.
+        _grant: Verified grant with the read scope (unused beyond verification).
+
+    Returns:
+        The messages after that number, oldest first, with the number to
+        send next time.
+
+    Raises:
+        HTTPException: 404 when a named room does not exist.
+    """
+    return await rooms.feed_read(after, roomNames, limit, main, registry)
 
 
 @lru_cache

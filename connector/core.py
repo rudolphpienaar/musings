@@ -37,15 +37,19 @@ from pathlib import Path
 from typing import TypeVar
 
 import httpx
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.core.config import CONNECTOR_KEY_HEADER
 from app.models.connector import ConnectorGrant, MessagePage
 from app.models.message import Message
+from app.models.room import RoomFeed, RoomInfo
 
 CORE_TIMEOUT_SECONDS: float = 15.0
 ModelT = TypeVar("ModelT", ConnectorGrant, MessagePage, Message)
 HTTP_ERROR_FLOOR: int = 400
+
+
+ROOM_LIST: TypeAdapter[list[RoomInfo]] = TypeAdapter(list[RoomInfo])
 
 
 class CoreRefusal(Exception):
@@ -190,13 +194,16 @@ class CoreClient:
         response: httpx.Response = await self._request_send("GET", "/grant", token)
         return _answer_parse(ConnectorGrant, response)
 
-    async def messages_list(self, token: str, afterId: str | None, limit: int) -> MessagePage:
-        """Read a page of the room, oldest first.
+    async def messages_list(
+        self, token: str, afterId: str | None, limit: int, room: str = "main"
+    ) -> MessagePage:
+        """Read a page of a room, oldest first.
 
         Args:
             token: The assistant's bearer token.
             afterId: Return only messages after the one with this id.
             limit: The most messages to return.
+            room: The room to read.
 
         Returns:
             The page.
@@ -209,7 +216,7 @@ class CoreClient:
         Example:
             >>> page = await core.messages_list(token, None, 50)  # doctest: +SKIP
         """
-        params: dict[str, str] = {"limit": str(limit)}
+        params: dict[str, str] = {"limit": str(limit), "room": room}
         if afterId is not None:
             params["after_id"] = afterId
         response: httpx.Response = await self._request_send(
@@ -217,12 +224,13 @@ class CoreClient:
         )
         return _answer_parse(MessagePage, response)
 
-    async def message_post(self, token: str, content: str) -> Message:
-        """Post one line to the room as the token's agent.
+    async def message_post(self, token: str, content: str, room: str = "main") -> Message:
+        """Post one line to a room as the token's agent.
 
         Args:
             token: The assistant's bearer token.
             content: The line.
+            room: The room to post in.
 
         Returns:
             The stored message.
@@ -236,9 +244,61 @@ class CoreClient:
             >>> message = await core.message_post(token, "gemini here")  # doctest: +SKIP
         """
         response: httpx.Response = await self._request_send(
-            "POST", "/messages", token, body={"content": content}
+            "POST", "/messages", token, body={"content": content, "room": room}
         )
         return _answer_parse(Message, response)
+
+    async def rooms_list(self, token: str) -> list[RoomInfo]:
+        """List the rooms.
+
+        Args:
+            token: The assistant's bearer token.
+
+        Returns:
+            Each room, the main one first.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without the read scope.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> rooms = await core.rooms_list(token)  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send("GET", "/rooms", token)
+        try:
+            return ROOM_LIST.validate_json(response.content)
+        except ValidationError as error:
+            raise CoreUnreachable(
+                "The room gave an answer the connector does not understand."
+            ) from error
+
+    async def feed_read(
+        self, token: str, after: int, rooms: list[str] | None, limit: int
+    ) -> RoomFeed:
+        """Read what is new since a number, in every room or in some.
+
+        Args:
+            token: The assistant's bearer token.
+            after: The largest number already seen; 0 reads from the start.
+            rooms: Only these rooms; None or empty reads every room.
+            limit: The most messages to return.
+
+        Returns:
+            The messages and the number to send next time.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without the read scope,
+                404 for a room that does not exist.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> feed = await core.feed_read(token, 41, None, 50)  # doctest: +SKIP
+        """
+        params: dict[str, str] = {"after": str(after), "limit": str(limit)}
+        if rooms:
+            params["rooms"] = ",".join(rooms)
+        response: httpx.Response = await self._request_send("GET", "/feed", token, params=params)
+        return _answer_parse(RoomFeed, response)
 
     async def client_close(self) -> None:
         """Close the connection pool.
