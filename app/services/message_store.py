@@ -1,39 +1,227 @@
-"""In-memory message store for the information inbox.
+"""The message store: the room's lines, kept on disk so a restart loses nothing.
 
-The inbox holds posted messages in submission order. A consumer reads
-them with a list, and removes what it has acted on with a pop, so the
-box holds only messages nobody has acted on yet. State lives in process
-memory and dies with the server.
+The store holds posted messages in submission order. A consumer reads
+them with a list, and removes what it has acted on with a pop, so a
+list shows only messages nobody has taken yet.
+
+It began as a list in memory that died with the server, and every
+restart emptied the room. It now keeps a log. Each post and each pop is
+appended to a file as it happens, and the file is replayed at start-up,
+so the room comes back as it was. The log is the record and the list in
+memory is derived from it, which is event sourcing in its plainest form:
+"capture all changes to an application state as a sequence of events"
+(Fowler, 2005). The same shape, live state beside an append-only
+readable ledger, is what the survey in ``docs/landscape.adoc`` found in
+the projects that persist.
+
+Nothing is deleted. A pop is a line in the log that says a message was
+taken. Clearing the room closes the log under a timestamped name in an
+archive directory and starts a new one. A room can also be saved under
+a chosen name and restored later; restoring archives the current room
+first, so it is never a way to lose one.
+
+A store built without a directory keeps no log and behaves as the old
+one did. Tests and one-off tools use that.
 
 Key components:
-    - MessageStore: the inbox, with post, list, pop and clear.
+    - MessageStore: the room, with post, list, pop, clear, save and restore.
+    - RoomEntry: one saved or archived room, as a listing shows it.
+    - RoomNameError, RoomUnknownError, RoomExistsError, RoomUnkeptError: refusals.
     - message_store_get: FastAPI dependency returning the shared store.
 
 Typical usage:
-    store = MessageStore()
+    store = MessageStore(Path("/srv/musings/room"))
     posted = await store.message_post(MessageCreate(content="hello"))
-    taken = await store.message_pop(posted.messageId)
+    await store.room_save("before-the-demo")
+    await store.messages_clear()
+    await store.room_restore("before-the-demo")
 
 Dependencies:
     Standard library and the message models. Every method takes the
     store's asyncio lock, so calls from concurrent requests serialize.
+    The log is JSON Lines under the given directory: ``current.jsonl``,
+    ``archive/<UTC time>.jsonl`` and ``saved/<name>.jsonl``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from pydantic import ValidationError
 
 from app.models.message import Message, MessageCreate
 
+CURRENT_NAME: str = "current.jsonl"
+ARCHIVE_DIR_NAME: str = "archive"
+SAVED_DIR_NAME: str = "saved"
+LOG_SUFFIX: str = ".jsonl"
+ARCHIVE_STAMP_FORMAT: str = "%Y%m%dT%H%M%SZ"
+NAME_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+OP_POST: str = "post"
+OP_POP: str = "pop"
 
-class MessageStore:
-    """In-memory inbox of posted messages, in submission order.
+RoomKind = Literal["saved", "archive"]
+
+
+class RoomNameError(ValueError):
+    """A room name that cannot be a file name.
+
+    Example:
+        >>> str(RoomNameError("bad"))
+        'bad'
+    """
+
+
+class RoomUnknownError(LookupError):
+    """No saved or archived room has the name asked for.
+
+    Example:
+        >>> str(RoomUnknownError("none"))
+        'none'
+    """
+
+
+class RoomExistsError(ValueError):
+    """A room is already saved under the name asked for.
+
+    Example:
+        >>> str(RoomExistsError("taken"))
+        'taken'
+    """
+
+
+class RoomUnkeptError(RuntimeError):
+    """The store keeps no log, so there is nothing to save, list or restore.
+
+    Example:
+        >>> str(RoomUnkeptError("no log"))
+        'no log'
+    """
+
+
+@dataclass(frozen=True)
+class RoomEntry:
+    """One saved or archived room, as a listing shows it.
 
     Attributes:
-        messages: Stored messages, oldest first.
-        lock: Serializes every read and write of ``messages``.
+        name: The name to restore it by.
+        kind: ``saved`` for a room saved under a chosen name, ``archive``
+            for one closed by a clear or a restore.
+        messageCount: How many messages it would show if restored.
+        savedAt: When the file was written.
+
+    Example:
+        >>> RoomEntry("demo", "saved", 3, datetime(2026, 12, 27, tzinfo=timezone.utc)).kind
+        'saved'
+    """
+
+    name: str
+    kind: RoomKind
+    messageCount: int
+    savedAt: datetime
+
+
+def name_check(name: str) -> str:
+    """Check a room name is safe to use as a file name.
+
+    Args:
+        name: The name given.
+
+    Returns:
+        The name, unchanged.
+
+    Raises:
+        RoomNameError: When it is empty, longer than 64 characters,
+            starts with a dot or dash, or has a character other than
+            letters, digits, dot, dash and underscore.
+
+    Example:
+        >>> name_check("before-the-demo")
+        'before-the-demo'
+    """
+    if not NAME_PATTERN.fullmatch(name):
+        raise RoomNameError(
+            "A room name is 1 to 64 letters, digits, dots, dashes or underscores, "
+            "starting with a letter or digit."
+        )
+    return name
+
+
+def records_replay(lines: list[str]) -> list[Message]:
+    """Rebuild the visible room from the lines of a log.
+
+    A line that is not a record this version understands is skipped: a
+    server stopped mid-write leaves a torn last line, and one bad line
+    must not cost the rest of the room.
+
+    Args:
+        lines: The log's lines, oldest first.
+
+    Returns:
+        The messages posted and not since popped, oldest first.
+
+    Example:
+        >>> post = '{"op": "post", "message": {"messageId": "m1", "content": "hi", '
+        >>> post += '"author": "muse", "createdAt": "2026-12-27T12:00:00Z"}}'
+        >>> [message.content for message in records_replay([post, "torn {"])]
+        ['hi']
+        >>> records_replay([post, '{"op": "pop", "messageId": "m1"}'])
+        []
+    """
+    messages: dict[str, Message] = {}
+    for line in lines:
+        try:
+            record: object = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("op") == OP_POST:
+            try:
+                message: Message = Message.model_validate(record.get("message"))
+            except ValidationError:
+                continue
+            messages[message.messageId] = message
+        elif record.get("op") == OP_POP:
+            messages.pop(str(record.get("messageId")), None)
+    return list(messages.values())
+
+
+def record_render(message: Message) -> str:
+    """Render the log line that records a post.
+
+    Args:
+        message: The stored message.
+
+    Returns:
+        One line of JSON, without a newline.
+
+    Example:
+        >>> stored = Message(
+        ...     messageId="m1", content="hi", author="muse",
+        ...     createdAt=datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc),
+        ... )
+        >>> records_replay([record_render(stored)])[0].author
+        'muse'
+    """
+    return json.dumps({"op": OP_POST, "message": message.model_dump(mode="json")})
+
+
+class MessageStore:
+    """The room: posted messages in submission order, logged to disk when given a directory.
+
+    Attributes:
+        messages: Messages posted and not yet popped, oldest first.
+        lock: Serializes every read and write of ``messages`` and the log.
+        directory: Where the log is kept, or None for a store in memory only.
 
     Example:
         >>> import asyncio
@@ -43,10 +231,94 @@ class MessageStore:
         ['hello']
     """
 
-    def __init__(self) -> None:
-        """Initialize an empty store."""
+    def __init__(self, directory: Path | None = None) -> None:
+        """Initialize the store, replaying the log when a directory is given.
+
+        Args:
+            directory: Where to keep the log; None keeps nothing on disk.
+        """
         self.messages: list[Message] = []
         self.lock = asyncio.Lock()
+        self.directory: Path | None = None
+        if directory is not None:
+            self.log_open(directory)
+
+    def log_open(self, directory: Path) -> int:
+        """Start keeping the log in a directory, and load the room found there.
+
+        Called once at start-up, before requests are served. Messages
+        already in memory are replaced by the log's.
+
+        Args:
+            directory: Where the log is kept. It is created if missing.
+
+        Returns:
+            How many messages the room holds after loading.
+
+        Example:
+            >>> import tempfile
+            >>> MessageStore().log_open(Path(tempfile.mkdtemp()))
+            0
+        """
+        for folder in (directory, directory / ARCHIVE_DIR_NAME, directory / SAVED_DIR_NAME):
+            folder.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
+        current: Path = directory / CURRENT_NAME
+        self.messages = _log_read(current)
+        # A run stopped mid-write leaves a last line with no newline. Close
+        # it, or the next record would be joined to it and lost with it.
+        if current.is_file() and current.stat().st_size > 0:
+            with open(current, "rb+") as handle:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+        return len(self.messages)
+
+    def _line_append(self, line: str) -> None:
+        """Append one record to the current log, when a log is kept.
+
+        Args:
+            line: One line of JSON, without a newline.
+        """
+        if self.directory is None:
+            return
+        with open(self.directory / CURRENT_NAME, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    def _directory_require(self) -> Path:
+        """Return the log directory, or refuse when the store keeps no log.
+
+        Returns:
+            The directory.
+
+        Raises:
+            RoomUnkeptError: When the store is in memory only.
+        """
+        if self.directory is None:
+            raise RoomUnkeptError("This server keeps no room history.")
+        return self.directory
+
+    def _current_archive(self) -> str | None:
+        """Close the current log under a timestamped name and start an empty room.
+
+        Returns:
+            The archive's name, or None when there was no log to close:
+            the room had never been written to, or no log is kept.
+        """
+        self.messages = []
+        if self.directory is None:
+            return None
+        current: Path = self.directory / CURRENT_NAME
+        if not current.exists() or current.stat().st_size == 0:
+            return None
+        stamp: str = datetime.now(timezone.utc).strftime(ARCHIVE_STAMP_FORMAT)
+        name: str = stamp
+        serial: int = 1
+        while (self.directory / ARCHIVE_DIR_NAME / (name + LOG_SUFFIX)).exists():
+            serial += 1
+            name = f"{stamp}-{serial}"
+        os.replace(current, self.directory / ARCHIVE_DIR_NAME / (name + LOG_SUFFIX))
+        return name
 
     async def message_post(self, payload: MessageCreate) -> Message:
         """Store a message.
@@ -64,6 +336,7 @@ class MessageStore:
                 author=payload.author,
                 createdAt=datetime.now(timezone.utc),
             )
+            self._line_append(record_render(message))
             self.messages.append(message)
             return message
 
@@ -71,19 +344,20 @@ class MessageStore:
         """List messages in submission order.
 
         Returns:
-            Every stored message.
+            Every message posted and not yet popped.
         """
         async with self.lock:
             return list(self.messages)
 
     async def message_pop(self, messageId: str) -> Message | None:
-        """Remove and return one message, by identifier.
+        """Take one message out of the room, by identifier.
 
         This is the take-and-acknowledge operation: a consumer that has
-        acted on a message pops it, so the inbox holds only messages
-        nobody has acted on yet. The removal is atomic, so of two
-        consumers popping the same identifier exactly one receives the
-        message.
+        acted on a message pops it, so a list shows only messages nobody
+        has acted on yet. The removal is atomic, so of two consumers
+        popping the same identifier exactly one receives the message.
+        In the log the message stays, followed by a record that it was
+        taken.
 
         Args:
             messageId: Identifier of the message to remove.
@@ -104,14 +378,15 @@ class MessageStore:
         async with self.lock:
             for index, message in enumerate(self.messages):
                 if message.messageId == messageId:
+                    self._line_append(json.dumps({"op": OP_POP, "messageId": messageId}))
                     return self.messages.pop(index)
             return None
 
     async def messages_clear(self) -> int:
-        """Remove every message in the inbox.
+        """Empty the room. With a log, the room is archived, not destroyed.
 
         Returns:
-            How many messages were removed; 0 when the inbox was empty.
+            How many messages the room held; 0 when it was empty.
 
         Example:
             >>> import asyncio
@@ -120,10 +395,166 @@ class MessageStore:
             >>> asyncio.run(store.messages_clear())
             1
         """
+        clearedCount, _archive = await self.room_clear()
+        return clearedCount
+
+    async def room_clear(self) -> tuple[int, str | None]:
+        """Empty the room and say where it went.
+
+        Returns:
+            How many messages the room held, and the name of the archive
+            it was closed under, or None when nothing was archived.
+
+        Example:
+            >>> import asyncio
+            >>> asyncio.run(MessageStore().room_clear())
+            (0, None)
+        """
         async with self.lock:
             clearedCount: int = len(self.messages)
-            self.messages.clear()
-            return clearedCount
+            return clearedCount, self._current_archive()
+
+    async def room_save(self, name: str) -> RoomEntry:
+        """Save the room as it stands under a chosen name. The room carries on.
+
+        Args:
+            name: The name to save it under.
+
+        Returns:
+            The saved room's entry.
+
+        Raises:
+            RoomNameError: When the name cannot be a file name.
+            RoomExistsError: When a room is already saved under it.
+            RoomUnkeptError: When the store keeps no log.
+
+        Example:
+            >>> import asyncio, tempfile
+            >>> store = MessageStore(Path(tempfile.mkdtemp()))
+            >>> _ = asyncio.run(store.message_post(MessageCreate(content="one")))
+            >>> asyncio.run(store.room_save("demo")).messageCount
+            1
+        """
+        directory: Path = self._directory_require()
+        target: Path = directory / SAVED_DIR_NAME / (name_check(name) + LOG_SUFFIX)
+        async with self.lock:
+            if target.exists():
+                raise RoomExistsError(f"A room is already saved as {name!r}.")
+            scratch: Path = target.with_suffix(".tmp")
+            scratch.write_text(
+                "".join(record_render(message) + "\n" for message in self.messages),
+                encoding="utf-8",
+            )
+            os.replace(scratch, target)
+            return _entry_read(target, "saved")
+
+    async def room_restore(self, name: str) -> tuple[int, str | None]:
+        """Bring back a saved or archived room in place of the current one.
+
+        The current room is archived first, so a restore can itself be
+        undone by restoring that archive. A saved room is looked for
+        before an archive of the same name.
+
+        Args:
+            name: The name of a saved room or an archive.
+
+        Returns:
+            How many messages the restored room holds, and the name of
+            the archive the replaced room was closed under, or None when
+            it had nothing in it.
+
+        Raises:
+            RoomNameError: When the name cannot be a file name.
+            RoomUnknownError: When nothing is kept under it.
+            RoomUnkeptError: When the store keeps no log.
+
+        Example:
+            >>> import asyncio, tempfile
+            >>> store = MessageStore(Path(tempfile.mkdtemp()))
+            >>> _ = asyncio.run(store.message_post(MessageCreate(content="one")))
+            >>> _ = asyncio.run(store.room_save("demo"))
+            >>> _ = asyncio.run(store.room_clear())
+            >>> asyncio.run(store.room_restore("demo"))[0]
+            1
+        """
+        directory: Path = self._directory_require()
+        fileName: str = name_check(name) + LOG_SUFFIX
+        async with self.lock:
+            source: Path | None = next(
+                (
+                    candidate
+                    for candidate in (
+                        directory / SAVED_DIR_NAME / fileName,
+                        directory / ARCHIVE_DIR_NAME / fileName,
+                    )
+                    if candidate.is_file()
+                ),
+                None,
+            )
+            if source is None:
+                raise RoomUnknownError(f"No saved or archived room is named {name!r}.")
+            restored: list[Message] = _log_read(source)
+            archive: str | None = self._current_archive()
+            (directory / CURRENT_NAME).write_text(
+                "".join(record_render(message) + "\n" for message in restored), encoding="utf-8"
+            )
+            self.messages = restored
+            return len(restored), archive
+
+    async def rooms_list(self) -> list[RoomEntry]:
+        """List the saved rooms and the archives, newest first.
+
+        Returns:
+            One entry for each. Empty when nothing has been saved or cleared.
+
+        Raises:
+            RoomUnkeptError: When the store keeps no log.
+
+        Example:
+            >>> import asyncio, tempfile
+            >>> asyncio.run(MessageStore(Path(tempfile.mkdtemp())).rooms_list())
+            []
+        """
+        directory: Path = self._directory_require()
+        async with self.lock:
+            entries: list[RoomEntry] = [
+                _entry_read(path, kind)
+                for kind, folder in (("saved", SAVED_DIR_NAME), ("archive", ARCHIVE_DIR_NAME))
+                for path in (directory / folder).glob("*" + LOG_SUFFIX)
+            ]
+        return sorted(entries, key=lambda entry: entry.savedAt, reverse=True)
+
+
+def _log_read(path: Path) -> list[Message]:
+    """Read a log file into the room it describes.
+
+    Args:
+        path: The log file.
+
+    Returns:
+        The visible messages, oldest first. Empty when the file is missing.
+    """
+    if not path.is_file():
+        return []
+    return records_replay(path.read_text(encoding="utf-8").splitlines())
+
+
+def _entry_read(path: Path, kind: RoomKind) -> RoomEntry:
+    """Describe one saved or archived room.
+
+    Args:
+        path: Its log file.
+        kind: Which directory it came from.
+
+    Returns:
+        Its entry.
+    """
+    return RoomEntry(
+        name=path.name.removesuffix(LOG_SUFFIX),
+        kind=kind,
+        messageCount=len(_log_read(path)),
+        savedAt=datetime.fromtimestamp(path.stat().st_mtime, timezone.utc),
+    )
 
 
 MESSAGE_STORE = MessageStore()
@@ -131,6 +562,10 @@ MESSAGE_STORE = MessageStore()
 
 def message_store_get() -> MessageStore:
     """Return the process-wide message store (FastAPI dependency).
+
+    It starts in memory. The server gives it a directory at start-up
+    with ``log_open``; a process that only imports this module, a test
+    or a tool, never touches the disk.
 
     Returns:
         The shared message store.

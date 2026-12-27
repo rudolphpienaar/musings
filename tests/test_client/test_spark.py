@@ -746,3 +746,47 @@ def test_without_readline_the_prompt_carries_no_markers(monkeypatch: pytest.Monk
     prompt = prompt_build("rudolph", PALETTES["dark"])
     assert prompt.asked == prompt.shown
     assert "\x01" not in prompt.asked
+
+
+def test_history_commands_save_clear_list_and_restore_the_room(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Typed in spark: /save, /clear, /history and /restore act on the room and say what they did."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    muse = Room(live_server.client(), "muse")
+    muse.line_say("worth keeping")
+    monkeypatch.setattr(
+        "builtins.input",
+        input_script(
+            ["/save demo", "/clear", "/history", "/restore demo", "/quit"],
+            lambda: time.sleep(0.15),
+        ),
+    )
+    with pytest.raises(SystemExit) as leave:
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    assert leave.value.code == 0
+    printed = capsys.readouterr().out
+    assert "saved 1 messages as demo" in printed
+    assert "cleared 1 messages; archived as " in printed
+    assert "saved    demo" in printed and "archive  " in printed
+    assert "restored 1 messages from demo" in printed
+    assert [line.text for line in muse.lines_list()] == ["worth keeping"]
+
+
+def test_a_slash_line_is_never_posted_to_the_room(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mistyped or incomplete command is explained, not said aloud."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    monkeypatch.setattr(
+        "builtins.input",
+        input_script(["/clera", "/save", "/restore nope", "/help", "/quit"], lambda: time.sleep(0.1)),
+    )
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    captured = capsys.readouterr()
+    assert "no command /clera; /help lists them" in captured.out
+    assert "/save needs a name" in captured.out
+    assert "/restore failed: No saved or archived room is named 'nope'." in captured.err
+    assert "/history" in captured.out and "/restore NAME" in captured.out
+    assert Room(live_server.client(), "muse").lines_list() == []

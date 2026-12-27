@@ -65,7 +65,7 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 SPARK_MARKER: str = "[spark] "
 SPLASH_ART: str = r"""
@@ -789,6 +789,117 @@ def who_print(room: Room) -> None:
         print(f"nobody has spoken in the last {minutes} minutes")
 
 
+HELP_TEXT: str = (
+    "/who            who has spoken lately\n"
+    "/save NAME      save the room under a name; the room carries on\n"
+    "/history        list saved rooms and archives\n"
+    "/restore NAME   bring a saved or archived room back; the current one is archived\n"
+    "/clear          empty the room into an archive\n"
+    "/quit           leave (also /exit, Ctrl-D)"
+)
+HTTP_ERROR_FLOOR: int = 400
+
+
+def _history_call(room: Room, method: str, path: str, name: str | None = None) -> httpx.Response:
+    """Send one room-history request and refuse on any failure.
+
+    Args:
+        room: The room, for its client.
+        method: HTTP method.
+        path: Route under ``/room``.
+        name: A room name to send as the body, if the route takes one.
+
+    Returns:
+        The successful answer.
+
+    Raises:
+        RoomError: When the server cannot be reached or answers with an
+            error, carrying its explanation.
+    """
+    try:
+        response: httpx.Response = room.client.request(
+            method, f"/room{path}", json={"name": name} if name is not None else None
+        )
+    except httpx.HTTPError as error:
+        raise RoomError(str(error) or type(error).__name__) from error
+    if response.status_code >= HTTP_ERROR_FLOOR:
+        try:
+            detail: object = response.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if response.status_code in (401, 403):
+            detail = "only the holder of the service token may do that"
+        raise RoomError(detail if isinstance(detail, str) else f"status {response.status_code}")
+    return response
+
+
+def history_report(room: Room, command: str, name: str | None) -> str:
+    """Carry out one room-history command and describe what happened.
+
+    Args:
+        room: The room to act on.
+        command: ``save``, ``history``, ``restore`` or ``clear``.
+        name: The room name for ``save`` and ``restore``; ignored otherwise.
+
+    Returns:
+        A line, or for ``history`` several, to show the person.
+
+    Raises:
+        RoomError: When the server refuses or cannot be reached.
+
+    Example:
+        >>> history_report(room, "save", "before-the-demo")  # doctest: +SKIP
+        'saved 12 messages as before-the-demo'
+    """
+    if command == "save":
+        saved = _history_call(room, "POST", "/save", name).json()
+        return f"saved {saved['message_count']} messages as {saved['name']}"
+    if command == "restore":
+        restored = _history_call(room, "POST", "/restore", name).json()
+        kept: str = f"; the room it replaced is archived as {restored['archive']}" if restored["archive"] else ""
+        return f"restored {restored['restored']} messages from {name}{kept}"
+    if command == "clear":
+        cleared = _history_call(room, "POST", "/clear").json()
+        if cleared["archive"] is None:
+            return "the room was already empty"
+        return f"cleared {cleared['cleared']} messages; archived as {cleared['archive']}"
+    entries = _history_call(room, "GET", "/saved").json()
+    if not entries:
+        return "nothing saved or archived yet"
+    return "\n".join(
+        f"{entry['kind']:7}  {entry['name']:24}  {entry['message_count']:4} messages  "
+        f"{entry['saved_at'][:16].replace('T', ' ')}Z"
+        for entry in entries
+    )
+
+
+def command_run(room: Room, text: str) -> None:
+    """Carry out a slash command typed in the room, and print the outcome.
+
+    A line that starts with a slash is never posted to the room, so a
+    mistyped command cannot end up as something said.
+
+    Args:
+        room: The room the person is in.
+        text: The line typed, starting with a slash.
+    """
+    command, _, argument = text[1:].partition(" ")
+    name: str = argument.strip()
+    if command == "who":
+        who_print(room)
+    elif command == "help":
+        print(HELP_TEXT)
+    elif command in ("save", "restore") and not name:
+        print(f"spark: /{command} needs a name, as in /{command} before-the-demo")
+    elif command in ("save", "restore", "history", "clear"):
+        try:
+            print(history_report(room, command, name or None))
+        except RoomError as error:
+            print(f"spark: /{command} failed: {error}", file=sys.stderr)
+    else:
+        print(f"spark: no command /{command}; /help lists them")
+
+
 def conversation_run(
     room: Room, watchRoom: Room, interval: float, history: int, palette: Palette | None = None
 ) -> int:
@@ -815,7 +926,7 @@ def conversation_run(
     print(f"\n{splash_render(room.name, str(room.client.base_url), palette)}\n")
     for line in earlier:
         print(line_render(line, palette=palette, width=width_measure()))
-    print("spark: in the room as " + room.name + "; /who lists speakers, /quit or Ctrl-D leaves")
+    print("spark: in the room as " + room.name + "; /help lists commands, /quit or Ctrl-D leaves")
     watch = RoomWatch(
         watchRoom,
         interval,
@@ -840,8 +951,8 @@ def conversation_run(
                 continue
             if text in ("/quit", "/exit"):
                 break
-            if text == "/who":
-                who_print(room)
+            if text.startswith("/"):
+                command_run(room, text)
                 continue
             try:
                 sent: SparkLine = room.line_say(text)

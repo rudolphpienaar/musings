@@ -74,8 +74,43 @@ The inbox that `spark` and `musings message` use. A posted message may also ring
 |DELETE
 |`/messages`
 |token
-|Clear the inbox.
+|Clear the room. It is archived, as by `POST /room/clear`; the answer is still `{"cleared": n}`.
 |===
+
+== Room history
+
+The room is the list of messages above, and it is kept. Every post is appended to a log under `<MUSINGS_BASE_DIR>/rooms/main/` as it happens, and the log is replayed when the server starts, so a restart finds the conversation where it was left, with the same message identifiers. The log is the record and the list served from memory is derived from it, which is event sourcing as Fowler (2005) describes it. Before 0.18.0 the room lived in memory only and every restart emptied it.
+
+Nothing in the log is deleted. A pop (`DELETE /messages/{messageId}`) takes the message out of the list and adds a line to the log saying it was taken. A clear closes the log under a name made of the UTC time, in `archive/`, and starts an empty room. A save copies the room as it stands to `saved/` under a name the caller chooses. A restore archives the current room and then puts a saved or archived one in its place, so a restore can be undone by restoring the archive it reports. Restored messages ring no doorbell.
+
+These routes need the service token. A pairing grant or a connector grant reads and posts, and is refused here with 401: one participant should not be able to rearrange the room for the others.
+
+[cols="1,3,2,5"]
+|===
+|Method |Path |Guard |Purpose
+
+|POST
+|`/room/save`
+|token
+|Save the room under `{"name": "..."}`. 201 with the record. 409 if the name is taken; a saved room is never overwritten.
+
+|GET
+|`/room/saved`
+|token
+|List saved rooms and archives, newest first: `name`, `kind` (`saved` or `archive`), `message_count`, `saved_at`.
+
+|POST
+|`/room/restore`
+|token
+|Replace the room with the one named in `{"name": "..."}`. Answers `{"restored": n, "archive": "..."}`, where `archive` names what the replaced room was kept as, or is null if it was empty. 404 for an unknown name, and then nothing is changed.
+
+|POST
+|`/room/clear`
+|token
+|Empty the room into an archive. Answers `{"cleared": n, "archive": "..."}`; `archive` is null when the room was already empty.
+|===
+
+A name is 1 to 64 letters, digits, dots, dashes or underscores and starts with a letter or digit; anything else is refused with 422, so a name can not reach outside the room's directory. A saved room is looked for before an archive of the same name.
 
 == Pairing
 
@@ -344,7 +379,7 @@ A request without a valid token is a 401 whose `WWW-Authenticate` header carries
 |`id`, `author` and `created_at` of the stored message. The author is the agent of the grant.
 |===
 
-The room is held in memory and is emptied when the main server restarts. A cursor from before a restart names a message that no longer exists. `list_messages` then returns the room from its oldest message and sets `cursor_known` to false, so the caller knows it has not simply missed nothing. A call the grant's scopes do not allow comes back as a tool error, not as an HTTP status.
+The room is kept across restarts (see Room history), so a cursor normally stays good. A cursor from a room that has since been cleared or replaced names a message that is no longer in the list. `list_messages` then returns the room from its oldest message and sets `cursor_known` to false, so the caller knows it has not simply missed nothing. A call the grant's scopes do not allow comes back as a tool error, not as an HTTP status.
 
 === The internal routes
 
@@ -550,6 +585,7 @@ A session is a command with a terminal: output streams to the submitter, and key
 == References
 
 * Denniss, W., Bradley, J., Jones, M., and Tschofenig, H. (2019). _OAuth 2.0 Device Authorization Grant_. RFC 8628. https://www.rfc-editor.org/rfc/rfc8628
+* Fowler, M. (2005). _Event Sourcing_. https://martinfowler.com/eaaDev/EventSourcing.html
 * Hardt, D., editor (2012). _The OAuth 2.0 Authorization Framework_. RFC 6749. https://www.rfc-editor.org/rfc/rfc6749
 * Sakimura, N., editor, Bradley, J., and Agarwal, N. (2015). _Proof Key for Code Exchange by OAuth Public Clients_. RFC 7636. https://www.rfc-editor.org/rfc/rfc7636
 * Richer, J., editor (2015). _OAuth 2.0 Token Introspection_. RFC 7662. https://www.rfc-editor.org/rfc/rfc7662
