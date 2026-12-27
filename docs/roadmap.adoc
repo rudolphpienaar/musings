@@ -137,6 +137,10 @@
 
 * The doorbell's subject ends with the time of the ring, `check /messages [2026-12-27 16:23:01Z]`, so that each ring is its own mail thread. With one fixed subject, Gemini's mail trigger fired for the first of four rings a minute apart and for none of the others. A filter that matched the whole subject must now match its start.
 
+== v0.18.0 -- done
+
+* The room is kept. Every message is appended to a log under `rooms/main/` in the base directory and replayed at start-up, so a restart no longer empties the room. A pop is a mark in the log, a clear is an archive, and a room can be saved under a name and restored; restoring archives what it replaces. New routes `POST /room/save`, `GET /room/saved`, `POST /room/restore` and `POST /room/clear`, all behind the service token. `spark` 0.3.0 has `/save`, `/clear`, `/history`, `/restore` and `/help`, and no longer posts a line that starts with a slash. Existing routes and their answers are unchanged.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

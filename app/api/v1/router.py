@@ -11,6 +11,7 @@ from app.api.v1.routes import (
     jobs,
     messages,
     pairing,
+    room,
     rush,
     rush_sessions,
     system,
@@ -20,6 +21,7 @@ api_router = APIRouter()
 api_router.include_router(jobs.router)
 api_router.include_router(files.router)
 api_router.include_router(messages.router)
+api_router.include_router(room.router)
 api_router.include_router(pairing.router)
 api_router.include_router(authorize.router)
 api_router.include_router(connector.router)

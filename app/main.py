@@ -66,11 +66,14 @@ from app.api.v1.routes.connector import connectorKey_write, mcp_register
 from app.api.v1.routes.system import health_get
 from app.core.config import (
     API_PREFIX,
-    LOOPBACK_HOSTS,
     DoorbellConfigError,
+    LOOPBACK_HOSTS,
+    MAIN_ROOM_NAME,
+    ROOMS_DIR_NAME,
     TlsConfigError,
     settings_get,
 )
+from app.services.message_store import message_store_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
 
@@ -197,7 +200,9 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Run the presence sweeper for as long as the app serves.
 
     The connector key is written here too, before the first request, so
-    that the connector process finds this run's key when it needs it.
+    that the connector process finds this run's key when it needs it. And
+    the room is loaded from its log, so that a restart finds the
+    conversation where it was left.
 
     Args:
         app: The application being served.
@@ -207,6 +212,7 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     sweeper = asyncio.create_task(presence_sweep_loop())
     connectorKey_write(settings_get().musingsBaseDir)
+    message_store_get().log_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME / MAIN_ROOM_NAME)
     try:
         yield
     finally:

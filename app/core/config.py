@@ -114,6 +114,8 @@ class TlsServerConfig:
 API_PREFIX: str = "/api/v1"
 MCP_PATH: str = "/mcp"
 CONNECTOR_KEY_DIR_NAME: str = "connector"
+ROOMS_DIR_NAME: str = "rooms"
+MAIN_ROOM_NAME: str = "main"
 CONNECTOR_KEY_FILE_NAME: str = "key"
 CONNECTOR_KEY_HEADER: str = "X-Musings-Connector-Key"
 

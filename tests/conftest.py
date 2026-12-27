@@ -455,7 +455,7 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
         cancelGraceSeconds=15.0,
     )
     jobStore = JobStore()
-    messageStore = MessageStore()
+    messageStore = MessageStore(tmp_path / "room")
     fileStore = FileStore(tmp_path)
     app = app_create()
     app.dependency_overrides[store_get] = lambda: jobStore
