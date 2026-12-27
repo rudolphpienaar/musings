@@ -582,3 +582,18 @@ def test_the_connector_reads_no_env_file(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MUSINGS_MCP_CORE_URL", "http://127.0.0.1:8888/api/v1")
     monkeypatch.setenv("MUSINGS_MCP_KEY_FILE", "/tmp/key")
     assert settings_load().issuer == "https://musings.example.org"
+
+
+def test_the_suite_cannot_reach_a_live_servers_data() -> None:
+    """Whatever .env says, tests see no connector and a base directory of their own."""
+    import tempfile
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app_create
+
+    settings = MusingsSettings()
+    assert settings.connectorUrl is None
+    assert Path(tempfile.gettempdir()) in settings.musingsBaseDir.resolve().parents
+    with TestClient(app_create()):
+        assert not (settings.musingsBaseDir / "connector").exists()
