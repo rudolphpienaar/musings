@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app.core.config import settings_get
@@ -37,7 +38,9 @@ def pairing_server(live_server, monkeypatch):
     return live_server
 
 
-def device_pairInThread(statePath: Path, capsys, withPost: bool = True) -> tuple[threading.Thread, str]:
+def device_pairInThread(
+    statePath: Path, capsys, withPost: bool = True
+) -> tuple[threading.Thread, str]:
     """Start ``musings-pair device`` in a thread and return it with the code it printed."""
     arguments = ["device", "--agent", "dot", "--state", str(statePath)]
     if withPost:
@@ -157,7 +160,9 @@ def lines_read(capsys) -> list[tuple[str, str]]:
 def room_post(server, author: str, content: str) -> None:
     """Post a line to the room with the service token, as another participant would."""
     with server.client() as client:
-        assert client.post("messages", json={"content": content, "author": author}).status_code == 201
+        assert (
+            client.post("messages", json={"content": content, "author": author}).status_code == 201
+        )
 
 
 def test_watch_delivers_each_new_line_once_and_never_its_own(
@@ -309,7 +314,9 @@ def test_a_public_connector_gets_no_secret_and_a_bad_redirect_is_refused(
 ) -> None:
     """``--public`` prints an id only; a plain-http redirect address is turned down."""
     redirect = "https://connector.example.org/oauth/callback"
-    assert pairing_run(["client", "add", "--agent", "probe", "--redirect", redirect, "--public"]) == 0
+    assert (
+        pairing_run(["client", "add", "--agent", "probe", "--redirect", redirect, "--public"]) == 0
+    )
     printed = capsys.readouterr().out
     assert "client_id:" in printed and "client_secret" not in printed
     bad = ["client", "add", "--agent", "probe", "--redirect", "http://connector.example.org/cb"]
@@ -355,3 +362,108 @@ def test_secrets_are_only_sent_to_a_sound_https_url(url: str) -> None:
 def test_loopback_http_is_allowed_for_testing() -> None:
     """The one plain-http exception is this machine."""
     assert url_check("http://127.0.0.1:8000/api/v1/") == "http://127.0.0.1:8000/api/v1"
+
+
+def fetch_failing(monkeypatch, failures: list[Exception]):
+    """Make the next reads of the room fail in turn, then work again; return the count of reads."""
+    real = pairing.messages_fetch
+    reads = {"count": 0}
+
+    def fetch(session):
+        reads["count"] += 1
+        if failures:
+            raise failures.pop(0)
+        return real(session)
+
+    monkeypatch.setattr(pairing, "messages_fetch", fetch)
+    return reads
+
+
+def test_watch_sits_through_a_server_restart_and_delivers_what_came_after(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """Refused connections and a 502 in the middle of a watch do not end it."""
+    monkeypatch.setattr(pairing, "WATCH_INTERVAL_FLOOR_SECONDS", 0.05)
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    room_post(pairing_server, "rudolph", "[spark] @dot after the restart")
+    reads = fetch_failing(
+        monkeypatch,
+        [
+            httpx.ConnectError("refused"),
+            httpx.ReadTimeout("slow"),
+            pairing.ServerAway("Reading messages failed: HTTP 502"),
+        ],
+    )
+    watch = ["watch", "--state", str(statePath), "--timeout", "5", "--interval", "0.05"]
+    assert pairing_run(watch) == 0
+    captured = capsys.readouterr()
+    assert [json.loads(line)["content"] for line in captured.out.splitlines()] == [
+        "[spark] @dot after the restart"
+    ]
+    assert reads["count"] == 4
+    # Said once when the server went and once when it came back, not per attempt.
+    assert captured.err.count("still trying") == 1
+    assert captured.err.count("the server is back") == 1
+    assert "ConnectError" in captured.err
+
+
+def test_watch_fails_when_the_server_is_still_away_as_the_time_runs_out(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """An outage longer than the watch is reported, not passed off as a quiet room."""
+    monkeypatch.setattr(pairing, "WATCH_INTERVAL_FLOOR_SECONDS", 0.05)
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    fetch_failing(monkeypatch, [httpx.ConnectError("refused") for _ in range(1000)])
+    started = time.monotonic()
+    watch = ["watch", "--state", str(statePath), "--timeout", "0.4", "--interval", "0.05"]
+    assert pairing_run(watch) == 1
+    assert 0.2 < time.monotonic() - started < 3.0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "could not reach the server" in captured.err
+
+    fetch_failing(monkeypatch, [pairing.ServerAway("Reading messages failed: HTTP 503")] * 1000)
+    assert pairing_run(watch) == 1
+    assert "HTTP 503" in capsys.readouterr().err
+
+
+def test_a_single_look_does_not_wait_for_a_server_that_is_away(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """--timeout 0 looks once, as it says, and fails at once if it cannot."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    reads = fetch_failing(monkeypatch, [httpx.ConnectError("refused")])
+    assert pairing_run(["watch", "--state", str(statePath), "--timeout", "0"]) == 1
+    assert reads["count"] == 1
+
+
+def test_watch_does_not_wait_on_a_revoked_grant(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """A refusal is final: the watch ends at once and says to pair again."""
+    monkeypatch.setattr(pairing, "WATCH_INTERVAL_FLOOR_SECONDS", 0.05)
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    reads = fetch_failing(
+        monkeypatch, [pairing.PairingFailure("The grant has lapsed or was revoked; pair again.")]
+    )
+    started = time.monotonic()
+    watch = ["watch", "--state", str(statePath), "--timeout", "30", "--interval", "0.05"]
+    assert pairing_run(watch) == 1
+    assert time.monotonic() - started < 3.0 and reads["count"] == 1
+    assert "pair again" in capsys.readouterr().err
+
+
+def test_a_server_error_is_told_apart_from_a_refusal() -> None:
+    """500 and above may pass by themselves; 400 to 499 will not."""
+    for status in (500, 502, 503):
+        with pytest.raises(pairing.ServerAway):
+            pairing._reply_check(httpx.Response(status), "Reading messages")
+    for status in (400, 401, 403, 404):
+        with pytest.raises(pairing.PairingFailure) as refused:
+            pairing._reply_check(httpx.Response(status), "Reading messages")
+        assert not isinstance(refused.value, pairing.ServerAway)
+    pairing._reply_check(httpx.Response(200), "Reading messages")
