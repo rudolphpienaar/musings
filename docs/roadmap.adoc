@@ -133,6 +133,10 @@
 
 * The test suite no longer reads `MUSINGS_BASE_DIR` or `MUSINGS_CONNECTOR_URL` from a developer's `.env`. Run beside a live server with the connector configured, it had replaced the server's connector key on disk, after which the connector's calls were refused.
 
+== v0.17.4 -- done
+
+* The doorbell's subject ends with the time of the ring, `check /messages [2026-12-27 16:23:01Z]`, so that each ring is its own mail thread. With one fixed subject, Gemini's mail trigger fired for the first of four rings a minute apart and for none of the others. A filter that matched the whole subject must now match its start.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

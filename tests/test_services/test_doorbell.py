@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import smtplib
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.core.config import DoorbellConfigError, MusingsSettings, SmtpConfig
 from app.models.message import Message
-from app.services.doorbell import Doorbell, SmtpMailer, doorbell_get
+from app.services.doorbell import RING_TEXT, Doorbell, SmtpMailer, doorbell_get, subject_build
 
 
 def message_make(content: str, author: str = "rudolph") -> Message:
@@ -180,7 +181,7 @@ def test_mailer_uses_verified_tls_before_login(monkeypatch) -> None:
         ("connect", "smtp.example.org", 587),
         ("starttls", ssl.CERT_REQUIRED, True),
         ("login", "u", "p"),
-        ("send", "to@example.org, two@example.org", "check /messages", "check /messages\n"),
+        ("send", "to@example.org, two@example.org", SUBJECT_SHAPE, "check /messages\n"),
         ("close",),
     ]
 
@@ -247,3 +248,40 @@ def test_mention_mode_needs_a_name(monkeypatch) -> None:
     )
     with pytest.raises(DoorbellConfigError, match="MUSINGS_DOORBELL_NAME"):
         settings.doorbellSmtp_config()
+
+
+class _Shape:
+    """Equal to any string a pattern matches in full, for comparing a stamped subject."""
+
+    def __init__(self, pattern: str) -> None:
+        self.pattern = re.compile(pattern)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and self.pattern.fullmatch(other) is not None
+
+    def __repr__(self) -> str:
+        return f"<matches {self.pattern.pattern}>"
+
+
+SUBJECT_SHAPE = _Shape(r"check /messages \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\]")
+
+
+def test_each_ring_has_a_subject_of_its_own_that_starts_the_same() -> None:
+    """Two rings a minute apart must not share a subject, or a mail reader threads them."""
+    first = subject_build(datetime(2026, 12, 27, 15, 47, 35, tzinfo=timezone.utc))
+    second = subject_build(datetime(2026, 12, 27, 15, 48, 34, tzinfo=timezone.utc))
+    assert first == "check /messages [2026-12-27 15:47:35Z]"
+    assert first != second
+    assert first.startswith(RING_TEXT + " ") and second.startswith(RING_TEXT + " ")
+    assert subject_build() == SUBJECT_SHAPE
+
+
+def test_the_subject_carries_the_time_in_utc_and_nothing_of_the_message() -> None:
+    """A local or naive time is written as UTC; the body stays the fixed text."""
+    eastern = timezone(timedelta(hours=-5))
+    assert subject_build(datetime(2026, 12, 27, 11, 23, 1, tzinfo=eastern)).endswith("[2026-12-27 16:23:01Z]")
+    assert subject_build(datetime(2026, 12, 27, 16, 23, 1)).endswith("[2026-12-27 16:23:01Z]")
+    config = SmtpConfig(("a@example.org",), "b@example.org", "smtp.example.org", 587)
+    email = SmtpMailer(config).email_build()
+    assert email.get_content() == "check /messages\n"
+    assert email["Subject"] == SUBJECT_SHAPE
