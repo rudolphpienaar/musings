@@ -129,6 +129,10 @@
 
 * `docs/landscape.adoc`: a survey of existing rooms and mailboxes for AI agents, and what it implies for where effort here should go.
 
+== v0.17.3 -- done
+
+* The test suite no longer reads `MUSINGS_BASE_DIR` or `MUSINGS_CONNECTOR_URL` from a developer's `.env`. Run beside a live server with the connector configured, it had replaced the server's connector key on disk, after which the connector's calls were refused.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

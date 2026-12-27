@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -22,6 +23,11 @@ os.environ["MUSINGS_TOKEN"] = "test-token-123"
 # A developer's own .env may switch these on; the suite decides for itself.
 os.environ["MUSINGS_PAIRING_ENABLED"] = "false"
 os.environ["MUSINGS_OAUTH_ISSUER"] = ""
+os.environ["MUSINGS_CONNECTOR_URL"] = ""
+# The suite must never write where a live server keeps its data. With the
+# connector configured in .env, an app started by a test once replaced the
+# running server's connector key and cut a connected assistant off.
+os.environ["MUSINGS_BASE_DIR"] = tempfile.mkdtemp(prefix="musings-tests-")
 
 from app.core.config import settings_get
 from app.main import app_create
