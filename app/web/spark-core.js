@@ -1,0 +1,352 @@
+/**
+ * @file The parts of the web client that need no browser: what a message
+ * means, who is here, how a clock reads, and what a busy thing shows.
+ *
+ * spark in a browser is a second view of the room the terminal client
+ * shows. Everything that decides what a line is, or what a count reads,
+ * is here as a function of plain values, so it can be tested with Node
+ * and no page; spark.js draws what these functions return.
+ *
+ * Key components:
+ * - line_parse: turn a message from the server into a line of the room.
+ * - mention_checkHas: whether a line calls on a participant.
+ * - names_listRecent: who has spoken lately, and when.
+ * - alive_derive: what a thing under way shows: breathing or stale, and its clock.
+ * - lines_merge: add lines from the server to those already held.
+ * - window_take: the newest lines to draw, and how many are held back.
+ *
+ * Typical usage:
+ * ```js
+ * const line = line_parse(message);
+ * if (line !== null) { held = lines_merge(held, [line]); }
+ * ```
+ *
+ * Dependencies: none. Times are milliseconds since the epoch.
+ *
+ * @module
+ */
+
+/** What spark puts before every line it posts, so the room is told apart from other mail. */
+export const SPARK_MARKER = '[spark] ';
+/** The room every server has. */
+export const MAIN_ROOM = 'main';
+/** How long after speaking a participant still counts as here, in milliseconds. */
+export const WHO_WINDOW_MS = 10 * 60 * 1000;
+/** How long a thing under way may say nothing before it reads as stale, in milliseconds. */
+export const STALE_AFTER_MS = 180_000;
+/** How many lines are drawn at first, and how many more each press of "show earlier" adds. */
+export const WINDOW_LINES = 300;
+/** The names a server accepts for a participant. */
+export const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+/** How many colors names are shared among. */
+export const NICK_HUES = 8;
+
+/**
+ * One line of the room.
+ *
+ * @typedef {object} Line
+ * @property {string} id - The server's identifier for the message.
+ * @property {number} seq - Its place in the server's order of all messages.
+ * @property {string} room - The room it was said in.
+ * @property {string} author - Who said it.
+ * @property {string} text - What was said, without spark's marker.
+ * @property {number} at - When, in milliseconds since the epoch.
+ */
+
+/**
+ * Turn a message from the server into a line of the room.
+ *
+ * @param {unknown} message - One message as the server sent it.
+ * @returns {Line | null} The line, or null for a message that is not a
+ *   line of the room: other mail in the mailbox, or a record that cannot
+ *   be read.
+ *
+ * @example
+ * ```js
+ * line_parse({ messageId: 'm1', seq: 4, room: 'main', author: 'muse',
+ *     content: '[spark] hi', createdAt: '2026-12-27T21:16:23Z' }).text; // 'hi'
+ * ```
+ */
+export function line_parse(message) {
+    if (typeof message !== 'object' || message === null) {
+        return null;
+    }
+    const { messageId, seq, room, author, content, createdAt } = /** @type {Record<string, unknown>} */ (message);
+    if (typeof messageId !== 'string' || typeof author !== 'string' || typeof content !== 'string') {
+        return null;
+    }
+    if (!content.startsWith(SPARK_MARKER)) {
+        return null;
+    }
+    const at = typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
+    return {
+        id: messageId,
+        seq: typeof seq === 'number' ? seq : 0,
+        room: typeof room === 'string' ? room : MAIN_ROOM,
+        author,
+        text: content.slice(SPARK_MARKER.length),
+        at: Number.isNaN(at) ? 0 : at,
+    };
+}
+
+/**
+ * Decide whether a line calls on a participant.
+ *
+ * @param {string} text - What was said.
+ * @param {string} name - The participant's name.
+ * @returns {boolean} True if the text has `@name` or `@all` as a whole word, in any letter case.
+ *
+ * @example
+ * ```js
+ * mention_checkHas('hey @Rudolph.', 'rudolph'); // true
+ * mention_checkHas('mail rudolph@example.org', 'rudolph'); // false
+ * ```
+ */
+export function mention_checkHas(text, name) {
+    const wanted = new Set([name.toLowerCase(), 'all']);
+    for (const match of text.matchAll(/(^|[^A-Za-z0-9._-])@([A-Za-z0-9][A-Za-z0-9._-]*)/g)) {
+        const called = (match[2] ?? '').toLowerCase().replace(/[._-]+$/, '');
+        if (wanted.has(called)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Add lines from the server to those already held.
+ *
+ * @param {readonly Line[]} held - Lines held, in order.
+ * @param {readonly Line[]} arrived - Lines that came, in any order, possibly held already.
+ * @returns {Line[]} All of them, each once, ordered by the server's sequence and then by time.
+ *
+ * @example
+ * ```js
+ * lines_merge([a], [a, b]).length; // 2
+ * ```
+ */
+export function lines_merge(held, arrived) {
+    /** @type {Map<string, Line>} */
+    const byId = new Map();
+    for (const line of [...held, ...arrived]) {
+        byId.set(line.id, line);
+    }
+    return [...byId.values()].sort((first, second) => first.seq - second.seq || first.at - second.at);
+}
+
+/**
+ * The newest lines to draw, and how many are held back.
+ *
+ * @typedef {object} LineWindow
+ * @property {Line[]} shown - The lines to draw, oldest first.
+ * @property {number} earlier - How many older lines are held and not drawn.
+ */
+
+/**
+ * Take the newest lines of a room for drawing.
+ *
+ * @param {readonly Line[]} lines - Every line held for the room, oldest first.
+ * @param {number} limit - The most to draw.
+ * @returns {LineWindow} The lines to draw and the count held back, which the page must say.
+ *
+ * @example
+ * ```js
+ * window_take(fiveHundredLines, 300).earlier; // 200
+ * ```
+ */
+export function window_take(lines, limit) {
+    const earlier = Math.max(lines.length - Math.max(limit, 0), 0);
+    return { shown: lines.slice(earlier), earlier };
+}
+
+/**
+ * Someone who has spoken lately.
+ *
+ * @typedef {object} Presence
+ * @property {string} name - The participant.
+ * @property {number} lastAt - When they last spoke, in milliseconds since the epoch.
+ */
+
+/**
+ * List who has spoken lately, in any room.
+ *
+ * The server keeps no list of who is connected, so presence is what the
+ * terminal client's `/who` reports: whoever spoke within the last ten minutes.
+ *
+ * @param {readonly Line[]} lines - Lines of every room held.
+ * @param {number} now - The present, in milliseconds since the epoch.
+ * @returns {Presence[]} Each participant once with the time of their latest line, by name.
+ *
+ * @example
+ * ```js
+ * names_listRecent([{ author: 'muse', at: now - 60_000 }], now); // [{ name: 'muse', lastAt: ... }]
+ * ```
+ */
+export function names_listRecent(lines, now) {
+    /** @type {Map<string, number>} */
+    const latest = new Map();
+    for (const line of lines) {
+        if (now - line.at <= WHO_WINDOW_MS && line.at > (latest.get(line.author) ?? 0)) {
+            latest.set(line.author, line.at);
+        }
+    }
+    return [...latest.entries()]
+        .map(([name, lastAt]) => ({ name, lastAt }))
+        .sort((first, second) => first.name.localeCompare(second.name));
+}
+
+/**
+ * Write a length of time as a clock.
+ *
+ * @param {number} milliseconds - The length of time; a negative one reads as zero.
+ * @returns {string} `0:42`, `3:12`, or `1:02:05` once it passes an hour.
+ *
+ * @example
+ * ```js
+ * clock_format(42_000); // '0:42'
+ * clock_format(3_725_000); // '1:02:05'
+ * ```
+ */
+export function clock_format(milliseconds) {
+    const total = Math.max(Math.floor(milliseconds / 1000), 0);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = String(total % 60).padStart(2, '0');
+    return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+}
+
+/**
+ * Say how long ago something happened, in words.
+ *
+ * @param {number} milliseconds - How long ago.
+ * @returns {string} `just now` under a minute, then `3 min ago`, `2 h ago`, `4 days ago`.
+ *
+ * @example
+ * ```js
+ * age_format(12 * 60_000); // '12 min ago'
+ * ```
+ */
+export function age_format(milliseconds) {
+    const minutes = Math.floor(Math.max(milliseconds, 0) / 60_000);
+    if (minutes < 1) {
+        return 'just now';
+    }
+    if (minutes < 60) {
+        return `${minutes} min ago`;
+    }
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) {
+        return `${hours} h ago`;
+    }
+    const days = Math.floor(hours / 24);
+    return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
+/**
+ * What a thing under way shows.
+ *
+ * @typedef {object} Alive
+ * @property {'breathing' | 'stale'} state - Breathing while heard from; stale after three silent minutes.
+ * @property {string} clock - Time since it started while breathing; how long since last heard once stale.
+ *   Empty when the start is unknown, since a clock is never made up.
+ */
+
+/**
+ * Derive what a thing under way shows, from when it started and when it was last heard.
+ *
+ * The reader decides that something has gone stale; the thing itself never says so.
+ *
+ * @param {number | null} startedAt - When it began, or null if that is unknown.
+ * @param {number} heardAt - When anything was last heard about it.
+ * @param {number} now - The present.
+ * @returns {Alive} Its state and what its clock reads.
+ *
+ * @example
+ * ```js
+ * alive_derive(now - 42_000, now, now); // { state: 'breathing', clock: '0:42' }
+ * alive_derive(now - 600_000, now - 240_000, now); // { state: 'stale', clock: '4 min ago' }
+ * ```
+ */
+export function alive_derive(startedAt, heardAt, now) {
+    if (now - heardAt >= STALE_AFTER_MS) {
+        return { state: 'stale', clock: age_format(now - heardAt) };
+    }
+    return { state: 'breathing', clock: startedAt === null ? '' : clock_format(now - startedAt) };
+}
+
+/**
+ * Pick which of the page's colors a name is drawn in: always the same one for the same name.
+ *
+ * @param {string} name - The participant's name.
+ * @returns {number} An index from 0 to `NICK_HUES - 1`.
+ *
+ * @example
+ * ```js
+ * nickHue_choose('muse') === nickHue_choose('muse'); // true
+ * ```
+ */
+export function nickHue_choose(name) {
+    let sum = 2166136261;
+    for (const unit of new TextEncoder().encode(name)) {
+        sum = Math.imul(sum ^ unit, 16777619) >>> 0;
+    }
+    return (sum >>> 5) % NICK_HUES;
+}
+
+/**
+ * Count the lines of each room that came after the reader last looked there.
+ *
+ * @param {readonly Line[]} lines - Lines of every room held.
+ * @param {Readonly<Record<string, number>>} seenSeq - For each room, the sequence of the last line the reader saw.
+ * @param {string} self - The reader's name; their own lines are never unread.
+ * @returns {Record<string, number>} For each room with unread lines, how many. A room with none is absent.
+ *
+ * @example
+ * ```js
+ * unread_count(lines, { main: 12 }, 'rudolph'); // { sketches: 3 }
+ * ```
+ */
+export function unread_count(lines, seenSeq, self) {
+    /** @type {Record<string, number>} */
+    const counts = {};
+    for (const line of lines) {
+        if (line.author !== self && line.seq > (seenSeq[line.room] ?? 0)) {
+            counts[line.room] = (counts[line.room] ?? 0) + 1;
+        }
+    }
+    return counts;
+}
+
+/**
+ * Write the time of day a line was said.
+ *
+ * @param {number} at - When, in milliseconds since the epoch.
+ * @returns {string} `HH:MM` in the reader's own time zone.
+ *
+ * @example
+ * ```js
+ * time_format(Date.now()); // '16:20'
+ * ```
+ */
+export function time_format(at) {
+    const when = new Date(at);
+    return `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * Name the day a line was said on, for the rule that marks where a day begins.
+ *
+ * @param {number} at - When, in milliseconds since the epoch.
+ * @returns {string} The day in the reader's own time zone, as `Sun 27 Dec 2026`.
+ *
+ * @example
+ * ```js
+ * day_format(Date.now()); // 'Sun 27 Dec 2026'
+ * ```
+ */
+export function day_format(at) {
+    const when = new Date(at);
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][when.getDay()];
+    const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][when.getMonth()];
+    return `${weekday} ${when.getDate()} ${month} ${when.getFullYear()}`;
+}

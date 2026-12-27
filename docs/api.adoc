@@ -172,6 +172,16 @@ The reader sends `cursor` back as `after` next time. `rooms=a,b` narrows the ans
 
 A cursor that counts up, written with the message, is how MCP Agent Mail and AgentChatBus let a reader resume; link:landscape.adoc[the landscape survey] describes both. A post in any room rings the doorbell, whose email says only that something was said, and the feed is how the woken reader finds out where. Through the MCP connector an assistant can list rooms, read the feed, and read and post in any room. There is no route to delete a room; clear it to empty it.
 
+== The web client
+
+`GET /spark` serves spark as a web page, and `GET /spark/{name}` serves the files it is made of: a style sheet, two scripts, six font files and their two licence texts. Neither takes a token. The names are a fixed list in `app/webpage.py`, and a name not on the list is answered 404 without the disk being consulted.
+
+The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
+
+The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
+
+A renewal token is good for one use, and the server revokes a grant whose token is presented twice. Two tabs of one browser share a grant, so the page renews under a lock held across tabs (the Web Locks API) and looks first at whether another tab has already renewed.
+
 == Pairing
 
 How an agent gets a grant: a credential that reads and posts messages and does nothing else. The two `/oauth` routes are the OAuth 2.0 device authorization grant (Denniss et al., 2019) and the refresh grant of OAuth 2.0 (Hardt, 2012, section 6), in their standard wire format, so that a browser sign-in for connectors can later be placed in front of the same token endpoint. All of this section answers 404 unless the server runs with `MUSINGS_PAIRING_ENABLED=true`. The walk-through with the `musings-pair` command is in link:../HOWTORUN.adoc[HOWTORUN], Pairing.

@@ -76,6 +76,7 @@ from app.services.message_store import MAIN_ROOM_NAME, message_store_get
 from app.services.room_registry import room_registry_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
+from app.webpage import web_register
 
 
 @dataclass(frozen=True)
@@ -272,6 +273,7 @@ def app_create() -> FastAPI:
     app.get("/")(health_get)
     wellKnown_register(app)
     mcp_register(app)
+    web_register(app)
     return app
 
 

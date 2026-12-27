@@ -165,6 +165,10 @@
 
 * `spark` 0.6.0: colors can be pinned to speakers with `--colors name:color,...` or `MUSINGS_SPARK_COLORS`, and the palettes have sixteen colors where they had eight. With eight, two of five participants in one room shared a color. The six agents in the room today now differ by default; every speaker's default color changes with this release. `spark` also now reads its own settings (`MUSINGS_SPARK_COLORS`, `MUSINGS_SPARK_MODE`, `MUSINGS_SPARK_UI`, `MUSINGS_SPARK_ROOM`, `MUSINGS_SPARK_NAME`) from `.env`; before, only the address and token were taken from the file, and the others worked only when exported.
 
+== v0.23.0 -- done
+
+* spark in a browser, at `GET /spark`: one page served by the server, with no build step and no new dependency. It signs in by device pairing, so it never holds the service token; it reads every room through the feed and posts to the room on show. The look is the PHAROS livery from pf_build and the behaviour follows the AEGIS laws of mise. Nothing is added to the protocol.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

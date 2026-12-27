@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musings"
-version = "0.22.0"
+version = "0.23.0"
 description = "A mortal FastAPI service for file injection and command execution."
 authors = [
     {name = "Rudolph Pienaar", email = "rudolph.pienaar@childrens.harvard.edu"}
@@ -44,6 +44,9 @@ musings-mcp = "connector.main:connector_run"
 
 [tool.setuptools.packages.find]
 include = ["app*", "client*", "connector*"]
+
+[tool.setuptools.package-data]
+app = ["web/*", "web/fonts/*"]
 
 [tool.ruff]
 line-length = 100
