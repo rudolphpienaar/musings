@@ -66,10 +66,12 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
+UI_CHOICES: tuple[str, ...] = ("auto", "screen", "line")
+UI_DEFAULT: str = "auto"
 SPLASH_ART: str = r"""
                           __
    _________  ____ ______/ /__
@@ -1132,6 +1134,49 @@ def listening_run(room: Room, interval: float, history: int, palette: Palette | 
     return 0
 
 
+def screen_try(
+    room: Room,
+    watchRoom: Room,
+    interval: float,
+    history: int | None,
+    palette: Palette | None,
+) -> int | None:
+    """Run the conversation on the full screen, if this terminal can show one.
+
+    Args:
+        room: The view the participant speaks through.
+        watchRoom: The view polled for others' lines.
+        interval: Seconds between polls.
+        history: The most earlier lines to load; None for the screen's own default.
+        palette: Colors; None draws without color.
+
+    Returns:
+        The exit status of the conversation, or None when the full
+        screen is not to be had: there is no ``curses`` here, as on
+        Windows, or the terminal cannot be driven by it.
+
+    Example:
+        >>> screen_try(room, watchRoom, 2.0, None, None)  # doctest: +SKIP
+        0
+    """
+    try:
+        # Imported here because curses is missing on some platforms, and
+        # the line mode, --say and --listen must work without it.
+        import curses  # noqa: PLC0415
+
+        from client.spark_screen import screen_run  # noqa: PLC0415
+    except ImportError:
+        return None
+    try:
+        return screen_run(room, watchRoom, interval, history, palette)
+    except curses.error:
+        # Whatever the screen read before it failed has not been shown to
+        # anyone, so the line mode that follows must be handed it again.
+        with room.memory.lock:
+            room.memory.seen.clear()
+        return None
+
+
 def spark_run(argv: list[str] | None = None) -> None:
     """Run spark: join the room, say one line, or listen.
 
@@ -1180,6 +1225,15 @@ def spark_run(argv: list[str] | None = None) -> None:
         "room every agent reads). With --say and --listen the room must exist; in "
         "conversation it is made if it does not.",
     )
+    parser.add_argument(
+        "--ui",
+        choices=UI_CHOICES,
+        default=os.environ.get("MUSINGS_SPARK_UI") or UI_DEFAULT,
+        help="How a conversation is shown: screen takes the whole terminal, with a "
+        "status bar and scrollback; line prints each line as it comes; auto is screen "
+        f"on a terminal that can do it and line otherwise (default: MUSINGS_SPARK_UI, "
+        f"then {UI_DEFAULT}). --say and --listen are not affected.",
+    )
     parser.add_argument("--version", action="version", version=f"spark {__version__}")
     parser.add_argument(
         "--mode",
@@ -1190,6 +1244,8 @@ def spark_run(argv: list[str] | None = None) -> None:
         "pipe is never colored, and NO_COLOR turns color off.",
     )
     args = parser.parse_args(argv)
+    if args.ui not in UI_CHOICES:
+        parser.error(f"MUSINGS_SPARK_UI must be one of {list(UI_CHOICES)}, not {args.ui!r}")
     if args.mode not in PALETTES:
         parser.error(f"MUSINGS_SPARK_MODE must be one of {sorted(PALETTES)}, not {args.mode!r}")
     palette: Palette | None = palette_choose(args.mode)
@@ -1225,6 +1281,12 @@ def spark_run(argv: list[str] | None = None) -> None:
         except RoomError as error:
             print(f"spark: cannot join the room {args.room}: {error}", file=sys.stderr)
             raise SystemExit(1) from error
+    if args.ui != "line" and sys.stdin.isatty() and sys.stdout.isatty():
+        status: int | None = screen_try(room, watchRoom, args.interval, args.history, palette)
+        if status is not None:
+            raise SystemExit(status)
+        if args.ui == "screen":
+            print("spark: this terminal cannot show the full screen; using lines", file=sys.stderr)
     raise SystemExit(conversation_run(room, watchRoom, args.interval, history, palette))
 
 
