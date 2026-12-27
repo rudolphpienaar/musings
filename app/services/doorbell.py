@@ -42,6 +42,7 @@ import smtplib
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from functools import lru_cache
@@ -54,6 +55,36 @@ LOGGER = logging.getLogger(__name__)
 RING_TEXT: str = "check /messages"
 SMTP_IMPLICIT_TLS_PORT: int = 465
 SMTP_TIMEOUT_SECONDS: float = 15.0
+
+
+def subject_build(sentAt: datetime | None = None) -> str:
+    """Build a doorbell subject that no other ring shares.
+
+    Mail readers group messages with the same subject into one thread,
+    and a trigger on new mail may fire once for a thread and not again
+    for what is added to it: one assistant woke for the first ring and
+    ignored the three that followed a minute apart. The time makes each
+    subject its own thread. It still begins with ``RING_TEXT``, so a
+    filter should match the start of the subject, not the whole of it.
+    The subject says when the bell rang and nothing about the message.
+
+    Args:
+        sentAt: The moment of the ring; None means now. A naive value
+            is taken as UTC.
+
+    Returns:
+        ``RING_TEXT``, a space, and the UTC time to the second in
+        square brackets.
+
+    Example:
+        >>> subject_build(datetime(2026, 12, 27, 16, 23, 1, tzinfo=timezone.utc))
+        'check /messages [2026-12-27 16:23:01Z]'
+    """
+    moment: datetime = sentAt if sentAt is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    stamp: str = moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+    return f"{RING_TEXT} [{stamp}]"
 
 
 @dataclass(frozen=True)
@@ -70,21 +101,26 @@ class SmtpMailer:
 
     config: SmtpConfig
 
-    def email_build(self) -> EmailMessage:
-        """Build the fixed email.
+    def email_build(self, sentAt: datetime | None = None) -> EmailMessage:
+        """Build the doorbell email.
+
+        Args:
+            sentAt: The moment to stamp the subject with; None means now.
 
         Returns:
-            A message whose subject and body are both ``RING_TEXT``.
+            A message whose body is ``RING_TEXT`` and whose subject is
+            ``RING_TEXT`` followed by the time, as ``subject_build`` gives it.
 
         Example:
             >>> config = SmtpConfig(("a@example.org",), "b@example.org", "smtp.example.org", 587)
-            >>> SmtpMailer(config).email_build()["Subject"]
-            'check /messages'
+            >>> when = datetime(2026, 12, 27, 16, 23, 1, tzinfo=timezone.utc)
+            >>> SmtpMailer(config).email_build(when)["Subject"]
+            'check /messages [2026-12-27 16:23:01Z]'
         """
         email = EmailMessage()
         email["From"] = self.config.sender
         email["To"] = ", ".join(self.config.recipients)
-        email["Subject"] = RING_TEXT
+        email["Subject"] = subject_build(sentAt)
         email["Date"] = formatdate(localtime=True)
         email["Message-ID"] = make_msgid(domain="musings")
         email["Auto-Submitted"] = "auto-generated"
