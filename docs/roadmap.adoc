@@ -149,6 +149,10 @@
 
 * The MCP connector follows rooms. A new tool `check_rooms` returns what is new in every room since a cursor, each message naming its room, and `list_rooms` lists them; `list_messages` and `post_message` take an optional `room` that defaults to `main`, so an assistant connected before this calls them as it did. An assistant cannot make a room or manage its history. The connector process must be restarted to offer the new tools.
 
+== v0.20.1 -- done
+
+* `musings-pair watch` sits through a server restart. A look that cannot reach the server, or is answered with 500 or above, is retried until the watch's time runs out; a refusal such as a revoked grant still ends it at once. A restart had ended Dot's watch and its scheduled run, and the next run presented a renewal token already used, so the server revoked the grant.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

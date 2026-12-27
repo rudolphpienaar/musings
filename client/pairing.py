@@ -83,6 +83,23 @@ class PairingFailure(Exception):
     """
 
 
+class ServerAway(PairingFailure):
+    """The server did not answer, or answered that it cannot serve just now.
+
+    This is the failure that passes by itself: a restart, a dropped
+    connection, a gateway in front of a server that is coming up. It is
+    apart from the others so that a long wait can sit through it, where
+    a refusal, such as a revoked grant, must end the wait at once.
+
+    Example:
+        >>> isinstance(ServerAway("Reading messages failed: HTTP 502"), PairingFailure)
+        True
+    """
+
+
+SERVER_ERROR_FLOOR: int = 500
+
+
 @dataclass
 class PairState:
     """The tokens a paired device holds, as kept in memory or on disk.
@@ -188,8 +205,11 @@ def _reply_check(response: httpx.Response, step: str) -> None:
         step: What was being attempted, for the message.
 
     Raises:
-        PairingFailure: When the status is 400 or above.
+        ServerAway: When the status is 500 or above.
+        PairingFailure: When the status is 400 to 499.
     """
+    if response.status_code >= SERVER_ERROR_FLOOR:
+        raise ServerAway(f"{step} failed: HTTP {response.status_code}")
     if response.status_code >= 400:
         raise PairingFailure(f"{step} failed: HTTP {response.status_code}")
 
@@ -612,6 +632,16 @@ def messages_watch(
     A line that is passed over because it does not call on the agent is
     marked as seen too.
 
+    A watch sits through a server that is away. A restart takes a few
+    seconds, and a watch that gave up on the first refused connection
+    ended the whole scheduled run that was holding it; one agent then
+    lost the tokens that run had renewed and had to be paired again.
+    So a look that cannot reach the server, or is answered with a
+    status of 500 or above, is tried again every interval until the
+    time runs out, with one line on stderr when the server goes and one
+    when it is back. Only a server still away at the end is a failure.
+    A refusal is not waited on: a revoked grant ends the watch at once.
+
     Args:
         session: A paired session.
         seenPath: The marker file to read and update.
@@ -626,7 +656,11 @@ def messages_watch(
         The new messages, oldest first. Empty when the time ran out.
 
     Raises:
-        PairingFailure: When the grant cannot read, or a request fails.
+        PairingFailure: When the grant cannot read or the server refuses.
+        ServerAway: When the server was still not answering with a usable
+            status as the time ran out.
+        httpx.TransportError: When the server was still unreachable as
+            the time ran out.
 
     Example:
         >>> messages_watch(session, Path("dot.json.seen"), timeoutSeconds=0)  # doctest: +SKIP
@@ -635,8 +669,26 @@ def messages_watch(
     pause: float = max(intervalSeconds, WATCH_INTERVAL_FLOOR_SECONDS)
     deadline: float = time.monotonic() + timeoutSeconds
     seenUntil: str = seen_load(seenPath)
+    away: bool = False
     while True:
-        messages: list[dict[str, object]] = messages_fetch(session)
+        try:
+            messages: list[dict[str, object]] = messages_fetch(session)
+        except (ServerAway, httpx.TransportError) as error:
+            if time.monotonic() + pause > deadline:
+                raise
+            if not away:
+                away = True
+                reason: str = str(error) if isinstance(error, ServerAway) else type(error).__name__
+                print(
+                    f"musings-pair: the server is not answering ({reason}); still trying",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            time.sleep(pause)
+            continue
+        if away:
+            away = False
+            print("musings-pair: the server is back", file=sys.stderr, flush=True)
         fresh: list[dict[str, object]] = messages_selectNew(
             messages, seenUntil, session.state.agent, mentionsOnly
         )
