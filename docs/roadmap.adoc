@@ -121,6 +121,10 @@
 
 * The MCP connector, second of three stages (issue #28). `musings-mcp` is a separate process serving two tools, `list_messages` and `post_message`, over Streamable HTTP; the main server forwards `/mcp` to it on loopback. It holds no credential: each call takes the caller's connector token to three internal routes, where the main server checks grant, audience and scope every time. A sandboxed systemd user unit hides `.env` and the data directory from it. The MCP SDK is an optional extra, `musings[mcp]`. Tested with the SDK's own client against a live server and connector. Not yet connected to any assistant.
 
+== v0.17.1 -- done
+
+* Sign-in accepts a `state` of up to 4,096 characters. The first real connector, Gemini, sends 1,134, and the earlier limit of 1,024 refused it.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

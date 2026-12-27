@@ -281,7 +281,7 @@ def test_an_unknown_client_or_redirect_gets_a_page_and_no_redirect(
         ({"code_challenge": "short"}, "invalid_request"),
         ({"scope": "jobs:submit"}, "invalid_scope"),
         ({"resource": "https://other.example.org/mcp"}, "invalid_target"),
-        ({"state": "s" * 2000}, "invalid_request"),
+        ({"state": "s" * 5000}, "invalid_request"),
     ],
 )
 def test_a_faulty_request_from_a_known_client_is_reported_to_it(
@@ -644,3 +644,15 @@ def test_the_issuer_is_normalised_and_optional(monkeypatch) -> None:
     assert MusingsSettings().oauthIssuer == "http://127.0.0.1:8000"
     monkeypatch.setenv("MUSINGS_OAUTH_ISSUER", "")
     assert MusingsSettings().oauthIssuer is None
+
+
+def test_a_long_state_as_gemini_sends_is_carried_through(test_client, auth_headers, signin) -> None:
+    """Gemini's state is 1,134 characters; it must come back unchanged, not be refused."""
+    made = register(test_client, auth_headers)
+    long = "Gm-" + "a1B2_" * 226 + "z"
+    assert len(long) == 1134
+    started = authorize(test_client, made, state=long)
+    assert started.status_code == 303
+    page = waiting(test_client, started)
+    assert approve(test_client, auth_headers, code_read(page)).status_code == 200
+    assert landing(waiting(test_client, started))["state"] == long

@@ -78,7 +78,9 @@ COOKIE_PREFIX: str = "musings_signin_"
 REQUEST_ID_LENGTH: int = 16
 REQUEST_ID_PATTERN: re.Pattern[str] = re.compile(r"^[0-9a-f]{16}$")
 CHALLENGE_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
-STATE_MAX_LENGTH: int = 1024
+# The value is the client's own and is only echoed back. Gemini's is 1,134
+# characters, so the limit is there to bound a request, not to shape one.
+STATE_MAX_LENGTH: int = 4096
 REFRESH_SECONDS: int = 3
 OAUTH_PATH: str = f"{API_PREFIX}/oauth"
 PAGE_HEADERS: dict[str, str] = {
