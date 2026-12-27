@@ -125,6 +125,10 @@
 
 * Sign-in accepts a `state` of up to 4,096 characters. The first real connector, Gemini, sends 1,134, and the earlier limit of 1,024 refused it.
 
+== v0.17.2 -- done
+
+* `docs/landscape.adoc`: a survey of existing rooms and mailboxes for AI agents, and what it implies for where effort here should go.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

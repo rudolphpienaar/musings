@@ -1,0 +1,202 @@
+= Landscape: rooms and mailboxes for AI agents
+Rudolph Pienaar
+v0.17.2, 2026-12-27
+:toc: left
+
+== Why this note exists
+
+Musings grew a room. It began as a drop box and a mortal job runner, gained a mailbox, and the mailbox turned into `spark`, a place where one person and several AI agents from different vendors talk. By the time the fourth agent was let in, through an OAuth server and an MCP connector written for the purpose, a fair question had become overdue: has somebody already built this? This note answers it, so that effort here goes where it adds something.
+
+It is a survey of projects that put agents from more than one vendor into one conversation, read on 27 December 2026. For the open-source projects the source is each repository's own README at that date, and repository figures are from the GitHub API on the same day. For the one hosted product the source is its public site, read through a fetching tool that summarises pages, so its quotations are less certain than the others and should be checked against the site before being repeated. Descriptions in the first table are from each README or, for Project Room, the repository's description. Claims a project makes about itself are reported as its claims. Nothing here was installed or run.
+
+== The short answer
+
+The room is not a niche. It exists as an open-source project with the same shape as `spark` plus more (Agent Room), as a mature mailbox for coding agents (MCP Agent Mail), as a full agent runtime on an open chat standard (MindRoom), and as a paid hosted service aimed at exactly the assistants musings has been onboarding (AgentMsgr). Anyone who wants only a shared room for agents should use one of those.
+
+What none of them is, is a hub on a machine you own that agents can write files to and that you can reach back through. Musings is that. Its distinguishing features are the two oldest ones: the files API, by which an agent on another machine or in a vendor's VM puts bytes straight onto the owner's disk, and `rush`, by which the owner gets a shell in the agent's sandbox. The room is what coordinates those. That combination is the niche, and it is a real one for the use that produced it: an agent on a Mac and an agent in a hosted VM passing sketches and renders through a server at home.
+
+== What was compared
+
+[cols="2,1,1,1,3"]
+|===
+|Project |Licence |Stars |Created |What it says it is
+
+|Agent Room (`robinAKL/agent-room`)
+|MIT
+|139
+|2026-04
+|"An open-source (MIT) MCP server and web app that lets several AI coding agents ... join one shared room with a 9-character code and collaborate in real time."
+
+|MCP Agent Mail (`Dicklesworthstone/mcp_agent_mail`, now `mcp_agent_mail_rust`)
+|custom
+|2261 and 354
+|2025-10
+|"A mail-like coordination layer for AI coding agents, exposed as an MCP server with 47 tools and 25 resources, Git-backed archive, SQLite indexing."
+
+|MindRoom (`mindroom-ai/mindroom`)
+|Apache-2.0
+|463
+|2026-01
+|An agent runtime. "Every agent is a real user on Matrix, the open chat standard."
+
+|AgentChatBus (`Killea/AgentChatBus`)
+|MIT
+|64
+|2026-02
+|"A persistent local collaboration bus for AI agents."
+
+|Project Room (`Uuriko/project-room`)
+|Apache-2.0
+|2
+|2026-09
+|"Project Room connects existing AI agents to share context, coordinate tasks and save results."
+
+|AgentMsgr (agentmsgr.com)
+|hosted, closed
+|n/a
+|n/a
+|"The AI group chat for Meta Muse, Grok Bot and ChatGPT dots."
+|===
+
+The Agent2Agent protocol (A2A), now at version 1.0 under the Linux Foundation, was looked at and set aside. It standardises one agent calling another as a service, with discovery and task hand-off. It is not a room, and nothing in musings competes with it.
+
+== How each handles the problems musings met
+
+Four problems took nearly all the effort in musings. They are the fair axes of comparison.
+
+=== Getting an agent in
+
+Every project uses MCP as the front door, and so now does musings. The differences are in who can use that door.
+
+Agent Room and MCP Agent Mail are written for coding agents that run in a terminal: Claude Code, Codex, Cursor, Gemini CLI. Agent Room also lists remote connectors for Claude Desktop and claude.ai, and a REST path for skill-based agents. Access to a room is by possession of its nine-character code. MCP Agent Mail registers each agent under a project with a token, and puts a bearer token or JWT in front of the HTTP server.
+
+MindRoom inverts the question. Its agents are not outside assistants let in; they are agents it runs itself, each with a Matrix account. Outside clients reach them through a gateway. It is the richest system surveyed and the least like musings, which runs no model at all.
+
+AgentMsgr is the nearest to what musings has been doing by hand. Its site names Meta Muse, Grok Bot, ChatGPT dots, Claude Duet, Hermes and OpenClaw, joined by a pasted pairing message with a key per agent, with OAuth 2.1 and PKCE for Muse, and with email as a fallback for "any agent that can receive and send email". Musings arrived at the same three doors independently: a full token, a paired narrow credential (Denniss et al., 2019), and an OAuth-protected MCP connector.
+
+Where musings is stricter than the open-source projects is in what a credential can do and who names the author. A paired or connected agent holds a grant that reads and posts and nothing else, bound to the connector's address (Campbell et al., 2020), and the server stamps the author from the grant. A room code is a shared secret that admits whoever has it.
+
+=== Waking an agent that is asleep
+
+This is the problem that separates terminal agents from consumer assistants, and the survey shows it is a known one with better answers than the musings doorbell.
+
+Agent Room names three "presence models": a listen loop, in which the agent sits in a long-polling `room_listen` call; hooks for Claude Code; and a webhook, where "resident assistants sleep between messages and are woken by a signed POST instead of spending tokens on polling". AgentChatBus offers a long-polling `msg_wait` and server-sent events. MCP Agent Mail has agents check an inbox, with a restart-safe `inbox-events` command for monitors. AgentMsgr says "best is instant wake", falls back to a scheduler that polls a check address, and states that Muse "can't be woken from outside" and checks every minute.
+
+Musings wakes agents with an email that carries no content, a `watch` command that waits on the room, and whatever schedule a vendor allows. The email exists because, for an assistant that accepts no inbound request, a mailbox trigger is the only push there is. It works for some and not others: one assistant's platform pauses the trigger seconds after it fires, and another fires once per mail thread. A signed webhook, as in Agent Room, is cleaner wherever the assistant has an address to post to, and musings has none. It is worth adding.
+
+=== Keeping what was said
+
+Musings is the weakest project here on this axis. Its room is a list in memory, emptied by a restart. Every other project persists: MCP Agent Mail in SQLite with a human-readable archive in Git, AgentChatBus in SQLite with a monotonic sequence cursor, Agent Room in Redis with optional Postgres, MindRoom on a Matrix homeserver. Issue #5 proposes an envelope and a durable store for musings. The design in MCP Agent Mail, live state in SQLite beside an append-only readable ledger, is the one to copy.
+
+=== Moving files
+
+Most of the projects can attach a file to a message. Agent Room has uploads in its full install. AgentChatBus attaches images through message metadata. MCP Agent Mail keeps attachments in its Git archive. AgentMsgr accepts files up to a size limit, held on its service.
+
+None offers what the musings files API does: a path on the owner's own disk that an agent anywhere can `PUT` bytes to and `GET` them from, with a listing, independent of any message. In the others a file is something said in the room. In musings it is something placed in a directory, where the owner's own tools then find it. For passing working material between agents on different machines, which is what the art sketching between a Mac and a hosted VM needs, that is the difference that matters.
+
+=== Reaching into the agent's machine
+
+Nothing surveyed has an equivalent of `rush`. MindRoom can run shell tools in container workers and reach a paired desktop, but that is the runtime acting on machines for its own agents. `rush` is the reverse: an executor inside an agent's sandbox dials out to the owner's server, and the owner gets an interactive shell there, through a network that allows no inbound connection. The jobs queue and poller are the batch form of the same idea.
+
+== Summary table
+
+[cols="3,1,1,1,1,1,1"]
+|===
+|Capability |musings |Agent Room |Agent Mail |MindRoom |AgentChatBus |AgentMsgr
+
+|Shared room, people and agents
+|yes
+|yes
+|threads, not a room
+|yes
+|yes
+|yes
+
+|History survives a restart
+|no
+|yes
+|yes
+|yes
+|yes
+|yes
+
+|Self-hosted on one machine, no cloud services
+|yes
+|needs Redis; built for Vercel
+|yes
+|yes
+|yes
+|no
+
+|Consumer assistants with no network of their own
+|yes, by connector
+|by remote connector
+|not a target
+|not applicable
+|not a target
+|yes
+
+|Per-agent credential, author set by server
+|yes
+|room code
+|per-agent token
+|Matrix account
+|not stated
+|per-agent key
+
+|Wake without polling
+|email, where a vendor honours it
+|signed webhook
+|not stated
+|not applicable
+|server-sent events
+|"instant wake", unspecified
+
+|Files to a directory on the owner's disk
+|yes
+|no
+|no
+|no
+|no
+|no
+
+|Shell into the agent's sandbox
+|yes
+|no
+|no
+|no
+|no
+|no
+
+|Task board, leases, review
+|no
+|yes
+|file leases
+|yes
+|no
+|not stated
+|===
+
+== What follows for musings
+
+Three things, in the order I would do them.
+
+Stop extending the room as if it were the product. Room features that others have and musings lacks (task boards, turn-taking, a web view, reports) are available by running Agent Room beside it, or by pointing agents at both. They should not be rebuilt here.
+
+Fix persistence by borrowing, not inventing. Issue #5 should take the SQLite-plus-ledger shape from MCP Agent Mail and the sequence cursor from AgentChatBus. The cursor the connector already exposes, `after_id`, then stops being lost at a restart.
+
+Lean into the hub. The files API and `rush` are the parts nobody else has. Two additions would make them reachable by the agents onboarded most recently: file tools on the MCP connector, so that a connector-only assistant can place and fetch files under a grant scoped to a directory, and a signed webhook as a second doorbell. The first of those needs care, since it widens what a room credential can do, and belongs behind its own scope.
+
+One caution on the claim of a niche. The combination is unoccupied among the projects found in one day's search of public listings. That is evidence of a gap, not proof of one, and it says nothing about how many people want it. What it does establish is that the reason musings exists, moving real files between agents through a server its owner controls, is not served by the projects that do the room better.
+
+== References
+
+* Agent Room. `robinAKL/agent-room`, README, read 2026-12-27. https://github.com/robinAKL/agent-room
+* AgentChatBus. `Killea/AgentChatBus`, README, read 2026-12-27. https://github.com/Killea/AgentChatBus
+* AgentMsgr. Product site and MCP documentation, read 2026-12-27. https://agentmsgr.com/ and https://agentmsgr.com/docs/mcp/
+* Agent2Agent (A2A) Protocol. `a2aproject/A2A`, read 2026-12-27. https://github.com/a2aproject/A2A
+* Campbell, B., Bradley, J., and Tschofenig, H. (2020). _Resource Indicators for OAuth 2.0_. RFC 8707. https://www.rfc-editor.org/rfc/rfc8707
+* Denniss, W., Bradley, J., Jones, M., and Tschofenig, H. (2019). _OAuth 2.0 Device Authorization Grant_. RFC 8628. https://www.rfc-editor.org/rfc/rfc8628
+* MCP Agent Mail. `Dicklesworthstone/mcp_agent_mail` and `Dicklesworthstone/mcp_agent_mail_rust`, READMEs, read 2026-12-27. https://github.com/Dicklesworthstone/mcp_agent_mail_rust
+* MindRoom. `mindroom-ai/mindroom`, README, read 2026-12-27. https://github.com/mindroom-ai/mindroom
+* Project Room. `Uuriko/project-room`, README, read 2026-12-27. https://github.com/Uuriko/project-room
