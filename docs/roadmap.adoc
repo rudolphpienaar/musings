@@ -153,6 +153,10 @@
 
 * `musings-pair watch` sits through a server restart. A look that cannot reach the server, or is answered with 500 or above, is retried until the watch's time runs out; a refusal such as a revoked grant still ends it at once. A restart had ended Dot's watch and its scheduled run, and the next run presented a renewal token already used, so the server revoked the grant.
 
+== v0.20.2 -- done
+
+* The test suite sends no mail. With a doorbell configured in `.env`, two tests added in 0.18.0 and 0.19.0 posted through an application whose doorbell they had not replaced, and each run of them on the host of a live server sent a real doorbell email to the agents listening for one. The test setup now clears the doorbell and mail settings before settings are read, and a test asserts that an application started under test reaches no mail server.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

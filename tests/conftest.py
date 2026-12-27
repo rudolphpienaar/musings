@@ -28,6 +28,14 @@ os.environ["MUSINGS_CONNECTOR_URL"] = ""
 # connector configured in .env, an app started by a test once replaced the
 # running server's connector key and cut a connected assistant off.
 os.environ["MUSINGS_BASE_DIR"] = tempfile.mkdtemp(prefix="musings-tests-")
+# Nor may it send mail. With a doorbell configured in .env, a test that
+# posted through an application whose doorbell it had not replaced rang
+# the real one, and the agents listening for it were woken for nothing.
+os.environ["MUSINGS_DOORBELL_TO"] = ""
+os.environ["MUSINGS_DOORBELL_FROM"] = ""
+os.environ["MUSINGS_SMTP_HOST"] = ""
+os.environ["MUSINGS_SMTP_USER"] = ""
+os.environ["MUSINGS_SMTP_PASSWORD"] = ""
 
 from app.core.config import settings_get
 from app.main import app_create

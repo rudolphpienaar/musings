@@ -6,6 +6,7 @@ import asyncio
 import re
 import smtplib
 import ssl
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -285,3 +286,31 @@ def test_the_subject_carries_the_time_in_utc_and_nothing_of_the_message() -> Non
     email = SmtpMailer(config).email_build()
     assert email.get_content() == "check /messages\n"
     assert email["Subject"] == SUBJECT_SHAPE
+
+
+def test_the_suite_cannot_ring_a_live_doorbell(monkeypatch) -> None:
+    """Whatever a developer's .env says, an application started by a test sends no mail."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app_create
+    settings = MusingsSettings()
+    assert not settings.doorbellTo and not settings.smtpHost and not settings.smtpUser
+
+    attempts: list[str] = []
+
+    class Refused:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            attempts.append("connect")
+            raise AssertionError("a test tried to reach a mail server")
+
+    monkeypatch.setattr(smtplib, "SMTP", Refused)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", Refused)
+    with TestClient(app_create()) as client:
+        posted = client.post(
+            "/api/v1/messages",
+            json={"content": "said in a test"},
+            headers={"Authorization": "Bearer test-token-123"},
+        )
+        assert posted.status_code == 201
+        time.sleep(0.5)
+    assert attempts == []
