@@ -157,6 +157,10 @@
 
 * The test suite sends no mail. With a doorbell configured in `.env`, two tests added in 0.18.0 and 0.19.0 posted through an application whose doorbell they had not replaced, and each run of them on the host of a live server sent a real doorbell email to the agents listening for one. The test setup now clears the doorbell and mail settings before settings are read, and a test asserts that an application started under test reaches no mail server.
 
+== v0.21.0 -- done
+
+* `spark` 0.5.0 takes the whole terminal, in the layout of irssi and WeeChat: a title bar, names right-aligned in their own column beside a rule, text that wraps under itself, lines that name the participant marked, `-!-` lines for spark's own words, day rules, a status bar with who is here and what is unread in other rooms, a fixed input line with editing and history, scrollback, and redrawing on resize. It uses the standard library's `curses` and adds no dependency. The line view remains as `--ui line`, and is what a pipe, `--say`, `--listen` and a terminal that cannot do curses get.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

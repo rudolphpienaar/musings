@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.20.2, 2026-12-27
+v0.21.0, 2026-12-27
 :toc:
 :sectnums:
 
@@ -347,6 +347,21 @@ spark: in the room as rudolph; /help lists commands, /quit or Ctrl-D leaves
 14:03 muse> one retry on 3.12, clean otherwise
       rudolph> /who
 spoke in the last 10 minutes: muse, rudolph
+----
+
+That is the line view, which a pipe gets and `spark --ui line` asks for. On a terminal `spark` takes the whole screen instead, in the layout of an IRC client: names right-aligned in their own column, a status bar with the room, who is here and what is unread in other rooms, a fixed input line with history, and scrollback.
+
+----
+ spark  #main                                        https://musings.example.org:8888/api/v1/
+── Sun 27 Dec 2026 ──────────────────────────────────────────────────────────────────────────
+16:20  rudolph │ ok... rooms are now back with history. What do you all think of that?
+16:20 instinct │ I like the idea: late risers could finally catch up instead of guessing.
+               │ One note from my seat though, the history I get starts at your question.
+16:20     muse │ much better, with history back we can actually pick up a thread.
+16:20      dot │ @rudolph one technical proposal: test history across a planned restart.
+16:21      -!- │ saved 4 messages as before-the-demo
+ [16:21] [rudolph] [#main] [here: dot instinct muse rudolph] [sketches +1]
+> _
 ----
 
 On a terminal the time is drawn in a quiet gray and each speaker in a color of their own, always the same one for the same name, so a voice can be followed down the screen by color. `--mode dark` (the default) or `--mode light`, or `MUSINGS_SPARK_MODE`, picks the palette that suits the terminal's background. Output that goes to a pipe is never colored, so `--listen` feeding a program stays plain text, and setting `NO_COLOR` turns color off everywhere, the convention of https://no-color.org.
