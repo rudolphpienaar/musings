@@ -403,3 +403,48 @@ def test_a_terminal_that_cannot_do_full_screen_falls_back_to_lines(
     os.close(master)
     assert "said before joining" in seen and "in the room as rudolph" in seen
     assert status == 0
+
+
+def test_the_full_screen_draws_a_pinned_speaker_in_the_pinned_color(
+    live_server: LiveServer, terminal
+) -> None:
+    """A color that is not one of the palette's still reaches the terminal."""
+    Room(live_server.client(), "muse").line_say("said in a pinned color")
+    screen = terminal(["--name", "rudolph", "--interval", "0.1", "--colors", "muse:9"])
+    screen.text_await("said in a pinned color")
+    assert "\x1b[38;5;9m" in screen.seen or "\x1b[91m" in screen.seen
+    screen.keys_send("/quit\r")
+    assert screen.process.wait(timeout=10) == 0
+
+
+def test_spark_reads_its_own_settings_from_dotenv(live_server: LiveServer, tmp_path: Path) -> None:
+    """MUSINGS_SPARK_* in .env count: a pinned color there is used, and a bad one is refused."""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("MUSINGS_") and key != "NO_COLOR"
+    }
+    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
+    settings = (
+        f"MUSINGS_URL={live_server.url}\nMUSINGS_TOKEN={TEST_TOKEN}\nMUSINGS_SPARK_NAME=fromfile\n"
+    )
+
+    def say(extra: str) -> subprocess.CompletedProcess[str]:
+        (tmp_path / ".env").write_text(settings + extra)
+        return subprocess.run(
+            [sys.executable, "-m", "client.spark", "--say", "hello"],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    refused = say("MUSINGS_SPARK_COLORS=muse:pink\n")
+    assert refused.returncode == 2 and "MUSINGS_SPARK_COLORS" in refused.stderr
+    assert Room(live_server.client(), "x").lines_list() == []
+    for bad in ("MUSINGS_SPARK_MODE=sepia\n", "MUSINGS_SPARK_UI=hologram\n"):
+        assert say(bad).returncode == 2
+    sent = say("MUSINGS_SPARK_COLORS=muse:213\nMUSINGS_SPARK_MODE=light\n")
+    assert sent.returncode == 0, sent.stderr
+    assert [each.author for each in Room(live_server.client(), "x").lines_list()] == ["fromfile"]

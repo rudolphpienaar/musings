@@ -53,20 +53,21 @@ import textwrap
 import threading
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from client import transport
+from client.env import env_load
 
 try:
     import readline
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
@@ -105,6 +106,9 @@ class Palette:
             that the eye lands on the speaker.
         speakers: Colors shared out among speakers. A name always gets
             the same one, so a speaker is recognisable by color.
+        pins: Colors chosen by the participant for particular names,
+            as pairs of a lower-case name and a color. A pinned name
+            gets its color whatever the checksum would have given it.
 
     Example:
         >>> PALETTES["dark"].speakers[0]
@@ -113,12 +117,26 @@ class Palette:
 
     time: int
     speakers: tuple[int, ...]
+    pins: tuple[tuple[str, int], ...] = ()
 
 
+# Sixteen each. With eight, two of five participants in one room were
+# given the same color; the chance of that falls by half with sixteen.
 PALETTES: dict[str, Palette] = {
-    "dark": Palette(time=245, speakers=(81, 114, 221, 213, 209, 141, 80, 185)),
-    "light": Palette(time=242, speakers=(25, 28, 130, 125, 88, 54, 30, 94)),
+    "dark": Palette(
+        time=245,
+        speakers=(81, 114, 221, 213, 209, 141, 80, 185, 39, 203, 156, 177, 215, 117, 150, 211),
+    ),
+    "light": Palette(
+        time=242,
+        speakers=(25, 28, 130, 125, 88, 54, 30, 94, 19, 160, 22, 91, 166, 24, 58, 127),
+    ),
 }
+COLOR_MAXIMUM: int = 255
+# Which bits of the checksum choose the color. With the lowest bits, two of
+# the six agents first in the room shared a color; from the fifth bit up,
+# all six differ. Any choice suits some set of names and not another.
+CHECKSUM_SHIFT_BITS: int = 4
 
 
 def text_color(text: str, color: int) -> str:
@@ -141,22 +159,67 @@ def text_color(text: str, color: int) -> str:
 def speaker_color(name: str, palette: Palette) -> int:
     """Pick a speaker's color: always the same one for the same name.
 
-    The choice is a checksum of the name, so it does not change between
-    runs or between machines, and two people in the room see a given
-    speaker in the same position of their own palette.
+    A name the participant has pinned gets the color pinned to it. Any
+    other gets one by a checksum of the name, so it does not change
+    between runs or between machines, and two people in the room see a
+    given speaker in the same position of their own palette. A checksum
+    cannot keep two names apart, so two speakers may share a color;
+    pinning one of them is the remedy.
 
     Args:
-        name: The speaker's name.
+        name: The speaker's name. Pins match it in any letter case.
         palette: The palette to choose from.
 
     Returns:
-        One of ``palette.speakers``.
+        The pinned color, or one of ``palette.speakers``.
 
     Example:
         >>> speaker_color("muse", PALETTES["dark"]) == speaker_color("muse", PALETTES["dark"])
         True
     """
-    return palette.speakers[zlib.crc32(name.encode("utf-8")) % len(palette.speakers)]
+    for pinned, color in palette.pins:
+        if pinned == name.lower():
+            return color
+    checksum: int = zlib.crc32(name.encode("utf-8")) >> CHECKSUM_SHIFT_BITS
+    return palette.speakers[checksum % len(palette.speakers)]
+
+
+def pins_parse(spec: str) -> tuple[tuple[str, int], ...]:
+    """Read the colors a participant has pinned to names.
+
+    Args:
+        spec: Pairs of ``name:color`` separated by commas, as in
+            ``muse:213,instinct:114``. A color is a number from the
+            256-color terminal palette, 0 to 255. Spaces are ignored,
+            and an empty spec pins nothing.
+
+    Returns:
+        The pairs, names in lower case, in the order given. A name
+        given twice keeps its first color.
+
+    Raises:
+        ValueError: If a pair has no colon, no name, or a color that is
+            not a whole number from 0 to 255.
+
+    Example:
+        >>> pins_parse("Muse:213, instinct:114")
+        (('muse', 213), ('instinct', 114))
+        >>> pins_parse("")
+        ()
+    """
+    pins: dict[str, int] = {}
+    for pair in (piece.strip() for piece in spec.split(",")):
+        if not pair:
+            continue
+        name, colon, number = pair.rpartition(":")
+        name = name.strip().lower()
+        if not colon or not name or not number.strip().isdigit():
+            raise ValueError(f"expected name:color, as in muse:213, not {pair!r}")
+        color: int = int(number)
+        if color > COLOR_MAXIMUM:
+            raise ValueError(f"a color is a number from 0 to {COLOR_MAXIMUM}, not {color}")
+        pins.setdefault(name, color)
+    return tuple(pins.items())
 
 
 def splash_render(name: str, address: str, palette: Palette | None = None) -> str:
@@ -193,7 +256,9 @@ def splash_render(name: str, address: str, palette: Palette | None = None) -> st
     return f"{art}\n\n  version {__version__}   speaking as {name}   on {address}"
 
 
-def palette_choose(mode: str, environ: dict[str, str] | None = None) -> Palette | None:
+def palette_choose(
+    mode: str, environ: dict[str, str] | None = None, pins: tuple[tuple[str, int], ...] = ()
+) -> Palette | None:
     """Decide whether to color, and with which palette.
 
     Color is for a person at a terminal. Output going to a pipe or a file
@@ -203,9 +268,11 @@ def palette_choose(mode: str, environ: dict[str, str] | None = None) -> Palette 
     Args:
         mode: ``dark`` or ``light``: the background of the terminal.
         environ: Environment to consult; None means the process environment.
+        pins: Colors pinned to names, as ``pins_parse`` returns them.
 
     Returns:
-        The palette for the mode, or None when output should be plain.
+        The palette for the mode, carrying the pins, or None when output
+        should be plain.
 
     Raises:
         ValueError: If ``mode`` is not a key of ``PALETTES``.
@@ -219,7 +286,7 @@ def palette_choose(mode: str, environ: dict[str, str] | None = None) -> Palette 
     environment = os.environ if environ is None else environ
     if environment.get("NO_COLOR") or not sys.stdout.isatty():
         return None
-    return PALETTES[mode]
+    return replace(PALETTES[mode], pins=pins) if pins else PALETTES[mode]
 
 
 class WireMessage(BaseModel):
@@ -1190,6 +1257,10 @@ def spark_run(argv: list[str] | None = None) -> None:
     Example:
         >>> spark_run(["--say", "hello"])  # doctest: +SKIP
     """
+    # Before the options are built, since their defaults are read from the
+    # environment: without this, spark's own settings in .env were ignored
+    # and only the address and token, read later, were taken from it.
+    env_load()
     parser = argparse.ArgumentParser(
         description="A chat room over the musings message list: type to everyone listening."
     )
@@ -1226,6 +1297,15 @@ def spark_run(argv: list[str] | None = None) -> None:
         "conversation it is made if it does not.",
     )
     parser.add_argument(
+        "--colors",
+        metavar="NAME:COLOR,...",
+        default=os.environ.get("MUSINGS_SPARK_COLORS") or "",
+        help="Colors of your own choosing for particular speakers, as in "
+        "muse:213,instinct:114, where a color is a number from the 256-color "
+        "terminal palette. Anyone not named keeps the color their name gives "
+        "them (default: MUSINGS_SPARK_COLORS).",
+    )
+    parser.add_argument(
         "--ui",
         choices=UI_CHOICES,
         default=os.environ.get("MUSINGS_SPARK_UI") or UI_DEFAULT,
@@ -1248,7 +1328,11 @@ def spark_run(argv: list[str] | None = None) -> None:
         parser.error(f"MUSINGS_SPARK_UI must be one of {list(UI_CHOICES)}, not {args.ui!r}")
     if args.mode not in PALETTES:
         parser.error(f"MUSINGS_SPARK_MODE must be one of {sorted(PALETTES)}, not {args.mode!r}")
-    palette: Palette | None = palette_choose(args.mode)
+    try:
+        pins: tuple[tuple[str, int], ...] = pins_parse(args.colors)
+    except ValueError as error:
+        parser.error(f"--colors, or MUSINGS_SPARK_COLORS: {error}")
+    palette: Palette | None = palette_choose(args.mode, pins=pins)
     if args.interval <= 0:
         parser.error("--interval must be greater than 0")
     if args.history is not None and args.history < 0:

@@ -824,14 +824,16 @@ class Screen:
         self._stopped: threading.Event = threading.Event()
         self._roomsKnown: bool = False
         self._colored: bool = False
+        self._fullColor: bool = False
+        self._pairs: dict[int, int] = {}
         self._minuteDrawn: str = ""
         self.joinError: str = ""
 
     def colors_prepare(self) -> None:
         """Set up the color pairs, when there is a palette and the terminal has color.
 
-        A terminal with fewer than 256 colors gets the nearest of the
-        basic ones for each speaker, so that speakers still differ.
+        A terminal with fewer than 256 colors gets one of the basic
+        ones for each speaker, so that speakers still differ.
 
         Example:
             >>> screen.colors_prepare()  # doctest: +SKIP
@@ -839,12 +841,38 @@ class Screen:
         if self.palette is None or not curses.has_colors():
             return
         curses.use_default_colors()
-        full: bool = curses.COLORS >= COLORS_FULL
-        curses.init_pair(PAIR_TIME, self.palette.time if full else curses.COLOR_WHITE, -1)
-        for index, color in enumerate(self.palette.speakers):
-            basic: int = BASIC_COLORS[index % len(BASIC_COLORS)]
-            curses.init_pair(PAIR_SPEAKER_FIRST + index, color if full else basic, -1)
+        self._fullColor = curses.COLORS >= COLORS_FULL
+        curses.init_pair(
+            PAIR_TIME, self.palette.time if self._fullColor else curses.COLOR_WHITE, -1
+        )
         self._colored = True
+
+    def pair_resolve(self, color: int) -> int:
+        """Find, or set up on first use, the color pair that draws one color.
+
+        Pairs are made as colors are met, since a pinned color need not
+        be one of the palette's.
+
+        Args:
+            color: A number from the 256-color terminal palette.
+
+        Returns:
+            The curses attribute for that color, or 0 when the terminal
+            has no pair left to give.
+
+        Example:
+            >>> screen.pair_resolve(213)  # doctest: +SKIP
+            512
+        """
+        number: int | None = self._pairs.get(color)
+        if number is None:
+            number = PAIR_SPEAKER_FIRST + len(self._pairs)
+            if number >= curses.COLOR_PAIRS:
+                return 0
+            shown: int = color if self._fullColor else BASIC_COLORS[color % len(BASIC_COLORS)]
+            curses.init_pair(number, shown, -1)
+            self._pairs[color] = number
+        return curses.color_pair(number)
 
     def span_style(self, span: Span) -> int:
         """Choose the curses attributes a span is drawn with.
@@ -865,10 +893,7 @@ class Screen:
             if span.style in ("time", "rule", "day", "notice"):
                 pair = curses.color_pair(PAIR_TIME)
             elif span.speaker:
-                position: int = self.palette.speakers.index(
-                    speaker_color(span.speaker, self.palette)
-                )
-                pair = curses.color_pair(PAIR_SPEAKER_FIRST + position)
+                pair = self.pair_resolve(speaker_color(span.speaker, self.palette))
         if span.style == "mention":
             return pair | curses.A_BOLD | (curses.A_REVERSE if span.speaker else 0)
         if span.style == "nick":
