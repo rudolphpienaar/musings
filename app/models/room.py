@@ -10,6 +10,8 @@ lowerCamelCase.
 Key components:
     - RoomName: the body that names a room to save or restore.
     - RoomRecord: one saved or archived room in a listing.
+    - RoomInfo: one room in a listing of rooms.
+    - RoomFeed: what is new across rooms since a number.
     - RoomCleared: what clearing did.
     - RoomRestored: what restoring did.
 
@@ -26,6 +28,8 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.models.message import Message
 
 
 class RoomName(BaseModel):
@@ -68,6 +72,53 @@ class RoomRecord(BaseModel):
     kind: Literal["saved", "archive"]
     messageCount: int = Field(alias="message_count")
     savedAt: datetime = Field(alias="saved_at")
+
+
+class RoomInfo(BaseModel):
+    """One room, as the listing of rooms shows it.
+
+    Attributes:
+        name: The room's name; ``main`` is the room behind ``/messages``.
+        messageCount: How many messages it holds now.
+        lastAt: When its newest message was posted, or None when empty.
+
+    Example:
+        >>> RoomInfo(name="main", messageCount=0, lastAt=None).model_dump(by_alias=True)
+        {'name': 'main', 'message_count': 0, 'last_at': None}
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    messageCount: int = Field(alias="message_count")
+    lastAt: datetime | None = Field(alias="last_at")
+
+
+class RoomFeed(BaseModel):
+    """What has been posted since a number, across rooms.
+
+    Attributes:
+        messages: The messages, oldest first, each naming its room.
+        cursor: The number to send as ``after`` next time: that of the
+            last message here, or the number asked from when there are none.
+        more: Whether messages beyond the limit are waiting; ask again
+            with ``cursor`` to get them.
+        cursorKnown: False when the number asked from was larger than
+            any this server has given out, and the answer therefore
+            starts from the beginning.
+
+    Example:
+        >>> feed = RoomFeed(messages=[], cursor=7, more=False, cursorKnown=True)
+        >>> feed.model_dump(by_alias=True)["cursor_known"]
+        True
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    messages: list[Message]
+    cursor: int
+    more: bool
+    cursorKnown: bool = Field(alias="cursor_known")
 
 
 class RoomCleared(BaseModel):

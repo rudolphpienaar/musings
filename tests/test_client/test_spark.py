@@ -780,7 +780,9 @@ def test_a_slash_line_is_never_posted_to_the_room(
     monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
     monkeypatch.setattr(
         "builtins.input",
-        input_script(["/clera", "/save", "/restore nope", "/help", "/quit"], lambda: time.sleep(0.1)),
+        input_script(
+            ["/clera", "/save", "/restore nope", "/help", "/quit"], lambda: time.sleep(0.1)
+        ),
     )
     with pytest.raises(SystemExit):
         spark_run(["--name", "rudolph", "--interval", "0.05"])
@@ -790,3 +792,80 @@ def test_a_slash_line_is_never_posted_to_the_room(
     assert "/restore failed: No saved or archived room is named 'nope'." in captured.err
     assert "/history" in captured.out and "/restore NAME" in captured.out
     assert Room(live_server.client(), "muse").lines_list() == []
+
+
+def test_room_commands_move_between_rooms_that_do_not_hear_each_other(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/room NAME makes and enters a room; lines go where the speaker is; /rooms lists them."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    main = Room(live_server.client(), "muse")
+    main.line_say("said in main")
+    monkeypatch.setattr(
+        "builtins.input",
+        input_script(
+            [
+                "/room",
+                "/room sketches",
+                "a sketch",
+                "/room",
+                "/rooms",
+                "/room main",
+                "back",
+                "/quit",
+            ],
+            lambda: time.sleep(0.15),
+        ),
+    )
+    with pytest.raises(SystemExit) as leave:
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    assert leave.value.code == 0
+    printed = capsys.readouterr().out
+    assert "in the room main; /room NAME goes to another" in printed
+    assert "now in the room sketches" in printed
+    assert "in the room sketches; /room NAME" in printed
+    assert "* sketches" in printed and "  main" in printed
+    assert "now in the room main" in printed
+    assert printed.count("muse> said in main") == 2
+    sketches = Room(live_server.client(), "muse", roomName="sketches")
+    assert [line.text for line in sketches.lines_list()] == ["a sketch"]
+    assert [line.text for line in main.lines_list()] == ["said in main", "back"]
+
+
+def test_the_room_flag_says_and_listens_in_a_named_room(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--room with --say posts to that room only, and refuses a room that is not there."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    with pytest.raises(SystemExit) as missing:
+        spark_run(["--name", "rudolph", "--room", "sketches", "--say", "hello"])
+    assert missing.value.code == 1
+    assert "not sent" in capsys.readouterr().err
+
+    monkeypatch.setattr("builtins.input", input_script(["/quit"]))
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--room", "sketches", "--interval", "0.05"])
+    assert "this is the room sketches" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as sent:
+        spark_run(["--name", "rudolph", "--room", "sketches", "--say", "hello"])
+    assert sent.value.code == 0
+    assert [
+        line.text for line in Room(live_server.client(), "x", roomName="sketches").lines_list()
+    ] == ["hello"]
+    assert Room(live_server.client(), "x").lines_list() == []
+
+
+def test_a_bad_room_name_leaves_the_speaker_where_they_were(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused /room changes nothing, and the next line still goes to the old room."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    monkeypatch.setattr(
+        "builtins.input",
+        input_script(["/room no/good", "still here", "/quit"], lambda: time.sleep(0.1)),
+    )
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    captured = capsys.readouterr()
+    assert "/room failed" in captured.err
+    assert [line.text for line in Room(live_server.client(), "x").lines_list()] == ["still here"]

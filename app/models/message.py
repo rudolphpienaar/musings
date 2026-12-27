@@ -32,12 +32,21 @@ class Message(BaseModel):
         content: Message body text.
         author: Who sent the message.
         createdAt: When the message was posted.
+        room: The room it was posted in; ``main`` is the room behind
+            ``/messages``.
+        seq: Its place in the order of everything posted on this server,
+            in any room. Later messages have larger numbers, and a
+            reader that remembers the largest it has seen can ask the
+            feed for what came after. 0 only on a message built outside
+            a store.
     """
 
     messageId: str
     content: str
     author: str
     createdAt: datetime
+    room: str = "main"
+    seq: int = 0
 
 
 class MessagesCleared(BaseModel):

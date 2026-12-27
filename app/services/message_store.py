@@ -14,6 +14,13 @@ memory is derived from it, which is event sourcing in its plainest form:
 readable ledger, is what the survey in ``docs/landscape.adoc`` found in
 the projects that persist.
 
+Every message is numbered as it is posted, from one count shared by all
+the rooms of the server, and the number is written with the message.
+A reader that remembers the largest number it has seen can ask for
+everything after it, in any room, with one call and no bookkeeping per
+room. The number only grows: at start-up the count resumes above the
+largest number found in any log, archives and saved copies included.
+
 Nothing is deleted. A pop is a line in the log that says a message was
 taken. Clearing the room closes the log under a timestamped name in an
 archive directory and starts a new one. A room can also be saved under
@@ -25,6 +32,7 @@ one did. Tests and one-off tools use that.
 
 Key components:
     - MessageStore: the room, with post, list, pop, clear, save and restore.
+    - Sequence: the server-wide count that orders messages across rooms.
     - RoomEntry: one saved or archived room, as a listing shows it.
     - RoomNameError, RoomUnknownError, RoomExistsError, RoomUnkeptError: refusals.
     - message_store_get: FastAPI dependency returning the shared store.
@@ -68,7 +76,59 @@ NAME_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 OP_POST: str = "post"
 OP_POP: str = "pop"
 
+MAIN_ROOM_NAME: str = "main"
+
 RoomKind = Literal["saved", "archive"]
+
+
+class Sequence:
+    """A count that only grows, shared by every room of a server.
+
+    Attributes:
+        last: The largest number given out or seen so far; 0 at first.
+
+    Example:
+        >>> sequence = Sequence()
+        >>> sequence.number_take(), sequence.number_take()
+        (1, 2)
+        >>> sequence.floor_raise(10)
+        >>> sequence.number_take()
+        11
+    """
+
+    def __init__(self) -> None:
+        """Start the count at zero."""
+        self.last: int = 0
+
+    def number_take(self) -> int:
+        """Give out the next number.
+
+        Returns:
+            A number larger than any given out or seen before.
+
+        Example:
+            >>> Sequence().number_take()
+            1
+        """
+        self.last += 1
+        return self.last
+
+    def floor_raise(self, seen: int) -> None:
+        """Make sure later numbers are larger than one found in a log.
+
+        Args:
+            seen: A number already used. A smaller one changes nothing.
+
+        Example:
+            >>> sequence = Sequence()
+            >>> sequence.floor_raise(5)
+            >>> sequence.last
+            5
+        """
+        self.last = max(self.last, seen)
+
+
+SEQUENCE = Sequence()
 
 
 class RoomNameError(ValueError):
@@ -222,6 +282,8 @@ class MessageStore:
         messages: Messages posted and not yet popped, oldest first.
         lock: Serializes every read and write of ``messages`` and the log.
         directory: Where the log is kept, or None for a store in memory only.
+        roomName: The room this store is, written on each of its messages.
+        sequence: The count its messages are numbered from.
 
     Example:
         >>> import asyncio
@@ -231,15 +293,25 @@ class MessageStore:
         ['hello']
     """
 
-    def __init__(self, directory: Path | None = None) -> None:
+    def __init__(
+        self,
+        directory: Path | None = None,
+        roomName: str = MAIN_ROOM_NAME,
+        sequence: Sequence | None = None,
+    ) -> None:
         """Initialize the store, replaying the log when a directory is given.
 
         Args:
             directory: Where to keep the log; None keeps nothing on disk.
+            roomName: The room this store is.
+            sequence: The count to number messages from; None uses the
+                one shared by the whole process.
         """
         self.messages: list[Message] = []
         self.lock = asyncio.Lock()
         self.directory: Path | None = None
+        self.roomName: str = roomName
+        self.sequence: Sequence = sequence if sequence is not None else SEQUENCE
         if directory is not None:
             self.log_open(directory)
 
@@ -264,7 +336,14 @@ class MessageStore:
             folder.mkdir(parents=True, exist_ok=True)
         self.directory = directory
         current: Path = directory / CURRENT_NAME
-        self.messages = _log_read(current)
+        for kept in directory.rglob("*" + LOG_SUFFIX):
+            self.sequence.floor_raise(max((m.seq for m in _log_read(kept)), default=0))
+        loaded: list[Message] = _log_read(current)
+        self.messages = [self._message_adopt(message) for message in loaded]
+        if self.messages != loaded:
+            # A log from before messages were numbered. Number them once,
+            # in order, and write the numbers down so they never change.
+            self._current_write(self.messages)
         # A run stopped mid-write leaves a last line with no newline. Close
         # it, or the next record would be joined to it and lost with it.
         if current.is_file() and current.stat().st_size > 0:
@@ -273,6 +352,35 @@ class MessageStore:
                 if handle.read(1) != b"\n":
                     handle.write(b"\n")
         return len(self.messages)
+
+    def _message_adopt(self, message: Message) -> Message:
+        """Make a message read from a log belong to this room, numbered.
+
+        Args:
+            message: A message as it was logged.
+
+        Returns:
+            The message with this room's name, and with a number from
+            the count if the log gave it none.
+        """
+        seq: int = message.seq if message.seq > 0 else self.sequence.number_take()
+        if seq == message.seq and message.room == self.roomName:
+            return message
+        return message.model_copy(update={"room": self.roomName, "seq": seq})
+
+    def _current_write(self, messages: list[Message]) -> None:
+        """Replace the current log with one that holds exactly these messages.
+
+        Args:
+            messages: The room's messages, oldest first.
+        """
+        if self.directory is None:
+            return
+        scratch: Path = self.directory / (CURRENT_NAME + ".tmp")
+        scratch.write_text(
+            "".join(record_render(message) + "\n" for message in messages), encoding="utf-8"
+        )
+        os.replace(scratch, self.directory / CURRENT_NAME)
 
     def _line_append(self, line: str) -> None:
         """Append one record to the current log, when a log is kept.
@@ -335,6 +443,8 @@ class MessageStore:
                 content=payload.content,
                 author=payload.author,
                 createdAt=datetime.now(timezone.utc),
+                room=self.roomName,
+                seq=self.sequence.number_take(),
             )
             self._line_append(record_render(message))
             self.messages.append(message)
@@ -453,7 +563,9 @@ class MessageStore:
 
         The current room is archived first, so a restore can itself be
         undone by restoring that archive. A saved room is looked for
-        before an archive of the same name.
+        before an archive of the same name. Restored messages keep the
+        numbers they were posted with, so a reader following the feed
+        is not handed them again as new.
 
         Args:
             name: The name of a saved room or an archive.
@@ -493,11 +605,11 @@ class MessageStore:
             )
             if source is None:
                 raise RoomUnknownError(f"No saved or archived room is named {name!r}.")
-            restored: list[Message] = _log_read(source)
+            restored: list[Message] = [
+                self._message_adopt(message) for message in _log_read(source)
+            ]
             archive: str | None = self._current_archive()
-            (directory / CURRENT_NAME).write_text(
-                "".join(record_render(message) + "\n" for message in restored), encoding="utf-8"
-            )
+            self._current_write(restored)
             self.messages = restored
             return len(restored), archive
 

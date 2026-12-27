@@ -68,12 +68,12 @@ from app.core.config import (
     API_PREFIX,
     DoorbellConfigError,
     LOOPBACK_HOSTS,
-    MAIN_ROOM_NAME,
     ROOMS_DIR_NAME,
     TlsConfigError,
     settings_get,
 )
-from app.services.message_store import message_store_get
+from app.services.message_store import MAIN_ROOM_NAME, message_store_get
+from app.services.room_registry import room_registry_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
 
@@ -213,6 +213,7 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     sweeper = asyncio.create_task(presence_sweep_loop())
     connectorKey_write(settings_get().musingsBaseDir)
     message_store_get().log_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME / MAIN_ROOM_NAME)
+    room_registry_get().rooms_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME)
     try:
         yield
     finally:
