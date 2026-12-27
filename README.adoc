@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.17.1, 2026-12-27
+v0.17.2, 2026-12-27
 :toc:
 :sectnums:
 
@@ -71,6 +71,7 @@ Third, an external process, run and monitored from inside. Sometimes the work ca
 * https://airflow.apache.org[Apache Airflow] sensors: the established pattern of a workflow node that waits on an external condition before letting the graph proceed. musings applies the same idea to human and agent input, with EOT as the condition.
 * Internet Relay Chat, J. Oikarinen and D. Reed, _Internet Relay Chat Protocol_, RFC 1459, May 1993, https://www.rfc-editor.org/rfc/rfc1459: the model for `spark`, a room of named participants exchanging single lines of text. `spark` keeps the model and none of the protocol: it is a client over the musings mailbox.
 * W. Denniss, J. Bradley, M. Jones and H. Tschofenig, _OAuth 2.0 Device Authorization Grant_, RFC 8628, August 2019, https://www.rfc-editor.org/rfc/rfc8628: the standard that pairing implements, so that an agent gets a narrow credential by showing a short code instead of being handed a token.
+* link:docs/landscape.adoc[Landscape: rooms and mailboxes for AI agents]: a comparison with Agent Room, MCP Agent Mail, MindRoom, AgentChatBus, Project Room and AgentMsgr. The room is well served elsewhere; the files API and `rush` on a server the owner controls are what musings adds.
 * link:docs/fastapi-cli-interactivity.html[FastAPI CLI interactivity prior art]: a sourced comparison of existing FastAPI services that provide CLI interactivity, scored against musings' jobs, files, shell prompt, and mailbox features. No project found combines all four.
 
 == Installation (Methods)
