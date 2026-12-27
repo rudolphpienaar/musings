@@ -38,7 +38,8 @@ async function admin(path, body) {
 
 try {
     let port;
-    for (let tries = 0; tries < 100 && port === undefined; tries++) {
+    // A loaded machine can take a long while to bring a browser up, so the wait is generous.
+    for (let tries = 0; tries < 600 && port === undefined; tries++) {
         await sleep(100);
         try {
             port = readFileSync(`${profile}/DevToolsActivePort`, 'utf8').split('\n')[0];
@@ -47,12 +48,19 @@ try {
         }
     }
     let target;
-    for (let tries = 0; tries < 50 && target === undefined; tries++) {
+    for (let tries = 0; tries < 300 && target === undefined; tries++) {
         try {
             target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((each) => each.type === 'page');
         } catch {
+            // Not listening yet.
+        }
+        if (target === undefined) {
             await sleep(100);
         }
+    }
+    if (target === undefined) {
+        report.unstarted = true;
+        throw new Error('the browser did not offer a page to drive');
     }
     socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {

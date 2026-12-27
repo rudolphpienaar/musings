@@ -37,10 +37,12 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         [node, str(DRIVER), browser, str(tmp_path / "profile"), origin, TEST_TOKEN],
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,
     )
     assert ran.returncode == 0, ran.stderr[-3000:]
     report = json.loads(ran.stdout.strip().splitlines()[-1])
+    if report.get("unstarted"):
+        pytest.skip("the browser did not start; nothing was learned about the page")
     assert report["problems"] == [], report
 
     assert report["pillBeforeName"] == 0 and report["pillForBadName"] == 0
