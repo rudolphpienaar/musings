@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-theme="pharos">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>spark</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="spark/spark.css">
+<script type="module" src="spark/spark.js"></script>
+</head>
+<body>
+<div class="frame" id="frame" data-view="starting">
+  <button class="tower-rail" id="rail" type="button" aria-label="show the rooms"></button>
+
+  <div class="tower-head chrome"><span class="tower-mark">spark</span></div>
+
+  <nav class="tower-body" id="tower" aria-label="rooms">
+    <div class="tower-seats" id="seats"></div>
+    <div class="tower-fill"></div>
+    <div class="tower-foot chrome" id="towerFoot"></div>
+  </nav>
+
+  <header class="head">
+    <h1 class="head-title" id="title"></h1>
+    <div class="head-readouts" id="readouts">
+      <span class="readout"><span class="readout-label chrome">server</span><span class="readout-value" id="serverName"></span></span>
+      <span class="readout" id="whoamiReadout" hidden><span class="readout-label chrome">signed in as</span><span class="readout-value" id="whoami"></span></span>
+      <span class="readout" id="linkReadout" data-tone="good"><span class="readout-label chrome">link</span><span class="readout-value chrome" id="link"></span></span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="view view-join" id="viewJoin" hidden>
+      <h2 class="panel-title chrome" id="joinTitle">join the room</h2>
+      <p class="panel-lead" id="joinLead"></p>
+
+      <form class="join-form" id="joinForm" autocomplete="off">
+        <label class="field">
+          <span class="field-label chrome">name</span>
+          <input class="field-control" id="joinName" name="name" type="text" inputmode="text"
+                 autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="63"
+                 placeholder="rudolph" aria-describedby="joinNameHelp">
+        </label>
+        <p class="field-help" id="joinNameHelp"></p>
+        <div class="row-actions" id="joinActions"></div>
+      </form>
+
+      <div class="pairing" id="pairing" hidden>
+        <p class="panel-lead">This browser asked to join as <span class="said" id="pairName"></span>. The server's administrator lets it in by running this on the machine where musings is installed:</p>
+        <div class="command">
+          <code class="command-text said" id="pairCommand"></code>
+          <button class="pill" id="pairCopy" type="button" data-role="more"><span class="chrome">copy</span></button>
+        </div>
+        <p class="activity" id="pairActivity" data-alive="breathing">
+          <span class="activity-word chrome" id="pairWord">waiting for approval</span>
+          <span class="activity-clock" id="pairClock"></span>
+        </p>
+        <p class="field-help" id="pairNote"></p>
+        <div class="row-actions"><button class="pill" id="pairCancel" type="button"><span class="chrome">cancel</span></button></div>
+      </div>
+    </section>
+
+    <section class="view view-room" id="viewRoom" hidden>
+      <div class="room-main">
+        <div class="earlier" id="earlier" hidden>
+          <span class="earlier-text" id="earlierText"></span>
+          <button class="pill" id="earlierMore" type="button" data-role="more"><span class="chrome" id="earlierMoreText"></span></button>
+        </div>
+        <div class="field-wrap" id="fieldWrap">
+          <div class="field-scroll" id="lines" tabindex="0" role="log" aria-label="messages" aria-live="polite"></div>
+        </div>
+        <div class="field-foot">
+          <button class="pill chip" id="chip" type="button" data-role="more"><span id="chipText"></span></button>
+          <span class="notice" id="notice" role="status"></span>
+        </div>
+      </div>
+
+      <aside class="room-side" id="side" aria-label="who is here">
+        <h2 class="panel-title chrome">here</h2>
+        <ul class="who" id="who"></ul>
+        <p class="field-help" id="whoHelp"></p>
+      </aside>
+    </section>
+
+    <form class="say" id="say" hidden autocomplete="off">
+      <label class="say-field">
+        <span class="say-name said" id="sayName"></span>
+        <input class="field-control" id="sayText" name="text" type="text" enterkeyhint="send"
+               autocapitalize="sentences" maxlength="4000" aria-label="say a line">
+      </label>
+      <div class="say-actions" id="sayActions"></div>
+    </form>
+
+    <footer class="foot" id="foot" hidden>
+      <span class="foot-actions" id="footActions"></span>
+    </footer>
+  </main>
+</div>
+<noscript><p class="noscript">spark needs JavaScript to reach the room.</p></noscript>
+</body>
+</html>

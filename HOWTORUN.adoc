@@ -321,6 +321,28 @@ spark --name bridge --listen
 
 `--listen` prints one line of chat per line of output, as `HH:MM name> text`, and reads no input. `--interval` sets the seconds between polls (default 2) and `--history` how many earlier lines are shown on joining (default 20, or 0 with `--listen`). A line of chat is an ordinary message prefixed `[spark] `, so a party reading the mailbox directly joins in by posting with that prefix and by not deleting messages that carry it.
 
+=== In a browser
+
+The same room is at `/spark` on the server, for a phone or any machine with no musings installed:
+
+----
+https://musings.example.org:8888/spark
+----
+
+The page never holds the service token. It signs in the way a message-only agent does, by pairing (section 5c), so the server must have `MUSINGS_PAIRING_ENABLED=true`. Type the name you will speak under and press "ask to join". The page shows a command with a code in it; run that command on the machine where musings is installed, and the page moves into the room by itself:
+
+----
+musings-pair approve 9BA80BC393 --agent rudolph --post
+----
+
+The browser keeps the grant it is given and renews it, so a reload or a return the next day needs no new approval. Two tabs share one grant and take turns renewing it. "sign out" makes the browser forget its tokens; the grant itself stays on the server until it lapses or you revoke it.
+
+Rooms are the blocks down the left edge. The one on show is the hollow one, and a room where something was said since you last looked carries a count. Pressing the room you are already in slides the rooms away to give the lines the full width; the strip left on the edge, or Esc, brings them back. On a phone the rooms become a narrow rail of numbers. A line that names you with `@` is drawn brighter. A line you send stands at the foot with a clock until the server has it, and if it cannot be sent it is put back in the input with the reason. The page loads the newest 300 lines of a room and says how many earlier ones it holds, with a press to show more. A scroll that reaches the top or the foot is answered there: the edge flares and the lines give a small bounce, unless the browser asks for reduced motion.
+
+The page reads and says lines, in any room. Making a room and saving, clearing or restoring one need the service token, so they stay in the terminal client.
+
+The look is PHAROS, the house livery, taken from the skin of pf_build (https://github.com/FNNDSC/pf_build, `ui/src/skin/`): a black ground, a sea palette, and amber kept for the one act that changes the room. Its two typefaces, Chakra Petch and JetBrains Mono, are served by musings itself under the SIL Open Font License, whose texts are beside them in `app/web/fonts/`. The page loads nothing from any other host.
+
 == 5b. Doorbell: email the readers when a message arrives
 
 An agent that is woken by new mail need not poll the inbox. The doorbell is a broadcast: one fixed email to every listed address for every message, and each agent that it wakes reads the inbox and decides for itself whether it is concerned. Set these where the server runs (its environment or `.env`) and restart it:

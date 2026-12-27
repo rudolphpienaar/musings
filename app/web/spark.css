@@ -1,0 +1,1195 @@
+/* spark in a browser, in the PHAROS livery.
+ *
+ * PHAROS is the house visual language: the light as a chart notates it, not
+ * as it stands. A chart does not picture a lighthouse; it rules lines, tints
+ * depth and marks a scale. So the frame is notation and nothing in it is a
+ * picture. No gradient that reads as one, no glow, no shadow, no bevel, no
+ * rounded corner. The frame speaks in lower case, because it is an
+ * instrument and not a starship.
+ *
+ * The tokens, the faces and the drawing of the gutter, the seats, the cut,
+ * the graduated rule, the bracket and the breathing mark are taken from
+ * pf_build's skin (github.com/FNNDSC/pf_build, ui/src/skin/pharos.css and
+ * base.css). The behaviour follows the AEGIS laws of mise: location is
+ * hollow, only what can be pressed is a filled shape, a status is coloured
+ * text and never a pill, a thing under way breathes and shows a clock, and
+ * an action never scrolls away. What a chat room needs and neither source
+ * had is drawn here in the same idiom: the lines of the room, the unread
+ * count on a seat, and the chip at the foot of the field. */
+
+@font-face {
+  font-family: 'Chakra Petch';
+  src: url('./fonts/chakra-petch-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Chakra Petch';
+  src: url('./fonts/chakra-petch-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Chakra Petch';
+  src: url('./fonts/chakra-petch-latin-600-normal.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Chakra Petch';
+  src: url('./fonts/chakra-petch-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('./fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('./fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
+
+:root {
+  --ground: #000;
+  --ink: #b9e6f7;
+  --ink-dim: #6f9fb8;
+  --lit: #dff5fd;
+  --structure: #1ebef0;
+  --action: #7edcf7;
+  --course-a: #30619d;
+  --course-b: #1d7bb9;
+  --deep: #0f3566;
+  --on-stone: #000;
+  /* The one hue that is not the sea's. It marks the act that changes the
+   * room, and the question asked before it; nothing else wears it. */
+  --attention: #ffb52e;
+  --act: #ffb52e;
+  --good: #7fd9f7;
+  --busy: #dff5fd;
+  --bad: #ff6b5e;
+  --alive-hue: var(--action);
+  --alive-period: 0.9s;
+  --rule: #1d5f95;
+  --tint-1: #30619d;
+  --tint-2: #17497f;
+  --tint-3: #0f3566;
+  --tint-4: #0a2548;
+  --face-label: 'Chakra Petch', 'Arial Narrow', sans-serif;
+  --face-data: 'JetBrains Mono', ui-monospace, monospace;
+  --label-case: lowercase;
+  --label-track: 0.03em;
+  --label-size: 1.12rem;
+  --joint: 3px;
+  --deck-gap: 12px;
+  --tower-width: 148px;
+  --tower-gap: 14px;
+  --seat-height: 44px;
+  --seat-bar: 14px;
+  --head-height: 76px;
+  --rail-width: 12px;
+  --pitch: 90px;
+  --cut: 7px;
+  --side-width: 232px;
+  --nick-width: 9ch;
+  --gutter-move: 0.5s;
+  --gutter-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Names are told apart by hue, and every hue is one of the sea's. */
+  --hue-0: #7edcf7;
+  --hue-1: #1ebef0;
+  --hue-2: #5aa9e6;
+  --hue-3: #8ab4f8;
+  --hue-4: #5fd4c4;
+  --hue-5: #a5c8e4;
+  --hue-6: #4f9fd8;
+  --hue-7: #9fe3d6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+body {
+  font-family: var(--face-data);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* The frame's own words: its face, its case, its tracking. What the room
+ * says (a name, a room, a line) never wears this class, because changing a
+ * letter's case changes what it says. */
+.chrome {
+  font-family: var(--face-label);
+  text-transform: var(--label-case);
+  letter-spacing: var(--label-track);
+}
+
+.said {
+  font-family: var(--face-data);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+button {
+  font: inherit;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  text-transform: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--lit);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------- the frame */
+
+.frame {
+  display: grid;
+  grid-template-columns: var(--tower-width) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: var(--tower-gap);
+  overflow: hidden;
+  transition: grid-template-columns var(--gutter-move) var(--gutter-ease);
+  height: 100vh;
+  height: 100dvh;
+  padding: 12px 18px 12px 10px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+/* THE GUTTER AWAY. A press on the seat already current sends the gutter off
+ * the page's left side and hands its width to the stage. What is left is a
+ * strip on the left edge that slowly beckons; a press on it, or Esc, brings
+ * the gutter back. Away, the gutter is also out of the keyboard's reach. */
+.tower-head,
+.tower-body {
+  justify-self: end;
+  width: var(--tower-width);
+  min-width: 0;
+  transition: visibility 0s;
+}
+
+.frame[data-gutter='away'] {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+}
+
+.frame[data-gutter='away'] .tower-head,
+.frame[data-gutter='away'] .tower-body {
+  visibility: hidden;
+  transition: visibility 0s var(--gutter-move);
+}
+
+.tower-rail {
+  position: fixed;
+  left: 0;
+  top: 20%;
+  bottom: 20%;
+  z-index: 10;
+  width: var(--rail-width);
+  padding: 0;
+  background-color: var(--action);
+  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
+  visibility: hidden;
+  opacity: 0;
+}
+
+.frame[data-gutter='away'] .tower-rail {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.12s linear var(--gutter-move);
+  animation: rail-beckon 3.5s ease-in-out infinite;
+}
+
+.frame[data-gutter='away'] .tower-rail:hover {
+  animation: none;
+  filter: brightness(1.25);
+}
+
+@keyframes rail-beckon {
+  0%,
+  100% {
+    filter: brightness(0.8);
+  }
+  50% {
+    filter: brightness(1.15);
+  }
+}
+
+.tower-head {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  min-height: var(--head-height);
+  padding: 10px 12px;
+  background: var(--course-b);
+  color: var(--on-stone);
+}
+
+.tower-mark {
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.tower-body {
+  grid-area: 2 / 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: var(--joint);
+}
+
+.tower-seats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--joint);
+  max-height: 60%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.tower-seats:not(:empty) {
+  margin-top: var(--deck-gap);
+}
+
+/* GUTTER. Flat blocks of graded blue, joined in black. They are mass and
+ * nothing more: equal blocks, no shape that means anything. */
+.tower-fill {
+  flex: 1;
+  min-height: 40px;
+  margin-top: var(--deck-gap);
+  background: linear-gradient(
+    to bottom,
+    var(--tint-1) 0 calc(100% / 3 - var(--joint)),
+    var(--ground) calc(100% / 3 - var(--joint)) calc(100% / 3),
+    var(--tint-2) calc(100% / 3) calc(200% / 3 - var(--joint)),
+    var(--ground) calc(200% / 3 - var(--joint)) calc(200% / 3),
+    var(--tint-3) calc(200% / 3) 100%
+  );
+}
+
+.tower-foot {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  min-height: 44px;
+  margin-top: var(--joint);
+  padding: 8px 12px;
+  background: var(--tint-4);
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+/* SEATS. A seat is a room. One you can press is the brightest thing in the
+ * gutter, so it is never taken for a tint. The one you are on is hollow, and
+ * its bar joins it to what it shows. */
+.seat {
+  --seat-colour: var(--action);
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--seat-height);
+  padding: 8px 12px;
+  background-color: var(--seat-colour);
+  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
+  color: var(--on-stone);
+  font-family: var(--face-label);
+  font-size: var(--label-size);
+  font-weight: 500;
+  text-align: right;
+}
+
+.seat:hover {
+  filter: brightness(1.12);
+}
+
+.seat-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.seat-number {
+  display: none;
+  font-family: var(--face-data);
+}
+
+/* What waits in a room: a count, set in black on the seat's own block. On
+ * the hollow seat it is the seat's colour, like the rest of its words. */
+.seat-count {
+  flex: none;
+  min-width: 1.6em;
+  padding: 0 5px;
+  background: var(--on-stone);
+  color: var(--lit);
+  font-family: var(--face-data);
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-align: center;
+}
+
+.seat[aria-current='page'] {
+  background-color: var(--ground);
+  color: var(--seat-colour);
+  background-image:
+    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--seat-colour) var(--cut) calc(var(--cut) + 2px), transparent calc(var(--cut) + 2px)),
+    linear-gradient(var(--seat-colour), var(--seat-colour)), linear-gradient(var(--seat-colour), var(--seat-colour)),
+    linear-gradient(var(--seat-colour), var(--seat-colour)), linear-gradient(var(--seat-colour), var(--seat-colour));
+  background-position:
+    0 0,
+    left top,
+    left bottom,
+    left top,
+    right top;
+  background-size:
+    100% 100%,
+    100% 2px,
+    100% 2px,
+    2px 100%,
+    2px 100%;
+  background-repeat: no-repeat;
+}
+
+.seat[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: calc(50% - 2px);
+  width: var(--seat-bar);
+  height: 4px;
+  background: var(--seat-colour);
+}
+
+.seat[aria-current='page'] .seat-count {
+  background: var(--ground);
+  color: var(--seat-colour);
+  box-shadow: inset 0 0 0 1px var(--seat-colour);
+}
+
+/* ------------------------------------------------------------- the head */
+
+/* The bar holds identity and state, and no button. */
+.head {
+  grid-area: 1 / 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 4px 24px;
+  min-width: 0;
+  min-height: var(--head-height);
+  padding: 0 0 14px;
+  background:
+    linear-gradient(var(--rule), var(--rule)) left bottom / 100% 2px no-repeat,
+    repeating-linear-gradient(to right, var(--course-b) 0 2px, transparent 2px var(--pitch)) left bottom / 100% 9px no-repeat,
+    repeating-linear-gradient(to right, var(--rule) 0 1px, transparent 1px calc(var(--pitch) / 5)) left bottom / 100% 5px
+      no-repeat;
+}
+
+.head-title {
+  min-width: 0;
+  margin: 0;
+  color: var(--lit);
+  font-family: var(--face-label);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.head-readouts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  min-width: 0;
+  font-size: 0.86rem;
+}
+
+/* A status is a readout: coloured text on black, never a filled shape. */
+.readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.readout-label {
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.readout-value {
+  color: var(--lit);
+  overflow-wrap: anywhere;
+}
+
+.readout[data-tone='good'] .readout-value {
+  color: var(--good);
+}
+
+.readout[data-tone='busy'] .readout-value {
+  color: var(--busy);
+}
+
+.readout[data-tone='bad'] .readout-value {
+  color: var(--bad);
+}
+
+/* ------------------------------------------------------------ the stage */
+
+.stage {
+  grid-area: 2 / 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding-top: 14px;
+}
+
+.view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.panel-title {
+  margin: 0 0 16px;
+  padding-bottom: 14px;
+  color: var(--structure);
+  font-size: 1.2rem;
+  font-weight: 600;
+  background:
+    linear-gradient(var(--rule), var(--rule)) left bottom / 100% 2px no-repeat,
+    repeating-linear-gradient(to right, var(--course-b) 0 2px, transparent 2px var(--pitch)) left bottom / 100% 9px no-repeat,
+    repeating-linear-gradient(to right, var(--rule) 0 1px, transparent 1px calc(var(--pitch) / 5)) left bottom / 100% 5px
+      no-repeat;
+}
+
+/* PROSE. Sentences written for a person are set in the frame's own face, at
+ * their natural case. */
+.panel-lead,
+.field-help,
+.need,
+.notice,
+.empty,
+.earlier-text,
+.question-text,
+.who-age {
+  font-family: var(--face-label);
+  font-size: 0.98rem;
+  letter-spacing: 0.01em;
+}
+
+.panel-lead {
+  max-width: 64ch;
+  margin: 0 0 18px;
+  color: var(--lit);
+  line-height: 1.6;
+}
+
+.field-help {
+  max-width: 64ch;
+  margin: 6px 0 0;
+  color: var(--ink-dim);
+}
+
+.need {
+  color: var(--ink-dim);
+}
+
+.need.bad,
+.notice {
+  color: var(--bad);
+}
+
+/* PRESSABLES. Everything that can be pressed has one outline: a block with
+ * its lower right corner cut. The cut says "this can be pressed", and hue
+ * alone says what pressing it does. The cut is painted in the ground's
+ * colour, so nothing is clipped and a focus ring stays whole. A press
+ * changes only the fill, never a box. */
+.pill {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 18px;
+  background-color: var(--action);
+  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
+  color: var(--on-stone);
+  font-size: 1.02rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill:hover {
+  filter: brightness(1.12);
+}
+
+.pill:active {
+  filter: brightness(0.85);
+}
+
+.pill[data-role='act'] {
+  min-height: 40px;
+  padding: 6px 26px;
+  background-color: var(--act);
+  font-size: 1.12rem;
+}
+
+.pill[data-role='more'] {
+  --cut: 5px;
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 0.86rem;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 18px;
+}
+
+/* A typed value stands on a bracket: a ruled line with a tick at each end,
+ * which lights while the field is being typed in. */
+.field-control {
+  --bracket: var(--course-b);
+  width: 100%;
+  min-width: 0;
+  padding: 6px 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background:
+    linear-gradient(var(--bracket), var(--bracket)) left bottom / 100% 2px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) left bottom / 2px 9px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) right bottom / 2px 9px no-repeat;
+  background-color: var(--ground);
+  color: var(--lit);
+  font: inherit;
+  /* Sixteen pixels at least, or a phone zooms the page when the field is touched. */
+  font-size: max(1rem, 16px);
+  outline: none;
+}
+
+.field-control::placeholder {
+  color: var(--ink-dim);
+  opacity: 0.75;
+}
+
+.field-control:focus {
+  --bracket: var(--lit);
+}
+
+/* ---------------------------------------------------------------- join */
+
+.view-join {
+  max-width: 760px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 320px);
+  align-items: end;
+  gap: 12px;
+}
+
+.field-label {
+  padding-bottom: 8px;
+  color: var(--action);
+  font-size: 1.05rem;
+  text-align: right;
+}
+
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  background:
+    linear-gradient(var(--rule), var(--rule)) left top / 2px 100% no-repeat,
+    var(--ground);
+}
+
+.command-text {
+  min-width: 0;
+  color: var(--lit);
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* THE ACTIVITY MARK. Anything under way breathes, and its clock ticks from
+ * when it began. Not heard from for three minutes, it stops breathing, its
+ * outline goes dashed, and it says how long ago it was last heard. */
+.activity {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--lit);
+  box-shadow: inset 0 0 0 2px var(--alive-hue);
+}
+
+.activity-clock {
+  font-family: var(--face-data);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-alive='breathing'] {
+  animation: alive-breathe-fill var(--alive-period) ease-in-out infinite alternate;
+}
+
+@keyframes alive-breathe-fill {
+  from {
+    background-color: var(--ground);
+  }
+  to {
+    background-color: color-mix(in srgb, var(--alive-hue) 38%, var(--ground));
+  }
+}
+
+.activity[data-alive='stale'] {
+  box-shadow: none;
+  outline: 2px dashed var(--ink-dim);
+  outline-offset: -2px;
+  color: var(--ink-dim);
+}
+
+/* ---------------------------------------------------------------- room */
+
+.view-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-width);
+  column-gap: 28px;
+}
+
+.room-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.room-side {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.earlier {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding-bottom: 8px;
+  color: var(--ink-dim);
+}
+
+/* THE FIELD. The lines of the room. It hides the browser's bar and says at
+ * its foot whether it holds more; its scrollbar's room is kept, so nothing
+ * jogs when it starts to scroll. */
+.field-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  /* The length of the answer; its end is what clears it. */
+  animation: none;
+}
+
+/* AN EDGE ANSWERS. A scroll come to rest at the top or the foot flares that
+ * edge, and the lines give a small bounce away from it: the field has no
+ * more that way. */
+.field-wrap::before,
+.field-wrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  height: 2px;
+  background: var(--lit);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.field-wrap::before {
+  top: 0;
+}
+
+.field-wrap::after {
+  bottom: 0;
+}
+
+.field-wrap[data-edge] {
+  animation: edge-hold 0.45s linear;
+}
+
+.field-wrap[data-edge='top']::before,
+.field-wrap[data-edge='foot']::after {
+  animation: edge-flare 0.45s ease-out;
+}
+
+.field-wrap[data-edge='top'] .field-scroll {
+  animation: edge-bounce-top 0.3s ease-out;
+}
+
+.field-wrap[data-edge='foot'] .field-scroll {
+  animation: edge-bounce-foot 0.3s ease-out;
+}
+
+@keyframes edge-hold {
+  from {
+    visibility: visible;
+  }
+  to {
+    visibility: visible;
+  }
+}
+
+@keyframes edge-flare {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes edge-bounce-top {
+  from {
+    transform: translateY(7px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes edge-bounce-foot {
+  from {
+    transform: translateY(-7px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.field-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  outline-offset: -2px;
+}
+
+.field-scroll::-webkit-scrollbar,
+.tower-seats::-webkit-scrollbar,
+.room-side::-webkit-scrollbar,
+.view-join::-webkit-scrollbar {
+  display: none;
+}
+
+/* A LINE. Time, then the name set right against a ruled line, then what was
+ * said, which wraps under itself and never under the name. */
+.line {
+  display: grid;
+  grid-template-columns: 5ch var(--nick-width) minmax(0, 1fr);
+  column-gap: 1ch;
+  align-items: baseline;
+  padding: 1px 0;
+}
+
+.line-time {
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.line-nick {
+  min-width: 0;
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.line-text {
+  min-width: 0;
+  padding-left: 1ch;
+  box-shadow: inset 1px 0 0 var(--rule);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A line that names the reader: brighter words, and the ruled line beside
+ * them lit and doubled. Amber is not used; nothing here changes the room. */
+.line[data-mention='true'] .line-text {
+  box-shadow: inset 3px 0 0 var(--lit);
+  color: var(--lit);
+  font-weight: 500;
+}
+
+/* A line sent and not yet held by the server: it breathes, and where its
+ * time will stand is the clock of how long it has been under way. */
+.line[data-alive] .line-text {
+  color: var(--lit);
+}
+
+.line[data-alive='stale'] {
+  outline: 1px dashed var(--ink-dim);
+  outline-offset: -1px;
+}
+
+.hue-0 { color: var(--hue-0); }
+.hue-1 { color: var(--hue-1); }
+.hue-2 { color: var(--hue-2); }
+.hue-3 { color: var(--hue-3); }
+.hue-4 { color: var(--hue-4); }
+.hue-5 { color: var(--hue-5); }
+.hue-6 { color: var(--hue-6); }
+.hue-7 { color: var(--hue-7); }
+.hue-self { color: var(--lit); }
+
+/* Where a day begins, and where what is new begins: a ruled line with its
+ * words set into it. */
+.day-rule,
+.new-rule {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 6px;
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+}
+
+.day-rule::before,
+.day-rule::after,
+.new-rule::before,
+.new-rule::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+.day-rule::before {
+  flex: 0 0 5ch;
+}
+
+.new-rule {
+  color: var(--lit);
+}
+
+.new-rule::before,
+.new-rule::after {
+  height: 2px;
+  background: var(--lit);
+}
+
+.empty {
+  margin: 0;
+  color: var(--ink-dim);
+}
+
+.field-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  min-height: 34px;
+  padding-top: 6px;
+}
+
+.chip {
+  font-family: var(--face-data);
+}
+
+.notice {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* WHO IS HERE. Names, and when each last spoke: readouts, so text on black. */
+.who {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.who-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
+.who-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.who-age {
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+}
+
+/* SAY. The input stands under the field and never scrolls away. */
+.say {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+  padding-top: 10px;
+}
+
+.say-field {
+  flex: 1 1 260px;
+  display: flex;
+  align-items: flex-end;
+  gap: 1ch;
+  min-width: 0;
+}
+
+.say-name {
+  flex: none;
+  max-width: 40%;
+  padding-bottom: 8px;
+  color: var(--lit);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.say-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  max-width: 100%;
+}
+
+.foot {
+  flex: none;
+  padding-top: 10px;
+}
+
+.foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+
+/* A question stands in the frame, in the hollow form of the cut, edged in
+ * the hue of the act it asks about. */
+.foot-actions[data-asking='true'] {
+  --edge: var(--attention);
+  --cut: 12px;
+  justify-content: flex-start;
+  padding: 12px 18px 14px;
+  background-image:
+    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--edge) var(--cut) calc(var(--cut) + 2px), transparent calc(var(--cut) + 2px)),
+    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge)),
+    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge));
+  background-position:
+    0 0,
+    left top,
+    left bottom,
+    left top,
+    right top;
+  background-size:
+    100% 100%,
+    100% 2px,
+    100% 2px,
+    2px 100%,
+    2px 100%;
+  background-repeat: no-repeat;
+}
+
+.question-text {
+  flex: 1 1 100%;
+  max-width: 64ch;
+  color: var(--lit);
+  line-height: 1.5;
+}
+
+.narrow-only {
+  display: none;
+}
+
+.noscript {
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: 0;
+  padding: 12px 18px;
+  background: var(--ground);
+  color: var(--bad);
+  font-family: var(--face-label);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --gutter-move: 0s;
+  }
+
+  .frame[data-gutter='away'] .tower-rail {
+    animation: none;
+  }
+
+  /* Nothing moves. A thing under way stands at a still tint; its word and
+   * its clock, which are text that changes, still say that it runs. */
+  [data-alive='breathing'] {
+    animation: none;
+    background-color: color-mix(in srgb, var(--alive-hue) 20%, var(--ground));
+  }
+
+  .field-wrap[data-edge] .field-scroll,
+  .field-wrap[data-edge]::before,
+  .field-wrap[data-edge]::after {
+    animation: none;
+  }
+}
+
+/* A NARROWER PAGE. Who is here leaves the room's side and opens under the
+ * field when asked for, so the lines keep the width. */
+@media (max-width: 960px) {
+  .view-room {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .room-side {
+    display: none;
+    max-height: 34vh;
+    padding-top: 12px;
+  }
+
+  .view-room[data-side='open'] .room-side {
+    display: block;
+  }
+
+  .narrow-only {
+    display: inline-block;
+  }
+}
+
+/* A PHONE. The gutter becomes a rail that shows each room's number, not its
+ * name, with what waits there beneath it. No frame element keeps a fixed
+ * width here that it was given for a desk. */
+@media (max-width: 700px) {
+  :root {
+    --tower-width: 56px;
+    --tower-gap: 10px;
+    --head-height: 56px;
+    --seat-bar: 10px;
+    --nick-width: 8ch;
+    --pitch: 60px;
+  }
+
+  body {
+    font-size: 14px;
+  }
+
+  .frame {
+    padding: 8px 10px 8px 6px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .tower-head,
+  .seat,
+  .tower-foot {
+    padding: 6px 6px;
+  }
+
+  .tower-mark {
+    font-size: 0.86rem;
+  }
+
+  .tower-foot {
+    font-size: 0;
+  }
+
+  .seat {
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .seat-number {
+    display: block;
+    font-weight: 500;
+  }
+
+  .seat-name {
+    display: none;
+  }
+
+  .head-title {
+    font-size: 1.5rem;
+  }
+
+  .head-readouts {
+    gap: 0 14px;
+    font-size: 0.8rem;
+  }
+
+  .line {
+    grid-template-columns: 5ch minmax(0, 1fr);
+    row-gap: 0;
+    padding: 3px 0;
+  }
+
+  .line-nick {
+    text-align: left;
+  }
+
+  .line-text {
+    grid-column: 1 / -1;
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .field-label {
+    padding-bottom: 0;
+    text-align: left;
+  }
+}
