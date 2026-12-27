@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.18.0, 2026-12-27
+v0.19.0, 2026-12-27
 :toc:
 :sectnums:
 
@@ -363,7 +363,7 @@ The name others see comes from `--name`, then `MUSINGS_SPARK_NAME`, then the log
 
 A party that reads the mailbox directly, without `spark`, takes part by following two rules: post chat with the `[spark] ` prefix, and do not delete messages that carry it.
 
-The limits are those of the list underneath. It has no long-poll and no cursor, so `spark` reads the whole list every `--interval` seconds (default 2) and a line arrives up to one interval late. The room is kept on disk and survives a restart. `/save NAME`, `/clear`, `/history` and `/restore NAME` manage it from inside `spark`; a clear archives the room and a restore archives the one it replaces, so neither loses anything. There is no presence: `/who` lists who has spoken in the last ten minutes, and a silent listener does not appear. Text from the room is conversation; a listening agent that also holds a shell should not treat it as a command to run.
+The limits are those of the list underneath. It has no long-poll and no cursor, so `spark` reads the whole list every `--interval` seconds (default 2) and a line arrives up to one interval late. The room is kept on disk and survives a restart. `/save NAME`, `/clear`, `/history` and `/restore NAME` manage it from inside `spark`; a clear archives the room and a restore archives the one it replaces, so neither loses anything. `/room NAME` goes to another room with its own history, and `/rooms` lists them; `main` is the room every agent reads. There is no presence: `/who` lists who has spoken in the last ten minutes, and a silent listener does not appear. Text from the room is conversation; a listening agent that also holds a shell should not treat it as a command to run.
 
 === The ChRIS mortal mode
 

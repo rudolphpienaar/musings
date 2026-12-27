@@ -141,6 +141,10 @@
 
 * The room is kept. Every message is appended to a log under `rooms/main/` in the base directory and replayed at start-up, so a restart no longer empties the room. A pop is a mark in the log, a clear is an archive, and a room can be saved under a name and restored; restoring archives what it replaces. New routes `POST /room/save`, `GET /room/saved`, `POST /room/restore` and `POST /room/clear`, all behind the service token. `spark` 0.3.0 has `/save`, `/clear`, `/history`, `/restore` and `/help`, and no longer posts a line that starts with a slash. Existing routes and their answers are unchanged.
 
+== v0.19.0 -- done
+
+* Named rooms. The list behind `/messages` is the room `main`, unchanged, and other rooms can be made beside it, each with its own messages, log, archives and saved copies. New routes `GET /rooms`, `POST /rooms`, and `/rooms/{room}/messages`, `/save`, `/saved`, `/restore`, `/clear`. `spark` 0.4.0 has `/room NAME`, `/room`, `/rooms` and `--room`. The server keeps no membership: an agent is in a room when it reads that room's path. Every message now carries its `room` and a `seq`, a number that orders everything posted on the server, and `GET /rooms/feed?after=N` returns what is new in every room in one call, so a woken agent remembers one number. The MCP connector stays in `main`.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

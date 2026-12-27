@@ -24,6 +24,7 @@ Key components:
     - Palette: the colors of one ``--mode``, dark or light.
     - splash_render: the banner shown on joining, with spark's own version.
     - names_recent: who has spoken lately, for ``/who``.
+    - room_change, rooms_report: going to another room and listing them.
     - spark_run: the console script.
 
 Typical usage:
@@ -65,9 +66,10 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 SPARK_MARKER: str = "[spark] "
+MAIN_ROOM: str = "main"
 SPLASH_ART: str = r"""
                           __
    _________  ____ ______/ /__
@@ -295,6 +297,8 @@ class Room:
         client: Authenticated HTTP client for the musings service.
         name: The author label this participant posts under.
         memory: The lines already shown to this participant.
+        roomName: Which room on the server this is; ``main`` is the one
+            every agent reads.
 
     Example:
         >>> room = Room(client, "rudolph")  # doctest: +SKIP
@@ -303,7 +307,13 @@ class Room:
         []
     """
 
-    def __init__(self, client: httpx.Client, name: str, memory: RoomMemory | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.Client,
+        name: str,
+        memory: RoomMemory | None = None,
+        roomName: str = MAIN_ROOM,
+    ) -> None:
         """Join the room under a name.
 
         Args:
@@ -311,10 +321,41 @@ class Room:
             name: Author label to post under.
             memory: Memory to share with another view of the same room
                 held by the same participant; None starts a fresh one.
+            roomName: Which room to be in.
         """
         self.client: httpx.Client = client
         self.name: str = name
         self.memory: RoomMemory = memory if memory is not None else RoomMemory()
+        self.roomName: str = roomName
+
+    @property
+    def messagesPath(self) -> str:
+        """Where this room's messages are read and posted.
+
+        The main room keeps the path it has always had, so ``spark``
+        still works against a server from before rooms had names.
+        """
+        if self.roomName == MAIN_ROOM:
+            return "/messages"
+        return f"/rooms/{self.roomName}/messages"
+
+    @property
+    def historyPath(self) -> str:
+        """The prefix of this room's save, clear and restore routes."""
+        return "/room" if self.roomName == MAIN_ROOM else f"/rooms/{self.roomName}"
+
+    def room_enter(self, roomName: str) -> None:
+        """Turn this view to another room, forgetting what was shown of the last.
+
+        Args:
+            roomName: The room to be in from now on.
+
+        Example:
+            >>> room.room_enter("sketches")  # doctest: +SKIP
+        """
+        with self.memory.lock:
+            self.roomName = roomName
+            self.memory.seen.clear()
 
     def lines_list(self) -> list[SparkLine]:
         """Read every line of chat the server holds, oldest first.
@@ -332,7 +373,7 @@ class Room:
             3
         """
         try:
-            response = self.client.get("/messages")
+            response = self.client.get(self.messagesPath)
             response.raise_for_status()
             messages: list[WireMessage] = WIRE_MESSAGES.validate_json(response.content)
         except (httpx.HTTPError, ValidationError) as error:
@@ -419,7 +460,7 @@ class Room:
         with self.memory.lock:
             try:
                 response = self.client.post(
-                    "/messages", json={"content": f"{SPARK_MARKER}{text}", "author": self.name}
+                    self.messagesPath, json={"content": f"{SPARK_MARKER}{text}", "author": self.name}
                 )
                 response.raise_for_status()
                 posted: WireMessage = WireMessage.model_validate_json(response.content)
@@ -791,6 +832,9 @@ def who_print(room: Room) -> None:
 
 HELP_TEXT: str = (
     "/who            who has spoken lately\n"
+    "/room           say which room this is\n"
+    "/room NAME      go to a room, making it if it is not there\n"
+    "/rooms          list the rooms\n"
     "/save NAME      save the room under a name; the room carries on\n"
     "/history        list saved rooms and archives\n"
     "/restore NAME   bring a saved or archived room back; the current one is archived\n"
@@ -801,12 +845,12 @@ HTTP_ERROR_FLOOR: int = 400
 
 
 def _history_call(room: Room, method: str, path: str, name: str | None = None) -> httpx.Response:
-    """Send one room-history request and refuse on any failure.
+    """Send one room-management request and refuse on any failure.
 
     Args:
         room: The room, for its client.
         method: HTTP method.
-        path: Route under ``/room``.
+        path: Full route, such as ``/room/save`` or ``/rooms``.
         name: A room name to send as the body, if the route takes one.
 
     Returns:
@@ -818,7 +862,7 @@ def _history_call(room: Room, method: str, path: str, name: str | None = None) -
     """
     try:
         response: httpx.Response = room.client.request(
-            method, f"/room{path}", json={"name": name} if name is not None else None
+            method, path, json={"name": name} if name is not None else None
         )
     except httpx.HTTPError as error:
         raise RoomError(str(error) or type(error).__name__) from error
@@ -852,18 +896,18 @@ def history_report(room: Room, command: str, name: str | None) -> str:
         'saved 12 messages as before-the-demo'
     """
     if command == "save":
-        saved = _history_call(room, "POST", "/save", name).json()
+        saved = _history_call(room, "POST", f"{room.historyPath}/save", name).json()
         return f"saved {saved['message_count']} messages as {saved['name']}"
     if command == "restore":
-        restored = _history_call(room, "POST", "/restore", name).json()
+        restored = _history_call(room, "POST", f"{room.historyPath}/restore", name).json()
         kept: str = f"; the room it replaced is archived as {restored['archive']}" if restored["archive"] else ""
         return f"restored {restored['restored']} messages from {name}{kept}"
     if command == "clear":
-        cleared = _history_call(room, "POST", "/clear").json()
+        cleared = _history_call(room, "POST", f"{room.historyPath}/clear").json()
         if cleared["archive"] is None:
             return "the room was already empty"
         return f"cleared {cleared['cleared']} messages; archived as {cleared['archive']}"
-    entries = _history_call(room, "GET", "/saved").json()
+    entries = _history_call(room, "GET", f"{room.historyPath}/saved").json()
     if not entries:
         return "nothing saved or archived yet"
     return "\n".join(
@@ -871,6 +915,68 @@ def history_report(room: Room, command: str, name: str | None) -> str:
         f"{entry['saved_at'][:16].replace('T', ' ')}Z"
         for entry in entries
     )
+
+
+def rooms_report(room: Room) -> str:
+    """List the rooms on the server, marking the one this participant is in.
+
+    Args:
+        room: The room the person is in.
+
+    Returns:
+        One line for each room: its name, how many messages it holds
+        and when the newest was posted.
+
+    Raises:
+        RoomError: When the server refuses or cannot be reached.
+
+    Example:
+        >>> print(rooms_report(room))  # doctest: +SKIP
+        * main                         42 messages  2026-12-27 16:23Z
+    """
+    return "\n".join(
+        f"{'*' if entry['name'] == room.roomName else ' '} {entry['name']:24}  "
+        f"{entry['message_count']:4} messages  "
+        + (f"{entry['last_at'][:16].replace('T', ' ')}Z" if entry["last_at"] else "empty")
+        for entry in _history_call(room, "GET", "/rooms").json()
+    )
+
+
+def room_change(room: Room, watchRoom: Room, roomName: str) -> list[SparkLine]:
+    """Go to another room, making it if it is not there.
+
+    Both of the participant's views are turned to the new room. The
+    watch must be stopped while this runs, so that a poll of the old
+    room cannot land in the new one.
+
+    Args:
+        room: The view the participant speaks through.
+        watchRoom: The view polled for others' lines.
+        roomName: The room to go to.
+
+    Returns:
+        Every line already in the new room, oldest first, now marked as seen.
+
+    Raises:
+        RoomError: When the room cannot be made or read. The participant
+            is then still in the room they were in.
+
+    Example:
+        >>> room_change(room, watchRoom, "sketches")  # doctest: +SKIP
+        []
+    """
+    if roomName != MAIN_ROOM:
+        _history_call(room, "POST", "/rooms", roomName)
+    previous: str = room.roomName
+    room.room_enter(roomName)
+    watchRoom.room_enter(roomName)
+    try:
+        return watchRoom.lines_fetch()
+    except RoomError:
+        room.room_enter(previous)
+        watchRoom.room_enter(previous)
+        watchRoom.lines_fetch()
+        raise
 
 
 def command_run(room: Room, text: str) -> None:
@@ -889,6 +995,13 @@ def command_run(room: Room, text: str) -> None:
         who_print(room)
     elif command == "help":
         print(HELP_TEXT)
+    elif command == "room":
+        print(f"spark: in the room {room.roomName}; /room NAME goes to another, /rooms lists them")
+    elif command == "rooms":
+        try:
+            print(rooms_report(room))
+        except RoomError as error:
+            print(f"spark: /rooms failed: {error}", file=sys.stderr)
     elif command in ("save", "restore") and not name:
         print(f"spark: /{command} needs a name, as in /{command} before-the-demo")
     elif command in ("save", "restore", "history", "clear"):
@@ -927,15 +1040,22 @@ def conversation_run(
     for line in earlier:
         print(line_render(line, palette=palette, width=width_measure()))
     print("spark: in the room as " + room.name + "; /help lists commands, /quit or Ctrl-D leaves")
-    watch = RoomWatch(
-        watchRoom,
-        interval,
-        onLine=lambda line: incoming_print(
-            line_render(line, palette=palette, width=width_measure()), prompt.shown
-        ),
-        onNotice=lambda notice: incoming_print(notice, prompt.shown),
-    )
-    watch.start()
+    if room.roomName != MAIN_ROOM:
+        print(f"spark: this is the room {room.roomName}")
+
+    def watch_begin() -> RoomWatch:
+        started = RoomWatch(
+            watchRoom,
+            interval,
+            onLine=lambda line: incoming_print(
+                line_render(line, palette=palette, width=width_measure()), prompt.shown
+            ),
+            onNotice=lambda notice: incoming_print(notice, prompt.shown),
+        )
+        started.start()
+        return started
+
+    watch: RoomWatch = watch_begin()
     try:
         while True:
             try:
@@ -951,6 +1071,19 @@ def conversation_run(
                 continue
             if text in ("/quit", "/exit"):
                 break
+            if text.startswith("/room "):
+                target: str = text.removeprefix("/room ").strip()
+                watch.stop()
+                try:
+                    found: list[SparkLine] = room_change(room, watchRoom, target)
+                except RoomError as error:
+                    print(f"spark: /room failed: {error}", file=sys.stderr)
+                else:
+                    print(f"spark: now in the room {target}")
+                    for line in found[len(found) - history :] if history > 0 else []:
+                        print(line_render(line, palette=palette, width=width_measure()))
+                watch = watch_begin()
+                continue
             if text.startswith("/"):
                 command_run(room, text)
                 continue
@@ -1040,6 +1173,13 @@ def spark_run(argv: list[str] | None = None) -> None:
         help=f"Earlier lines to show on joining (default {HISTORY_DEFAULT_LINES}, "
         "or 0 with --listen).",
     )
+    parser.add_argument(
+        "--room",
+        default=os.environ.get("MUSINGS_SPARK_ROOM") or MAIN_ROOM,
+        help=f"Room to be in (default: MUSINGS_SPARK_ROOM, then {MAIN_ROOM}, which is the "
+        "room every agent reads). With --say and --listen the room must exist; in "
+        "conversation it is made if it does not.",
+    )
     parser.add_argument("--version", action="version", version=f"spark {__version__}")
     parser.add_argument(
         "--mode",
@@ -1061,7 +1201,9 @@ def spark_run(argv: list[str] | None = None) -> None:
         name: str = name_resolve(args.name)
     except ValueError as error:
         parser.error(str(error))
-    room = Room(transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name)
+    room = Room(
+        transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, roomName=args.room
+    )
     if args.say is not None:
         try:
             room.line_say(args.say)
@@ -1074,7 +1216,15 @@ def spark_run(argv: list[str] | None = None) -> None:
     if args.listen:
         raise SystemExit(listening_run(room, args.interval, args.history or 0, palette))
     history: int = HISTORY_DEFAULT_LINES if args.history is None else args.history
-    watchRoom = Room(transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, room.memory)
+    watchRoom = Room(
+        transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, room.memory, args.room
+    )
+    if args.room != MAIN_ROOM:
+        try:
+            _history_call(room, "POST", "/rooms", args.room)
+        except RoomError as error:
+            print(f"spark: cannot join the room {args.room}: {error}", file=sys.stderr)
+            raise SystemExit(1) from error
     raise SystemExit(conversation_run(room, watchRoom, args.interval, history, palette))
 
 
