@@ -84,12 +84,15 @@ class ConnectorPost(BaseModel):
 
     Attributes:
         content: The text, without the room's marker, which the server adds.
+        room: The room to post in; the main room when left out, which is
+            what a connector from before rooms had names sends.
 
     Example:
-        >>> ConnectorPost(content="gemini here").content
-        'gemini here'
+        >>> ConnectorPost(content="gemini here").room
+        'main'
     """
 
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(min_length=1, max_length=CONTENT_MAX_LENGTH)
+    room: str = Field(default="main", min_length=1, max_length=64)

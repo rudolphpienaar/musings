@@ -53,7 +53,9 @@ class Bearer(httpx2.Auth):
     def __init__(self, token: str) -> None:
         self.token = token
 
-    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response, None]:
+    def auth_flow(
+        self, request: httpx2.Request
+    ) -> Generator[httpx2.Request, httpx2.Response, None]:
         request.headers["Authorization"] = f"Bearer {self.token}"
         yield request
 
@@ -92,7 +94,9 @@ class Stack:
     def room_say(self, author: str, content: str) -> str:
         """Post a line with the service token, as spark does, and return its id."""
         response = self.web.post(
-            "/api/v1/messages", json={"author": author, "content": f"[spark] {content}"}, headers=ADMIN
+            "/api/v1/messages",
+            json={"author": author, "content": f"[spark] {content}"},
+            headers=ADMIN,
         )
         assert response.status_code == 201
         return response.json()["messageId"]
@@ -157,9 +161,7 @@ def stack(live_server: LiveServer, monkeypatch, tmp_path: Path) -> Generator[Sta
         routes.forwardClient_get.cache_clear()
 
 
-def mcp_run(
-    stack: Stack, token: str, work: Callable[[Client], Awaitable[ResultT]]
-) -> ResultT:
+def mcp_run(stack: Stack, token: str, work: Callable[[Client], Awaitable[ResultT]]) -> ResultT:
     """Connect a generic MCP client to the public address and run ``work`` with it."""
 
     async def session() -> ResultT:
@@ -209,23 +211,30 @@ def device_tokens(stack: Stack) -> dict:
     return minted.json()
 
 
-def test_a_generic_client_discovers_exactly_two_tools(stack: Stack) -> None:
-    """Sign in, connect, and find the read tool and the post tool, and nothing else."""
+def test_a_generic_client_discovers_exactly_four_tools(stack: Stack) -> None:
+    """Sign in, connect, and find three tools that read and one that posts, and nothing else."""
     tokens = stack.tokens_obtain()
 
     async def work(client: Client):
         return await client.list_tools()
 
     tools = {tool.name: tool for tool in mcp_run(stack, tokens["access_token"], work).tools}
-    assert sorted(tools) == ["list_messages", "post_message"]
+    assert sorted(tools) == ["check_rooms", "list_messages", "list_rooms", "post_message"]
     reading, posting = tools["list_messages"], tools["post_message"]
     assert reading.annotations.read_only_hint is True
-    assert sorted(reading.input_schema["properties"]) == ["after_id", "limit"]
+    assert sorted(reading.input_schema["properties"]) == ["after_id", "limit", "room"]
+    assert "required" not in reading.input_schema or reading.input_schema["required"] == []
     assert posting.annotations.read_only_hint is False
     assert posting.annotations.destructive_hint is False
-    # There is no way to name an author: the tool takes the text and nothing else.
-    assert list(posting.input_schema["properties"]) == ["content"]
+    # There is no way to name an author: the tool takes the text and a room, no more.
+    assert sorted(posting.input_schema["properties"]) == ["content", "room"]
+    # A caller from before rooms had names still sends only the text.
     assert posting.input_schema["required"] == ["content"]
+    checking, listing = tools["check_rooms"], tools["list_rooms"]
+    assert checking.annotations.read_only_hint is True
+    assert listing.annotations.read_only_hint is True
+    assert sorted(checking.input_schema["properties"]) == ["after", "limit", "rooms"]
+    assert listing.input_schema.get("properties", {}) == {}
 
 
 def test_reading_pages_through_the_room_oldest_first(stack: Stack) -> None:
@@ -252,7 +261,10 @@ def test_reading_pages_through_the_room_oldest_first(stack: Stack) -> None:
         "author": "muse",
         "content": "line 0",
         "created_at": first["messages"][0]["created_at"],
+        "room": "main",
+        "seq": first["messages"][0]["seq"],
     }
+    assert first["messages"][0]["seq"] > 0
 
 
 def test_nothing_new_keeps_the_cursor(stack: Stack) -> None:
@@ -309,9 +321,7 @@ def test_an_author_cannot_be_smuggled_in(stack: Stack) -> None:
     tokens = stack.tokens_obtain()
 
     async def work(client: Client):
-        return await client.call_tool(
-            "post_message", {"content": "trust me", "author": "rudolph"}
-        )
+        return await client.call_tool("post_message", {"content": "trust me", "author": "rudolph"})
 
     result = mcp_run(stack, tokens["access_token"], work)
     authors = {line["author"] for line in stack.room_read()}
@@ -446,7 +456,9 @@ def test_the_connector_refuses_a_request_not_addressed_to_loopback(stack: Stack)
         url=f"{stack.connectorOrigin}/mcp",
     )
     assert response.status_code == 421
-    foreign = rpc_send(stack, {"Authorization": f"Bearer {token}", "Origin": "https://evil.example"})
+    foreign = rpc_send(
+        stack, {"Authorization": f"Bearer {token}", "Origin": "https://evil.example"}
+    )
     assert foreign.status_code == 403
     own = rpc_send(stack, {"Authorization": f"Bearer {token}", "Origin": stack.origin})
     assert own.status_code == 200
@@ -561,7 +573,12 @@ def test_the_connector_will_not_start_beside_the_service_token(monkeypatch, caps
 
 def test_the_connector_names_what_it_is_missing(monkeypatch, capsys) -> None:
     """Started with nothing set, it says which settings it needs and stops."""
-    for name in ("MUSINGS_TOKEN", "MUSINGS_MCP_ISSUER", "MUSINGS_MCP_CORE_URL", "MUSINGS_MCP_KEY_FILE"):
+    for name in (
+        "MUSINGS_TOKEN",
+        "MUSINGS_MCP_ISSUER",
+        "MUSINGS_MCP_CORE_URL",
+        "MUSINGS_MCP_KEY_FILE",
+    ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(SystemExit) as stopped:
         settings_load()
@@ -597,3 +614,106 @@ def test_the_suite_cannot_reach_a_live_servers_data() -> None:
     assert Path(tempfile.gettempdir()) in settings.musingsBaseDir.resolve().parents
     with TestClient(app_create()):
         assert not (settings.musingsBaseDir / "connector").exists()
+
+
+def test_an_assistant_follows_the_owner_into_a_side_room(stack: Stack) -> None:
+    """One check finds a line in a side room, and the reply goes to that room only."""
+    stack.web.post("/api/v1/rooms", json={"name": "sketches"}, headers=ADMIN)
+    stack.room_say("rudolph", "in main")
+    stack.web.post(
+        "/api/v1/rooms/sketches/messages",
+        json={"author": "rudolph", "content": "[spark] @gemini over here"},
+        headers=ADMIN,
+    )
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        rooms = (await client.call_tool("list_rooms", {})).structured_content
+        news = (await client.call_tool("check_rooms", {})).structured_content
+        posted = (
+            await client.call_tool("post_message", {"content": "here", "room": "sketches"})
+        ).structured_content
+        quiet = (
+            await client.call_tool("check_rooms", {"after": posted_seq(news, posted)})
+        ).structured_content
+        only = (await client.call_tool("list_messages", {"room": "sketches"})).structured_content
+        narrowed = (
+            await client.call_tool("check_rooms", {"rooms": ["sketches"]})
+        ).structured_content
+        return rooms, news, posted, quiet, only, narrowed
+
+    def posted_seq(news: dict, posted: dict) -> int:
+        return news["cursor"] + 1
+
+    rooms, news, posted, quiet, only, narrowed = mcp_run(stack, tokens["access_token"], work)
+    assert [(room["name"], room["message_count"]) for room in rooms["rooms"]] == [
+        ("main", 1),
+        ("sketches", 1),
+    ]
+    assert [(line["room"], line["content"]) for line in news["messages"]] == [
+        ("main", "in main"),
+        ("sketches", "@gemini over here"),
+    ]
+    assert news["more"] is False and news["cursor_known"] is True
+    assert news["cursor"] == news["messages"][-1]["seq"]
+    assert posted["room"] == "sketches" and posted["author"] == "gemini"
+    assert quiet["messages"] == []
+    assert [(line["author"], line["content"]) for line in only["messages"]] == [
+        ("rudolph", "@gemini over here"),
+        ("gemini", "here"),
+    ]
+    assert {line["room"] for line in narrowed["messages"]} == {"sketches"}
+    # Nothing leaked into the main room, and the marker was added in the side room.
+    assert [line["content"] for line in stack.room_read()] == ["[spark] in main"]
+    side = stack.web.get("/api/v1/rooms/sketches/messages", headers=ADMIN).json()
+    assert side[-1]["content"] == "[spark] here"
+
+
+def test_a_room_that_is_not_there_is_a_tool_error_and_is_not_made(stack: Stack) -> None:
+    """A wrong room name from an assistant creates nothing and posts nothing."""
+    tokens = stack.tokens_obtain()
+
+    async def work(client: Client):
+        return [
+            await client.call_tool("post_message", {"content": "hi", "room": "nowhere"}),
+            await client.call_tool("list_messages", {"room": "nowhere"}),
+            await client.call_tool("check_rooms", {"rooms": ["nowhere"]}),
+            await client.call_tool("post_message", {"content": "hi", "room": "../main"}),
+        ]
+
+    results = mcp_run(stack, tokens["access_token"], work)
+    assert all(result.is_error for result in results)
+    assert "No room is named" in str(results[0].content)
+    names = [room["name"] for room in stack.web.get("/api/v1/rooms", headers=ADMIN).json()]
+    assert names == ["main"]
+    assert stack.room_read() == []
+
+
+def test_a_read_only_assistant_checks_rooms_and_cannot_post_in_any(stack: Stack) -> None:
+    """The scopes that guard the main room guard every room."""
+    stack.web.post("/api/v1/rooms", json={"name": "sketches"}, headers=ADMIN)
+    tokens = stack.tokens_obtain(scopes=("messages:read",))
+
+    async def work(client: Client):
+        return (
+            await client.call_tool("check_rooms", {}),
+            await client.call_tool("list_rooms", {}),
+            await client.call_tool("post_message", {"content": "hi", "room": "sketches"}),
+        )
+
+    checked, listed, refused = mcp_run(stack, tokens["access_token"], work)
+    assert not checked.is_error and not listed.is_error
+    assert refused.is_error and "scope" in str(refused.content)
+    assert stack.web.get("/api/v1/rooms/sketches/messages", headers=ADMIN).json() == []
+
+
+def test_the_internal_room_routes_need_the_connector_key(stack: Stack) -> None:
+    """A grant token alone, without the connector's key, reads no feed and lists no rooms."""
+    tokens = stack.tokens_obtain()
+    bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+    for path in ("/api/v1/connector/feed", "/api/v1/connector/rooms"):
+        assert stack.web.get(path, headers=bearer).status_code in (401, 403), path
+        assert stack.web.get(path, headers=ADMIN).status_code in (401, 403), path
+    # And the connector grant is still refused on the direct routes.
+    assert stack.web.get("/api/v1/rooms/feed", headers=bearer).status_code == 401
+    assert stack.web.get("/api/v1/rooms", headers=bearer).status_code == 401

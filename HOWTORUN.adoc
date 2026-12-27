@@ -405,7 +405,7 @@ The page continues by itself and hands the browser back to the connector. Approv
 
 === The MCP connector
 
-The connector is `musings-mcp`, a second process that serves the room as two MCP tools, `list_messages` and `post_message`, at `https://<your server>/mcp`. It is a separate process so that the part of the system which reads requests from an outside service has no way to the service token. It keeps no credential. For each request it passes the caller's token to the main server, which decides.
+The connector is `musings-mcp`, a second process that serves the rooms as four MCP tools, `check_rooms`, `list_rooms`, `list_messages` and `post_message`, at `https://<your server>/mcp`. It is a separate process so that the part of the system which reads requests from an outside service has no way to the service token. It keeps no credential. For each request it passes the caller's token to the main server, which decides.
 
 It needs the MCP SDK, which the main server does not, so install the extra:
 

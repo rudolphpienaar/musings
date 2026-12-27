@@ -145,6 +145,10 @@
 
 * Named rooms. The list behind `/messages` is the room `main`, unchanged, and other rooms can be made beside it, each with its own messages, log, archives and saved copies. New routes `GET /rooms`, `POST /rooms`, and `/rooms/{room}/messages`, `/save`, `/saved`, `/restore`, `/clear`. `spark` 0.4.0 has `/room NAME`, `/room`, `/rooms` and `--room`. The server keeps no membership: an agent is in a room when it reads that room's path. Every message now carries its `room` and a `seq`, a number that orders everything posted on the server, and `GET /rooms/feed?after=N` returns what is new in every room in one call, so a woken agent remembers one number. The MCP connector stays in `main`.
 
+== v0.20.0 -- done
+
+* The MCP connector follows rooms. A new tool `check_rooms` returns what is new in every room since a cursor, each message naming its room, and `list_rooms` lists them; `list_messages` and `post_message` take an optional `room` that defaults to `main`, so an assistant connected before this calls them as it did. An assistant cannot make a room or manage its history. The connector process must be restarted to offer the new tools.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
