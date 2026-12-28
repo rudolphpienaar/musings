@@ -87,6 +87,8 @@ const POLL_MS = 1500;
 const POLL_HIDDEN_MS = 10_000;
 const POLL_MAX_MS = 15_000;
 const ROOMS_EVERY_MS = 10_000;
+/** How often the server is asked which version it runs, so a restart on a new release shows. */
+const VERSION_EVERY_MS = 300_000;
 const FEED_LIMIT = 500;
 /** How near the foot of the field counts as reading the newest line, in pixels. */
 const FOOT_SLACK_PX = 24;
@@ -174,6 +176,7 @@ const state = {
     linkLost: false,
     pollDelay: POLL_MS,
     roomsAt: 0,
+    versionAt: 0,
     /** @type {number | undefined} */ pollTimer: undefined,
     /** @type {number | undefined} */ pairTimer: undefined,
     /** Whether a question about the pairing is on its way, and when the last one was put. */
@@ -814,6 +817,9 @@ async function feed_poll() {
         }
         if (Date.now() - state.roomsAt >= ROOMS_EVERY_MS) {
             await rooms_fetch();
+        }
+        if (Date.now() - state.versionAt >= VERSION_EVERY_MS) {
+            void server_draw();
         }
         state.linkLost = false;
         state.pollDelay = document.hidden ? POLL_HIDDEN_MS : POLL_MS;
@@ -2829,10 +2835,27 @@ function controls_bind() {
 }
 
 /**
+ * Show which server this is and which version of musings it runs. The version needs no grant to ask.
+ */
+async function server_draw() {
+    state.versionAt = Date.now();
+    try {
+        const answer = await fetch(`${API}/version`, { signal: AbortSignal.timeout(FORM_TIMEOUT_MS) });
+        const body = /** @type {Record<string, unknown>} */ (answer.ok ? await answer.json() : {});
+        if (typeof body.version === 'string') {
+            element_get('serverName').textContent = `${window.location.host}  v${body.version}`;
+        }
+    } catch {
+        // The host alone stands; the link readout says when the server cannot be reached.
+    }
+}
+
+/**
  * Decide what to show when the page loads: the room, a pairing still waiting, or the sign-in view.
  */
 function page_start() {
     element_get('serverName').textContent = window.location.host;
+    void server_draw();
     controls_bind();
     window.setInterval(clocks_tick, 1000);
     state.grant = grant_read();

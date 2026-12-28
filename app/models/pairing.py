@@ -275,6 +275,46 @@ class PairGrant(BaseModel):
     home: str | None = None
 
 
+class PairPending(BaseModel):
+    """One request waiting for approval, as the administrator sees it.
+
+    This is the administrator's own view of what is being asked, so that
+    an approval does not rest on a command line the asker sent.
+
+    Attributes:
+        userCode: The verification code to approve or deny.
+        agent: The name asked for.
+        scopes: What it asks to do, sorted.
+        wantsHome: Whether it asked to be a user, confined to a room and
+            folder of its own name. It can then be approved no other way.
+        kind: ``device`` for a device or browser pairing, ``connector``
+            for a connector's sign-in.
+        address: The network address the request came from.
+        expiresIn: Seconds until the request lapses.
+        isApproved: Whether it is approved already and waits only to be
+            collected.
+
+    Example:
+        >>> pending = PairPending(
+        ...     userCode="0A1B2C3D4E", agent="reza", scopes=["messages:read"], wantsHome=True,
+        ...     kind="device", address="203.0.113.7", expiresIn=540, isApproved=False,
+        ... )
+        >>> pending.model_dump(by_alias=True)["wants_home"]
+        True
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    userCode: str = Field(serialization_alias="user_code")
+    agent: str
+    scopes: list[str]
+    wantsHome: bool = Field(serialization_alias="wants_home")
+    kind: Literal["device", "connector"]
+    address: str
+    expiresIn: int = Field(serialization_alias="expires_in")
+    isApproved: bool = Field(serialization_alias="approved")
+
+
 class GrantWidening(BaseModel):
     """Scopes the administrator adds to a grant that already exists.
 

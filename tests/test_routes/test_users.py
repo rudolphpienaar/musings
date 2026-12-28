@@ -381,3 +381,34 @@ def test_anyone_may_ask_whether_a_name_is_a_user_and_learns_nothing_else(
     (tmp_path / "users" / "a.b").mkdir()
     for name in ("ana", "main", "a.b", "..", "Reza"):
         assert test_client.get(f"{API}/users/{name}").json().get("exists", False) is False, name
+
+
+def test_the_administrator_sees_what_is_waiting_and_whether_it_asked_to_be_a_user(
+    test_client: TestClient, auth_headers, paired
+) -> None:
+    """GET /pairing/pending is the owner's own view of a request, apart from any line the asker sends."""
+    assert test_client.get(f"{API}/pairing/pending").status_code == 401
+    assert test_client.get(f"{API}/pairing/pending", headers=auth_headers).json() == []
+    user = test_client.post(
+        f"{API}/oauth/device_authorization",
+        data={"client_id": "reza", "scope": "messages:read files:read", "home": "true"},
+    ).json()
+    whole = test_client.post(
+        f"{API}/oauth/device_authorization", data={"client_id": "eve", "scope": "messages:read"}
+    ).json()
+    listed = test_client.get(f"{API}/pairing/pending", headers=auth_headers)
+    assert listed.headers["cache-control"] == "no-store"
+    rows = {row["agent"]: row for row in listed.json()}
+    assert rows["reza"]["user_code"] == user["user_code"] and rows["reza"]["wants_home"] is True
+    assert rows["reza"]["scopes"] == ["files:read", "messages:read"] and rows["reza"]["kind"] == "device"
+    assert rows["eve"]["wants_home"] is False and rows["eve"]["approved"] is False
+    assert 0 < rows["eve"]["expires_in"] <= 600 and rows["eve"]["address"]
+    assert "device_code" not in listed.text and user["device_code"] not in listed.text
+
+    test_client.post(f"{API}/pairing/deny", json={"user_code": whole["user_code"]}, headers=auth_headers)
+    body = {"user_code": user["user_code"], "agent": "reza", "scopes": ["messages:read"], "home": True}
+    assert test_client.post(f"{API}/pairing/approve", json=body, headers=auth_headers).status_code == 200
+    after = test_client.get(f"{API}/pairing/pending", headers=auth_headers).json()
+    assert [(row["agent"], row["approved"]) for row in after] == [("reza", True)], "denied is gone; approved waits to be collected"
+    reza = user_pair(test_client, auth_headers, "ana", ["messages:read"])
+    assert test_client.get(f"{API}/pairing/pending", headers=reza).status_code in (401, 404), "not for a grant"

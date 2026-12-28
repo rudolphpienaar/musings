@@ -188,6 +188,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert (tmp_path / "users" / "reza" / "for-reza.txt").read_text() == "made for reza"
     rezaLines = [each for each in Room(admin, "muse", roomName="reza").lines_list()]
     assert [(each.author, each.text) for each in rezaLines] == [("reza", "hello from reza")]
+    from app import __version__ as serverVersion
+
+    assert report["serverShown"].endswith(f"  v{serverVersion}")
     assert report["stalledWhileUnseen"] is True, "with its timers stopped the page cannot have moved on"
     assert "harbor" in report["treeAtTop"] and "harbor/" in report["paneAtTop"]
     assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(report["treeAtTop"])

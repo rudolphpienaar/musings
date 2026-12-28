@@ -530,3 +530,22 @@ def test_approving_with_user_confines_the_device_to_a_room_and_folder_of_its_nam
     args = ["--state", str(statePath)]
     assert pairing_run(["say", *args, "hello from home"]) == 1, "the main room is not this user's"
     capsys.readouterr()
+
+
+def test_pending_lists_what_waits_and_gives_the_command_that_approves_it(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """musings-pair pending shows the owner each request as the server holds it, marked when it asks for everything."""
+    assert pairing_run(["pending"]) == 0
+    assert "nothing is waiting for approval" in capsys.readouterr().out
+    statePath = tmp_path / "state" / "dot.json"
+    thread, code = device_pairInThread(statePath, capsys)
+    assert pairing_run(["pending"]) == 0
+    shown = capsys.readouterr().out
+    assert "dot asks for the WHOLE server: messages:post,messages:read" in shown
+    assert f"    musings-pair approve {code} --agent dot --post\n" in shown
+    assert pairing_run(["approve", "--agent", "dot", "--post", code]) == 0
+    thread.join(10.0)
+    capsys.readouterr()
+    assert pairing_run(["pending"]) == 0
+    assert "nothing is waiting for approval" in capsys.readouterr().out

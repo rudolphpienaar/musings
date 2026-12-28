@@ -181,6 +181,12 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.32.0 -- done
+
+Both spark clients say which version of musings the server runs. The web client shows it beside the server's name in its header, and the terminal client after the address in its title bar and in the banner it prints on joining. Both ask `GET /version`, which needs no token, at the start and every five minutes after, so a server restarted on a new release is shown as it is. A server from before that route is shown by its address alone. `spark` is 0.10.0.
+
+The owner can see what is waiting for approval: `GET /pairing/pending` and `musings-pair pending` list each request with who asks, for what, from where, and whether it asked to be a user, and give the command that approves it.
+
 == v0.31.0 -- done
 
 Users, second stage. The web client is served at `/spark/NAME` for a user: it opens on that user's room, keeps its own grant, and asks to be confined, which the server then holds the approval to. `GET /users/{name}` tells the page whether the user is new. The connector's file tools take a `room`, and place the path in that room's folder.

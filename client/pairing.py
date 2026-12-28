@@ -82,7 +82,7 @@ SCOPE_NAMES: tuple[str, ...] = (
     FILES_WRITE_SCOPE,
 )
 ADMIN_COMMANDS: frozenset[str] = frozenset(
-    {"approve", "deny", "grants", "grant", "revoke", "client"}
+    {"approve", "deny", "pending", "grants", "grant", "revoke", "client"}
 )
 FILE_COMMANDS: frozenset[str] = frozenset({"ls", "get", "put"})
 ENTRY_HEADER: str = "X-Musings-Entry"
@@ -836,6 +836,55 @@ def _prompt_run(session: PairSession) -> None:
             print(failure)
 
 
+SCOPE_FLAGS: tuple[tuple[str, str], ...] = (
+    ("messages:post", "--post"),
+    ("rooms:manage", "--manage"),
+    ("files:read", "--files"),
+    ("files:write", "--write-files"),
+)
+
+
+def pending_describe(pending: dict[str, object]) -> str:
+    """Say what one waiting request asks, and give the command that approves it.
+
+    The command is built here from what the server holds, so the
+    administrator need not rely on a line the asker sent. A request to
+    be a user is marked, and its command ends in ``--user``.
+
+    Args:
+        pending: One entry of ``GET /pairing/pending``.
+
+    Returns:
+        Two lines: what is asked and from where, then the command.
+
+    Example:
+        >>> asked = {
+        ...     "user_code": "0A1B2C3D4E", "agent": "reza", "wants_home": True, "kind": "device",
+        ...     "scopes": ["files:read", "messages:post", "messages:read"],
+        ...     "address": "203.0.113.7", "expires_in": 540,
+        ... }
+        >>> print(pending_describe(asked))
+        reza asks to be a USER (own room and folder only): files:read,messages:post,messages:read  from 203.0.113.7, lapses in 9 min
+            musings-pair approve 0A1B2C3D4E --agent reza --post --files --user
+    """
+    scopes: list[str] = [str(scope) for scope in pending["scopes"]]  # type: ignore[union-attr]  # a list, by the route's model
+    isUser: bool = bool(pending["wants_home"])
+    isConnector: bool = pending["kind"] == "connector"
+    what: str = (
+        "asks to be a USER (own room and folder only)"
+        if isUser
+        else "asks for the WHOLE server" + (" as a connector" if isConnector else "")
+    )
+    flags: str = "".join(f" {flag}" for scope, flag in SCOPE_FLAGS if scope in scopes)
+    minutes: int = int(pending["expires_in"]) // 60  # type: ignore[call-overload]  # an int, by the route's model
+    return (
+        f"{pending['agent']} {what}: {','.join(scopes)}"
+        f"  from {pending['address']}, lapses in {minutes} min\n"
+        f"    musings-pair approve {pending['user_code']} --agent {pending['agent']}"
+        f"{flags}{' --user' if isUser else ''}"
+    )
+
+
 def _grantId_find(client: httpx.Client, given: str, headers: dict[str, str]) -> str:
     """Find the one grant an id, or the start of one, names.
 
@@ -977,6 +1026,16 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         )
         _reply_check(response, "Denying")
         print(response.json()["status"])
+    elif arguments.command == "pending":
+        response = client.get("pairing/pending", headers=headers)
+        _reply_check(response, "Listing pending requests")
+        waiting: list[dict[str, object]] = [
+            each for each in response.json() if not each["approved"]
+        ]
+        if not waiting:
+            print("nothing is waiting for approval")
+        for each in waiting:
+            print(pending_describe(each))
     elif arguments.command == "grant":
         grantId: str = _grantId_find(client, arguments.grantId, headers)
         response = client.post(
@@ -1132,6 +1191,10 @@ def _parser_build() -> argparse.ArgumentParser:
     approve.add_argument("code", help="the verification code the device printed")
     deny = commands.add_parser("deny", help="admin: refuse a verification code")
     deny.add_argument("code", help="the verification code the device or sign-in page showed")
+    commands.add_parser(
+        "pending",
+        help="admin: list the requests waiting for approval, and the command that approves each",
+    )
     commands.add_parser("grants", help="admin: list who is paired")
     clients = commands.add_parser("client", help="admin: register connectors as OAuth clients")
     actions = clients.add_subparsers(dest="action", required=True)
