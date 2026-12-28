@@ -50,7 +50,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -72,7 +72,14 @@ LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 READ_SCOPE: str = "messages:read"
 POST_SCOPE: str = "messages:post"
 MANAGE_SCOPE: str = "rooms:manage"
-ADMIN_COMMANDS: frozenset[str] = frozenset({"approve", "deny", "grants", "revoke", "client"})
+FILES_SCOPE: str = "files:read"
+FILES_WRITE_SCOPE: str = "files:write"
+SCOPE_NAMES: tuple[str, ...] = (READ_SCOPE, POST_SCOPE, MANAGE_SCOPE, FILES_SCOPE, FILES_WRITE_SCOPE)
+ADMIN_COMMANDS: frozenset[str] = frozenset(
+    {"approve", "deny", "grants", "grant", "revoke", "client"}
+)
+FILE_COMMANDS: frozenset[str] = frozenset({"ls", "get", "put"})
+ENTRY_HEADER: str = "X-Musings-Entry"
 
 
 class PairingFailure(Exception):
@@ -306,13 +313,18 @@ def state_load(path: Path) -> PairState:
         raise PairingFailure(f"The pairing state at {path} is unreadable.") from error
 
 
-def scopes_list(withPost: bool, withManage: bool) -> list[str]:
+def scopes_list(
+    withPost: bool, withManage: bool, withFiles: bool = False, withFilesWrite: bool = False
+) -> list[str]:
     """Name the scopes a pairing asks for, or an approval grants.
 
     Args:
         withPost: Include posting.
         withManage: Include making rooms and saving, clearing and
             restoring them.
+        withFiles: Include browsing and reading the files agents have
+            saved on the server.
+        withFilesWrite: Include saving files there.
 
     Returns:
         Reading always, then the others asked for.
@@ -322,17 +334,28 @@ def scopes_list(withPost: bool, withManage: bool) -> list[str]:
         ['messages:read', 'messages:post']
         >>> scopes_list(False, True)
         ['messages:read', 'rooms:manage']
+        >>> scopes_list(True, False, True)
+        ['messages:read', 'messages:post', 'files:read']
     """
     scopes: list[str] = [READ_SCOPE]
     if withPost:
         scopes.append(POST_SCOPE)
     if withManage:
         scopes.append(MANAGE_SCOPE)
+    if withFiles:
+        scopes.append(FILES_SCOPE)
+    if withFilesWrite:
+        scopes.append(FILES_WRITE_SCOPE)
     return scopes
 
 
 def device_pair(
-    client: httpx.Client, agent: str, withPost: bool, withManage: bool = False
+    client: httpx.Client,
+    agent: str,
+    withPost: bool,
+    withManage: bool = False,
+    withFiles: bool = False,
+    withFilesWrite: bool = False,
 ) -> PairState:
     """Start a pairing, show the verification code, and wait for approval.
 
@@ -342,6 +365,8 @@ def device_pair(
         withPost: Ask to post as well as read.
         withManage: Ask also to make rooms and to save, clear and
             restore them.
+        withFiles: Ask also to browse and read the saved files.
+        withFilesWrite: Ask also to save files.
 
     Returns:
         The tokens, once the administrator has approved.
@@ -353,7 +378,7 @@ def device_pair(
         >>> device_pair(client, "dot", withPost=True)  # doctest: +SKIP
         Verification code: 0A1B2C3D4E
     """
-    scopes: list[str] = scopes_list(withPost, withManage)
+    scopes: list[str] = scopes_list(withPost, withManage, withFiles, withFilesWrite)
     response = client.post(
         "oauth/device_authorization", data={"client_id": agent, "scope": " ".join(scopes)}
     )
@@ -459,6 +484,36 @@ class PairSession:
         if response.status_code == 401:
             self._tokens_renew()
             response = self._messages_request(method, json)
+        return response
+
+    def path_send(self, method: str, path: str, content: bytes | None = None) -> httpx.Response:
+        """Send one request to a path of the service, renewing the access token once if it expired.
+
+        Args:
+            method: The HTTP method.
+            path: The path under the base URL, already encoded.
+            content: A raw body, for an upload.
+
+        Returns:
+            The server's answer to the request, after any renewal.
+
+        Raises:
+            PairingFailure: When renewal fails; see ``state_refresh``.
+
+        Example:
+            >>> session.path_send("GET", "files").status_code  # doctest: +SKIP
+            200
+        """
+        for attempt in (1, 2):
+            response: httpx.Response = self.client.request(
+                method,
+                path,
+                content=content,
+                headers={"Authorization": f"Bearer {self.state.accessToken}"},
+            )
+            if response.status_code != httpx.codes.UNAUTHORIZED or attempt == 2:
+                break
+            self._tokens_renew()
         return response
 
     def _tokens_renew(self) -> None:
@@ -769,6 +824,105 @@ def _prompt_run(session: PairSession) -> None:
             print(failure)
 
 
+def _grantId_find(client: httpx.Client, given: str, headers: dict[str, str]) -> str:
+    """Find the one grant an id, or the start of one, names.
+
+    Args:
+        client: An open pairing client.
+        given: A grant's id, or enough of its start to name it alone.
+        headers: The administrator's authorization.
+
+    Returns:
+        The whole id.
+
+    Raises:
+        PairingFailure: When no grant, or more than one, begins that way.
+    """
+    response = client.get("pairing/grants", headers=headers)
+    _reply_check(response, "Listing grants")
+    found: list[str] = [
+        grant["grant_id"] for grant in response.json() if grant["grant_id"].startswith(given)
+    ]
+    if len(found) != 1:
+        raise PairingFailure(
+            f"{len(found)} grants begin with {given!r}; give more of the id, from grants."
+        )
+    return found[0]
+
+
+def _file_check(response: httpx.Response, step: str) -> None:
+    """Raise when a file route refused, saying why in the server's words.
+
+    Args:
+        response: The answer to check.
+        step: What was being attempted, for the message.
+
+    Raises:
+        PairingFailure: When the status is 400 or above.
+    """
+    if response.status_code < 400:
+        return
+    try:
+        detail: object = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    why: str = detail if isinstance(detail, str) else f"HTTP {response.status_code}"
+    raise PairingFailure(f"{step} failed: {why}")
+
+
+def files_run(session: PairSession, arguments: argparse.Namespace) -> None:
+    """Run ``ls``, ``get`` or ``put`` with a kept grant.
+
+    Args:
+        session: A paired session.
+        arguments: Parsed command line.
+
+    Raises:
+        PairingFailure: When the grant lacks the scope, the path is not
+            there or not for a grant, or a local file cannot be read or
+            written.
+
+    Example:
+        >>> files_run(session, arguments)  # doctest: +SKIP
+        dir            -  2026-12-27 21:13  out/
+    """
+    remote: str = "files/" + "/".join(
+        quote(part, safe="") for part in arguments.path.split("/") if part
+    )
+    if arguments.command == "put":
+        try:
+            body: bytes = arguments.file.read_bytes()
+        except OSError as error:
+            raise PairingFailure(f"Cannot read {arguments.file}: {error.strerror}.") from error
+        response = session.path_send("PUT", remote, body)
+        _file_check(response, "Saving the file")
+        stored = response.json()
+        print(f"{stored['path']}  {stored['bytesWritten']} bytes  sha256 {stored['sha256']}")
+        return
+    response = session.path_send("GET", remote.rstrip("/"))
+    _file_check(response, "Reading")
+    isFolder: bool = response.headers.get(ENTRY_HEADER) == "directory"
+    if arguments.command == "ls":
+        if not isFolder:
+            raise PairingFailure(f"{arguments.path} is a file; use get.")
+        for entry in response.json()["entries"]:
+            isDir: bool = entry["kind"] == "dir"
+            size: str = "-" if isDir else str(entry["bytes"])
+            when: str = entry["modifiedAt"][:16].replace("T", " ")
+            print(f"{entry['kind']:<4} {size:>12}  {when}  {entry['name']}{'/' if isDir else ''}")
+        return
+    if isFolder:
+        raise PairingFailure(f"{arguments.path} is a folder; use ls.")
+    if arguments.output is None:
+        sys.stdout.buffer.write(response.content)
+        return
+    try:
+        arguments.output.write_bytes(response.content)
+    except OSError as error:
+        raise PairingFailure(f"Cannot write {arguments.output}: {error.strerror}.") from error
+    print(f"{arguments.output}  {len(response.content)} bytes", file=sys.stderr)
+
+
 def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
     """Run ``approve``, ``deny``, ``grants``, ``revoke`` or ``client`` with the service token.
 
@@ -784,7 +938,9 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         raise PairingFailure("Set MUSINGS_TOKEN; this command is for the trusted admin host.")
     headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
     if arguments.command == "approve":
-        scopes: list[str] = scopes_list(arguments.post, arguments.manage)
+        scopes: list[str] = scopes_list(
+            arguments.post, arguments.manage, arguments.files, arguments.write_files
+        )
         response = client.post(
             "pairing/approve",
             json={"user_code": arguments.code.upper(), "agent": arguments.agent, "scopes": scopes},
@@ -798,6 +954,14 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         )
         _reply_check(response, "Denying")
         print(response.json()["status"])
+    elif arguments.command == "grant":
+        grantId: str = _grantId_find(client, arguments.grantId, headers)
+        response = client.post(
+            f"pairing/grants/{grantId}/scopes", json={"add": arguments.add}, headers=headers
+        )
+        _reply_check(response, "Widening the grant")
+        widened = response.json()
+        print(f"{widened['grant_id']}  {widened['agent']}  {','.join(widened['scopes'])}")
     elif arguments.command == "revoke":
         response = client.delete(f"pairing/grants/{arguments.grantId}", headers=headers)
         _reply_check(response, "Revoking")
@@ -883,6 +1047,10 @@ def _parser_build() -> argparse.ArgumentParser:
         action="store_true",
         help="ask also to make rooms and to save, clear and restore them",
     )
+    device.add_argument(
+        "--files", action="store_true", help="ask also to browse and read the saved files"
+    )
+    device.add_argument("--write-files", action="store_true", help="ask also to save files")
     device.add_argument("--state", type=Path, help="keep the tokens in this file (mode 600)")
     read = commands.add_parser("read", help="print the inbox, using a kept grant")
     read.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
@@ -919,6 +1087,16 @@ def _parser_build() -> argparse.ArgumentParser:
         help="grant making rooms and saving, clearing and restoring them; "
         "the device must have asked for it",
     )
+    approve.add_argument(
+        "--files",
+        action="store_true",
+        help="grant browsing and reading the saved files; the device must have asked for it",
+    )
+    approve.add_argument(
+        "--write-files",
+        action="store_true",
+        help="grant saving files; the device must have asked for it",
+    )
     approve.add_argument("code", help="the verification code the device printed")
     deny = commands.add_parser("deny", help="admin: refuse a verification code")
     deny.add_argument("code", help="the verification code the device or sign-in page showed")
@@ -940,6 +1118,27 @@ def _parser_build() -> argparse.ArgumentParser:
     actions.add_parser("list", help="list the registered clients")
     remove = actions.add_parser("remove", help="remove a client and revoke its grants")
     remove.add_argument("clientId", metavar="CLIENT_ID", help="the client's id, from add or list")
+    widen = commands.add_parser(
+        "grant", help="admin: add permissions to a grant that already exists"
+    )
+    widen.add_argument(
+        "grantId", metavar="GRANT_ID", help="the grant's id, or the start of it, from grants"
+    )
+    widen.add_argument(
+        "--add", nargs="+", required=True, choices=SCOPE_NAMES, metavar="SCOPE",
+        help="one or more of: " + ", ".join(SCOPE_NAMES),
+    )  # fmt: skip
+    listing = commands.add_parser("ls", help="list a folder of the saved files, using a kept grant")
+    listing.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    listing.add_argument("path", nargs="?", default="", help="the folder; the top if left out")
+    fetch = commands.add_parser("get", help="fetch a saved file, using a kept grant")
+    fetch.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    fetch.add_argument("-o", "--output", type=Path, help="write it here; standard output if not given")
+    fetch.add_argument("path", help="the file, as ls shows it")
+    store = commands.add_parser("put", help="save a file on the server, using a kept grant")
+    store.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    store.add_argument("file", type=Path, help="the local file to send")
+    store.add_argument("path", help="where to save it, as in harbor/out/scene1.png")
     revoke = commands.add_parser("revoke", help="admin: revoke one grant")
     revoke.add_argument("grantId", metavar="GRANT_ID", help="the grant's id, from device or grants")
     return parser
@@ -967,7 +1166,12 @@ def pairing_run(argv: list[str] | None = None) -> int:
                 _admin_run(client, arguments)
             elif arguments.command == "device":
                 state: PairState = device_pair(
-                    client, arguments.agent, arguments.post, arguments.manage
+                    client,
+                    arguments.agent,
+                    arguments.post,
+                    arguments.manage,
+                    arguments.files,
+                    arguments.write_files,
                 )
                 print(f"Paired as {state.agent}; grant {state.grantId}", flush=True)
                 if arguments.state is not None:
@@ -977,7 +1181,9 @@ def pairing_run(argv: list[str] | None = None) -> int:
                     _prompt_run(PairSession(client, state))
             else:
                 session = PairSession(client, state_load(arguments.state), arguments.state)
-                if arguments.command == "read":
+                if arguments.command in FILE_COMMANDS:
+                    files_run(session, arguments)
+                elif arguments.command == "read":
                     _messages_print(messages_fetch(session))
                 elif arguments.command == "watch":
                     seenPath: Path = arguments.state.with_suffix(

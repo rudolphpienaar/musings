@@ -105,11 +105,18 @@ def test_paired_agent_reads_and_posts_under_its_own_name_only(
     messageId = posted.json()["messageId"]
     assert test_client.delete(MESSAGES, headers=headers).status_code == 401
     assert test_client.delete(f"{MESSAGES}/{messageId}", headers=headers).status_code == 401
-    for path in ("/jobs", "/rush/executors", "/files", "/pairing/grants", "/probe/stream"):
+    for path in ("/jobs", "/rush/executors", "/pairing/grants", "/probe/stream"):
         assert test_client.get("/api/v1" + path, headers=headers).status_code == 401, path
-    for path in ("/jobs", "/rush", "/rush/sessions", "/save", "/eot"):
+    files = test_client.get("/api/v1/files", headers=headers)
+    assert files.status_code == 403 and "files:read" in files.json()["detail"]
+    assert test_client.put("/api/v1/files/x.txt", content=b"x", headers=headers).status_code == 403
+    for path in ("/jobs", "/rush", "/rush/sessions", "/eot"):
         refused = test_client.post("/api/v1" + path, headers=headers, json={})
         assert refused.status_code == 401, path
+    save = test_client.post(
+        "/api/v1/save", headers=headers, json={"dir": "x", "file": "y.txt", "content": "z"}
+    )
+    assert save.status_code == 403 and "files:write" in save.json()["detail"]
 
 
 def test_service_token_keeps_its_old_behaviour(test_client, auth_headers, paired_store) -> None:

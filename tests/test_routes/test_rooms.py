@@ -268,7 +268,7 @@ def test_a_connector_is_not_offered_the_scope_that_manages_rooms(
     from app.models.pairing import ALL_SCOPES, CONNECTOR_SCOPES, ServerMetadata
 
     assert CONNECTOR_SCOPES == ("messages:read", "messages:post")
-    assert set(ALL_SCOPES) - set(CONNECTOR_SCOPES) == {"rooms:manage"}
+    assert set(ALL_SCOPES) - set(CONNECTOR_SCOPES) == {"rooms:manage", "files:read", "files:write"}
     told = ServerMetadata.model_fields["scopesSupported"].default
     assert told == ["messages:read", "messages:post"]
 

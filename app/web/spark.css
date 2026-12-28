@@ -1391,3 +1391,224 @@ button {
 .bay-field .field-label {
   text-align: left;
 }
+
+/* FILES. The browser stands in the middle, in place of the room's lines,
+ * where there is room for it; the line to say stays where it is. Its head is
+ * the trail down to the selection and the ways out. Under it are two
+ * columns: a tree whose branches open and close, and the selection, which is
+ * a folder's contents or a file. The selection is hollow in the tree, as the
+ * room on show is among the rooms. */
+.bay-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.bay-here {
+  color: var(--lit);
+  overflow-wrap: anywhere;
+}
+
+.room-main[data-viewing='true'] > .earlier,
+.room-main[data-viewing='true'] > .field-wrap,
+.room-main[data-viewing='true'] > .field-foot {
+  display: none;
+}
+
+.viewer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.viewer[hidden] {
+  display: none;
+}
+
+.viewer-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-bottom: 8px;
+  box-shadow: inset 0 -1px 0 var(--rule);
+}
+
+.viewer-head .bay-trail {
+  flex: 1 1 auto;
+}
+
+.viewer-meta {
+  color: var(--ink-dim);
+}
+
+.files-turn {
+  display: none;
+}
+
+.files-columns {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
+  column-gap: 14px;
+  min-height: 0;
+  padding-top: 10px;
+}
+
+.files-tree,
+.files-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+
+.files-tree {
+  padding-right: 10px;
+  box-shadow: inset -1px 0 0 var(--rule);
+}
+
+.tree-branch {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-root .tree-branch .tree-branch,
+.tree-root .tree-item > .tree-note {
+  margin-left: 9px;
+  padding-left: 10px;
+  box-shadow: inset 1px 0 0 var(--tint-4);
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+}
+
+.tree-row[data-kind='file'] {
+  padding-left: 22px;
+}
+
+.tree-twist {
+  flex: none;
+  width: 20px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--action);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tree-name {
+  min-width: 0;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.tree-row[data-kind='dir'] .tree-name,
+.pane-row[data-kind='dir'] .tree-name {
+  color: var(--action);
+}
+
+.tree-name:hover,
+.tree-twist:hover {
+  color: var(--lit);
+}
+
+.tree-row[aria-current='true'] .tree-name {
+  color: var(--lit);
+  box-shadow:
+    inset 0 0 0 1px var(--action),
+    inset 3px 0 0 var(--action);
+}
+
+.tree-note {
+  margin: 2px 0 2px 22px;
+  color: var(--ink-dim);
+  font-size: 0.9rem;
+}
+
+.tree-note.bad {
+  color: var(--bad);
+}
+
+.pane-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.pane-table th {
+  padding: 2px 8px 6px 6px;
+  color: var(--ink-dim);
+  font-weight: 500;
+  text-align: left;
+  box-shadow: inset 0 -1px 0 var(--rule);
+}
+
+.pane-table td {
+  padding: 3px 8px 3px 0;
+  box-shadow: inset 0 -1px 0 var(--tint-4);
+  vertical-align: baseline;
+}
+
+.pane-meta {
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.viewer-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.viewer-text {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--face-data);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* On a narrow page the tree and the selection take turns in one column. */
+@media (max-width: 700px) {
+  .files-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .files-turn {
+    display: inline-flex;
+  }
+
+  .viewer[data-narrow='tree'] .files-pane,
+  .viewer[data-narrow='item'] .files-tree {
+    display: none;
+  }
+
+  .files-tree {
+    padding-right: 0;
+    box-shadow: none;
+  }
+
+  .pane-table th:nth-child(3),
+  .pane-table td:nth-child(3) {
+    display: none;
+  }
+}

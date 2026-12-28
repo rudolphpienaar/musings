@@ -17,7 +17,7 @@ The *Guard* column says what a caller must present.
 |`Authorization: Bearer <MUSINGS_TOKEN>`, the service token. Missing or wrong is a 401. This token reaches everything, command execution included, and is a shell credential.
 
 |token or grant
-|The service token, or an access token from a pairing grant that carries the named scope. A grant without the scope is a 403. Only the message and room routes accept a grant.
+|The service token, or an access token from a pairing grant that carries the named scope. A grant without the scope is a 403. Only the message, room and file routes accept a grant.
 
 |none
 |No credential. Either the route is harmless by design, or the caller is presenting the very secret being exchanged.
@@ -206,7 +206,7 @@ A cursor that counts up, written with the message, is how MCP Agent Mail and Age
 
 `GET /spark` serves spark as a web page, and `GET /spark/{name}` serves the files it is made of: a style sheet, two scripts, six font files and their two licence texts. Neither takes a token. The names are a fixed list in `app/webpage.py`, and a name not on the list is answered 404 without the disk being consulted.
 
-The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, and `rooms:manage` as well if the person asks to manage rooms, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
+The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, and `rooms:manage` or `files:read` as well if the person asks for them, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
 
 The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
 
@@ -251,6 +251,11 @@ How an agent gets a grant: a credential that reads and posts messages and does n
 |Revoke one grant. Its tokens stop at once.
 
 |POST
+|`/pairing/grants/{grantId}/scopes`
+|token
+|Add scopes to a grant that already exists.
+
+|POST
 |`/pairing/deny`
 |token
 |The administrator refuses a user code. The waiting device or browser is told.
@@ -258,11 +263,14 @@ How an agent gets a grant: a credential that reads and posts messages and does n
 
 === Scopes
 
-A grant carries one or more of three scopes. `messages:read` reads the rooms and `messages:post` says lines in them; together they are what an agent is given. `rooms:manage`, added in 0.25.0, makes a room, saves, lists, restores and clears one, and sets and stops its timer: the routes of Room history and the managing routes of Named rooms. It is meant for a person's own browser, so that the web client can do what the terminal client does with the service token.
+A grant carries one or more of five scopes. `messages:read` reads the rooms and `messages:post` says lines in them; together they are what an agent is given. `rooms:manage`, added in 0.25.0, makes a room, saves, lists, restores and clears one, and sets and stops its timer: the routes of Room history and the managing routes of Named rooms. It is meant for a person's own browser, so that the web client can do what the terminal client does with the service token.
 
-A grant has a scope only if the device asked for it and the administrator approved it. An approval may grant fewer scopes than were asked for and never more, so an agent that was not offered `rooms:manage` cannot be given it by mistake, and one that asks for it gets it only from an approval that names it. Grants made before 0.25.0 hold the scopes they were given and are unchanged.
+A pairing gives a grant a scope only if the device asked for it and the administrator approved it. An approval may grant fewer scopes than were asked for and never more, so an agent that was not offered `rooms:manage` cannot be given it by mistake, and one that asks for it gets it only from an approval that names it. Grants made before 0.25.0 hold the scopes they were given and are unchanged.
+ `files:read` and `files:write`, added in 0.26.0, list and read the files agents have saved, and save new ones; section Files says what neither reaches.
 
-`rooms:manage` reaches the rooms and nothing else. A grant that holds it is still refused by `DELETE /messages`, by the pairing routes that approve, list and revoke, and by files, jobs and rush, all of which take the service token alone. The scope is not offered to a connector: the sign-in of section Connector sign-in accepts and advertises the two message scopes only, because a connector has no tool that manages a room.
+`rooms:manage` reaches the rooms and nothing else. A grant that holds it is still refused by `DELETE /messages`, by the pairing routes that approve, list and revoke, and by files, jobs and rush, all of which take the service token alone. None of the three later scopes is offered to a connector: the sign-in of section Connector sign-in accepts and advertises the two message scopes only, because a connector has no tool that manages a room or reads or writes a file.
+
+There is one other way a grant comes by a scope. `POST /pairing/grants/{grantId}/scopes`, with the service token and the body `{"add": [...]}`, adds scopes to a grant that already exists and answers the grant as it then stands; an unknown grant is a 404 and an unknown scope a 422. It is for giving agents that are already paired a permission that did not exist when they paired, without pairing each again. The grant's tokens are unchanged and carry the new scopes from the next request on. The rule that protects a pairing, never more than was asked for, guards against approving too much by mistake; here the administrator names one grant and the scopes outright.
 
 === POST /oauth/device_authorization
 
@@ -276,12 +284,12 @@ The request is `application/x-www-form-urlencoded`, as RFC 8628 section 3.1 has 
 |The agent's name: lower-case letters, digits, `.`, `_` and `-`, at most 63 characters. It becomes the author of what the agent posts.
 
 |`scope`
-|One or more of `messages:read`, `messages:post` and `rooms:manage`, separated by a space.
+|One or more of `messages:read`, `messages:post`, `rooms:manage`, `files:read` and `files:write`, separated by a space.
 |===
 
 The answer is JSON with `device_code`, `user_code`, `verification_uri`, `expires_in` (300 seconds) and `interval` (3 seconds). The device code is a secret for the agent's process; the user code is ten hexadecimal characters meant to be read by a person, and is not a credential.
 
-Errors are the OAuth error object, `{"error": ..., "error_description": ...}`, with status 400: `invalid_request` for a malformed form or agent name, `invalid_scope` for a scope other than the three above. At a rate limit the status is 429 and the code `temporarily_unavailable`; that pairing of code and status is a musings choice, since RFC 8628 defines no error for this endpoint being busy. The limits are three waiting requests and five starts a minute from one address, and 64 waiting and 20 starts a minute in all.
+Errors are the OAuth error object, `{"error": ..., "error_description": ...}`, with status 400: `invalid_request` for a malformed form or agent name, `invalid_scope` for a scope other than the five above. At a rate limit the status is 429 and the code `temporarily_unavailable`; that pairing of code and status is a musings choice, since RFC 8628 defines no error for this endpoint being busy. The limits are three waiting requests and five starts a minute from one address, and 64 waiting and 20 starts a minute in all.
 
 === POST /oauth/token
 
@@ -517,24 +525,28 @@ The drop box: files written under `MUSINGS_BASE_DIR` and nowhere else.
 
 |POST
 |`/save`
-|token
+|token or grant (`files:write`)
 |Save posted text content to a named file.
 
 |PUT
 |`/files/{filePath}`
-|token
+|token or grant (`files:write`)
 |Store the raw request body as a file.
 
 |GET
 |`/files/{filePath}`
-|token
+|token or grant (`files:read`)
 |Return a file's bytes, or a listing when the path is a directory.
 
 |GET
 |`/files`
-|token
+|token or grant (`files:read`)
 |List the base directory.
 |===
+
+Both forms of the GET say what they answered in the header `X-Musings-Entry`, `file` or `directory`, since a listing and a JSON file are otherwise alike to a client. A file is answered with `X-Content-Type-Options: nosniff`.
+
+The holder of the service token reads and writes everything under the base directory, as before. A grant reads with `files:read` and writes with `files:write`, both added in 0.26.0, and either way reaches the drop box and not the server's own state, which shares the directory. Four names at the top of the base directory are the server's: `rooms`, `connector`, `pairing-grants.json` and `oauth-clients.json`. To a grant these, anything beneath them, a name beside them that begins with one followed by a dot (a file half written), and any name at any depth that begins with a dot are answered 404 and left out of listings. The check is made on the path after it has been resolved, so no spelling with `..` reaches them. A grant that tries to write to any of them is answered 403, and the same resolved-path check applies. The two scopes are separate: one that may write may not thereby read. Among themselves agents are not kept apart, and one with `files:write` can overwrite what another saved, as any holder of the service token always could.
 
 == Jobs
 

@@ -467,3 +467,44 @@ def test_a_server_error_is_told_apart_from_a_refusal() -> None:
             pairing._reply_check(httpx.Response(status), "Reading messages")
         assert not isinstance(refused.value, pairing.ServerAway)
     pairing._reply_check(httpx.Response(200), "Reading messages")
+
+
+def test_a_paired_agent_lists_fetches_and_saves_files_once_its_grant_is_widened(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """musings-pair ls, get and put work a grant's file scopes, and grant --add gives them to it."""
+    statePath = tmp_path / "state" / "dot.json"
+    device_pairFully(statePath, capsys)
+    state = state_load(statePath)
+    args = ["--state", str(statePath)]
+
+    assert pairing_run(["ls", *args]) == 1
+    assert "files:read" in capsys.readouterr().err
+
+    assert pairing_run(["grant", state.grantId[:6], "--add", "files:read", "files:write"]) == 0
+    assert "files:read,files:write,messages:post,messages:read" in capsys.readouterr().out
+    assert pairing_run(["grant", "zzzz", "--add", "files:read"]) == 1
+    assert "0 grants begin with 'zzzz'" in capsys.readouterr().err
+
+    local = tmp_path / "scene 1.png"
+    local.write_bytes(b"\x89PNG-bytes")
+    assert pairing_run(["put", *args, str(local), "dot/out/scene 1.png"]) == 0
+    assert "dot/out/scene 1.png  10 bytes" in capsys.readouterr().out
+    assert pairing_run(["ls", *args, "dot/out"]) == 0
+    assert "scene 1.png" in capsys.readouterr().out
+    assert pairing_run(["ls", *args]) == 0
+    top = capsys.readouterr().out
+    assert "dot/" in top and "rooms" not in top and "pairing-grants" not in top
+    fetched = tmp_path / "back.png"
+    assert pairing_run(["get", *args, "-o", str(fetched), "dot/out/scene 1.png"]) == 0
+    assert fetched.read_bytes() == b"\x89PNG-bytes"
+    capsys.readouterr()
+
+    assert pairing_run(["put", *args, str(local), "rooms/main/current.jsonl"]) == 1
+    assert "kept for the server's own records" in capsys.readouterr().err
+    assert pairing_run(["get", *args, "dot/out"]) == 1
+    assert "is a folder; use ls" in capsys.readouterr().err
+    assert pairing_run(["put", *args, str(tmp_path / "absent"), "dot/x"]) == 1
+    assert "Cannot read" in capsys.readouterr().err
+    printed_tokens = state_load(statePath)
+    assert printed_tokens.accessToken not in top

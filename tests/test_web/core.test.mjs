@@ -150,6 +150,7 @@ test('the commands offered as controls are those this grant may use', () => {
         pills_choose(true).map((each) => each.name),
         ['who', 'rooms', 'room', 'save', 'history', 'clear', 'timer', 'help'],
     );
+    assert.deepEqual(pills_choose(false, true).map((each) => each.name), ['who', 'rooms', 'room', 'timer', 'files', 'help']);
     assert.equal(new Set(COMMANDS.map((each) => each.name)).size, COMMANDS.length);
 });
 
@@ -186,4 +187,41 @@ test('a timer is described from what the server says of it', () => {
         timer_describe({ active: true, seconds: 300, text: 'anyone?', set_by: 'rudolph', unanswered: 1, limit: 5 }),
         'After 300 seconds of quiet the timer says: anyone? Set by rudolph; 1 of 5 nudges unanswered.',
     );
+});
+
+import { bytes_format, crumbs_build, filePath_encode, file_classify, path_clean, scope_checkReadsFiles, IMAGE_VIEW_BYTES, TEXT_VIEW_BYTES } from '../../app/web/spark-core.js';
+
+test('a grant reads files only if the server said so', () => {
+    assert.ok(scope_checkReadsFiles('messages:read files:read'));
+    assert.ok(!scope_checkReadsFiles('messages:read rooms:manage'));
+    assert.ok(!scope_checkReadsFiles('files:reading'));
+});
+
+test('a file is shown as a picture, as text, or offered for download, by its name and size', () => {
+    assert.equal(file_classify('out/scene1.PNG', 90_000), 'image');
+    assert.equal(file_classify('logo.svg', 900), 'image');
+    assert.equal(file_classify('huge.png', IMAGE_VIEW_BYTES + 1), 'other');
+    assert.equal(file_classify('storyboard.md', 2_000), 'text');
+    assert.equal(file_classify('Makefile', 300), 'text');
+    assert.equal(file_classify('a.b/notes', 300), 'text');
+    assert.equal(file_classify('log.txt', TEXT_VIEW_BYTES + 1), 'other');
+    assert.equal(file_classify('take3.mp4', 1_000), 'other');
+    assert.equal(file_classify('archive.tar.gz', 1_000), 'other');
+});
+
+test('sizes read as a person reads them', () => {
+    assert.equal(bytes_format(0), '0 bytes');
+    assert.equal(bytes_format(1023), '1023 bytes');
+    assert.equal(bytes_format(1536), '1.5 kB');
+    assert.equal(bytes_format(20 * 1024 * 1024), '20 MB');
+    assert.equal(bytes_format(3 * 1024 ** 3), '3.0 GB');
+});
+
+test('a path is tidied, taken into steps, and encoded step by step', () => {
+    assert.equal(path_clean('/harbor//out/ '), 'harbor/out');
+    assert.equal(path_clean(''), '');
+    assert.deepEqual(crumbs_build('harbor/out'), [{ name: 'harbor', path: 'harbor' }, { name: 'out', path: 'harbor/out' }]);
+    assert.deepEqual(crumbs_build(''), []);
+    assert.equal(filePath_encode(''), '/files');
+    assert.equal(filePath_encode('harbor/final cut#2?.png'), '/files/harbor/final%20cut%232%3F.png');
 });

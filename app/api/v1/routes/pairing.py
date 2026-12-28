@@ -36,6 +36,7 @@ Key components:
     - client_register, clients_list, client_remove: ``/pairing/clients``, service token.
     - grants_list: ``GET /pairing/grants``, service token.
     - grant_revoke: ``DELETE /pairing/grants/{grantId}``, service token.
+    - grant_widen: ``POST /pairing/grants/{grantId}/scopes``, service token.
 
 Typical usage:
     POST /api/v1/oauth/device_authorization   client_id=dot&scope=messages:read
@@ -65,6 +66,7 @@ from app.models.pairing import (
     ClientCreate,
     ClientCreated,
     ClientInfo,
+    GrantWidening,
     OAuthError,
     PairApproval,
     PairDenial,
@@ -302,7 +304,8 @@ async def device_authorize(
     """Device: ask to be paired (RFC 8628 section 3.1).
 
     The form carries ``client_id``, the agent's name, and ``scope``, one
-    or more of ``messages:read``, ``messages:post`` and ``rooms:manage``
+    or more of ``messages:read``, ``messages:post``, ``rooms:manage``,
+    ``files:read`` and ``files:write``
     separated by a
     space.
 
@@ -330,7 +333,8 @@ async def device_authorize(
         if isScope:
             return _error_render(
                 "invalid_scope",
-                "scope must be one or more of messages:read, messages:post and rooms:manage.",
+                "scope must be one or more of messages:read, messages:post, rooms:manage, "
+                "files:read and files:write.",
             )
         return _error_render("invalid_request", "client_id must be an agent name.")
     address: str = request.client.host if request.client else UNKNOWN_ADDRESS
@@ -616,6 +620,51 @@ def grant_revoke(
     except PairingUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     return PairStatus(status="revoked")
+
+
+@router.post("/pairing/grants/{grantId}/scopes", response_model=PairGrant)
+def grant_widen(
+    grantId: str,
+    payload: GrantWidening,
+    response: Response,
+    store: PairingStore = Depends(pairing_store_get),
+    _token: str = Depends(token_verify),
+) -> PairGrant:
+    """Administrator: add scopes to a grant that already exists.
+
+    A pairing gives a device no more than it asked for. This is the
+    other way a grant comes by a scope: the administrator, holding the
+    service token and naming the grant, adds it. It is for giving agents
+    that are already paired a permission that did not exist when they
+    paired, without pairing each again. The grant's tokens are unchanged
+    and carry the new scopes from the next request on.
+
+    Args:
+        grantId: The grant's public handle.
+        payload: The scopes to add.
+        response: The response, to forbid caching.
+        store: Pairing store.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        The grant as it now stands.
+
+    Raises:
+        HTTPException: 404 when there is no such grant.
+    """
+    _response_seal(response)
+    try:
+        grant: Grant = store.grant_widen(grantId, payload.add)
+    except PairingUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    return PairGrant(
+        grantId=grant.grantId,
+        agent=grant.agent,
+        scopes=grant.scopes,
+        renewableUntil=grant.refreshExpires,
+        clientId=grant.clientId,
+        resource=grant.resource,
+    )
 
 
 @router.post("/pairing/deny", response_model=PairStatus)

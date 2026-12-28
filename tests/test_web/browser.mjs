@@ -78,7 +78,11 @@ try {
         if (message.method === 'Runtime.exceptionThrown') {
             problems.push(`exception: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`);
         }
-        if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+        const logged = message.method === 'Log.entryAdded' ? message.params.entry : null;
+        if (logged?.level === 'error' && logged.text.includes('status of 404') && (logged.url ?? '').includes('/api/v1/files/')) {
+            // The journey asks for two files it must be refused; the browser logs each refusal.
+            report.refusedFiles = [...(report.refusedFiles ?? []), logged.url.split('/api/v1/files/')[1]];
+        } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
             problems.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`);
         }
     };
@@ -217,13 +221,15 @@ try {
         await enter();
     };
     report.mayAtFirst = await js(`[...document.querySelectorAll('#joinMay .pill')].map((each) => each.textContent + ':' + each.getAttribute('aria-pressed'))`);
-    await js(`${pillNamed('#joinMay', 'also manage rooms')}.click()`);
+    await js(`${pillNamed('#joinMay', 'manage rooms')}.click()`);
+    await js(`${pillNamed('#joinMay', 'browse files')}.click()`);
+    report.mayOnceSet = await js(`[...document.querySelectorAll('#joinMay .pill')].map((each) => each.textContent + ':' + each.getAttribute('aria-pressed'))`);
     await until('the pill that joins', `document.querySelector('#joinActions .pill') !== null`);
     await click('#joinActions .pill');
     await until('the second code', `!document.getElementById('pairing').hidden && document.getElementById('pairCommand').textContent.includes('--manage')`);
     report.manageCommand = await js(`document.getElementById('pairCommand').textContent`);
-    await admin('/pairing/approve', { user_code: report.manageCommand.split(' ')[2], agent: 'rudolph', scopes: ['messages:read', 'messages:post', 'rooms:manage'] });
-    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 8`);
+    await admin('/pairing/approve', { user_code: report.manageCommand.split(' ')[2], agent: 'rudolph', scopes: ['messages:read', 'messages:post', 'rooms:manage', 'files:read'] });
+    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 9`);
     report.managerPills = await texts('#deckPills .pill');
     report.openAtFirst = await js(`document.querySelector('#deckPills .pill[aria-expanded="true"]').textContent`);
     report.gutterHoldsOnlyRooms = await js(`document.querySelectorAll('#tower .pill').length === 0`);
@@ -294,6 +300,65 @@ try {
     await until('help with nothing to say about it', `document.querySelector('#bay .bay-title').textContent === '/help' && ${note} === ''`);
     report.managerBarred = await js(`document.querySelectorAll('#bay dt[data-barred="true"]').length`);
     report.helpLists = await js(`document.querySelectorAll('#bay dt').length`);
+
+    // The files agents saved: a tree and a selection, in the middle of the page.
+    const tree = `[...document.querySelectorAll('#viewer .tree-row')].map((row) => row.dataset.path)`;
+    const treePress = (path, what) => js(`document.querySelector('#viewer .tree-row[data-path=${JSON.stringify(path)}] ${what}').click()`);
+    const paneRows = `[...document.querySelectorAll('#viewer .pane-row')].map((row) => row.querySelector('.tree-name').textContent)`;
+    const current = `(document.querySelector('#viewer .tree-row[aria-current="true"]')?.dataset.path ?? null)`;
+    const viewing = `document.getElementById('roomMain').dataset.viewing === 'true'`;
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    await until('the top of the tree', `${tree}.includes('harbor')`);
+    report.treeAtTop = await js(tree);
+    report.paneAtTop = await js(paneRows);
+    report.linesHiddenWhileBrowsing = await js(`${viewing} && getComputedStyle(document.getElementById('fieldWrap')).display === 'none' && !document.getElementById('say').hidden`);
+    report.filesPillIsOpen = await js(`${pillNamed('#deckPills', '/files')}.getAttribute('aria-expanded')`);
+
+    await treePress('harbor', '.tree-twist');
+    await until('the branch open', `${tree}.includes('harbor/storyboard.md')`);
+    report.treeWithBranch = await js(tree);
+    report.twistOpensWithoutSelecting = await js(`${current} === '' && ${paneRows}.includes('harbor/')`);
+    await treePress('harbor', '.tree-twist');
+    report.treeBranchShut = await js(`!${tree}.includes('harbor/storyboard.md')`);
+
+    await treePress('harbor', '.tree-name');
+    await until('the folder selected and listed', `${current} === 'harbor' && ${paneRows}.includes('storyboard.md')`);
+    report.paneOfFolder = await js(paneRows);
+    report.trail = await js(`document.querySelector('#viewer .bay-trail').textContent`);
+    await js(`[...document.querySelectorAll('#viewer .pane-row')].find((row) => row.querySelector('.tree-name').textContent === 'storyboard.md').querySelector('.tree-name').click()`);
+    await until('the text on show', `document.querySelector('#viewer .viewer-text') !== null`);
+    report.textShown = await js(`document.querySelector('#viewer .viewer-text').textContent`);
+    report.fileIsCurrentInTree = await js(current);
+    report.markupIsNotRun = await js(`document.querySelector('#viewer img') === null && document.querySelector('#viewer b') === null && window.planted === undefined`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    report.escapeGoesBack = await js(`!(${viewing}) && document.getElementById('viewer').hidden && getComputedStyle(document.getElementById('fieldWrap')).display !== 'none' && ${pillNamed('#deckPills', '/files')}.getAttribute('aria-expanded') === 'false'`);
+
+    await command('/files harbor/out/scene 1.png');
+    await until('the picture on show', `document.querySelector('#viewer img')?.complete && document.querySelector('#viewer img').naturalWidth === 2`);
+    report.pictureFrom = await js(`document.querySelector('#viewer img').src.slice(0, 5)`);
+    await until('the tree opened down to the picture', `${current} === 'harbor/out/scene 1.png'`);
+    report.trailToPicture = await js(`document.querySelector('#viewer .bay-trail').textContent`);
+    await treePress('harbor/out/take3.mp4', '.tree-name');
+    await until('a film is offered and not shown', `document.querySelector('#viewer .files-pane .bay-text')?.textContent.includes('has not been fetched')`);
+    report.filmMeta = await js(`document.querySelector('#viewer .viewer-meta').textContent`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 412, height: 900, deviceScaleFactor: 1, mobile: true });
+    await sleep(250);
+    report.overflowWithFile = await js('document.documentElement.scrollWidth - window.innerWidth');
+    report.narrowShowsOneColumn = await js(`getComputedStyle(document.querySelector('#viewer .files-tree')).display === 'none' && getComputedStyle(document.querySelector('#viewer .files-pane')).display !== 'none'`);
+    await click('#viewer .files-turn');
+    report.narrowTurnsToTree = await js(`getComputedStyle(document.querySelector('#viewer .files-tree')).display !== 'none' && getComputedStyle(document.querySelector('#viewer .files-pane')).display === 'none'`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await js(`[...document.querySelectorAll('#viewer .viewer-head .pill')].find((each) => each.textContent === 'back to main').click()`);
+    report.backPillGoesBack = await js(`!(${viewing})`);
+
+    await command('/files pairing-grants.json');
+    await until('the state of the server refused', `${note}.startsWith('Not fetched: No such file or directory') && ${note}.includes('pairing-grants.json')`);
+    await command('/files rooms');
+    await until('the logs of the rooms refused', `${note}.startsWith('Not fetched: No such file or directory') && ${note}.includes("'rooms'")`);
+    report.stateIsNotInTheTree = await js(`!${tree}.some((path) => ['rooms', 'connector', 'pairing-grants.json'].includes(path)) && ${tree}.includes('harbor')`);
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    report.filesPillClosesIt = await js(`!(${viewing})`);
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {
