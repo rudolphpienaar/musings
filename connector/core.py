@@ -17,7 +17,7 @@ own.
 Key components:
     - CoreRefusal: the main server said no, with its status and reason.
     - CoreUnreachable: the main server could not be asked.
-    - CoreClient: grant lookup, a page of messages, one post.
+    - CoreClient: grant lookup, the rooms, and the saved files.
 
 Typical usage:
     core = CoreClient("https://musings.example.org:8888/api/v1", Path("/srv/musings/connector/key"))
@@ -35,18 +35,23 @@ from __future__ import annotations
 import ssl
 from pathlib import Path
 from typing import TypeVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from app.core.config import CONNECTOR_KEY_HEADER
 from app.models.connector import ConnectorGrant, MessagePage
+from app.models.file import DirectoryListing, FileStoredResponse, FileTicketIssued
 from app.models.message import Message
 from app.models.room import RoomFeed, RoomInfo
 
 CORE_TIMEOUT_SECONDS: float = 15.0
 ModelT = TypeVar("ModelT", ConnectorGrant, MessagePage, Message)
 HTTP_ERROR_FLOOR: int = 400
+ENTRY_HEADER: str = "X-Musings-Entry"
+HTTP_CONFLICT: int = 409
+HTTP_TOO_LARGE: int = 413
 
 
 ROOM_LIST: TypeAdapter[list[RoomInfo]] = TypeAdapter(list[RoomInfo])
@@ -139,6 +144,7 @@ class CoreClient:
         token: str,
         params: dict[str, str] | None = None,
         body: dict[str, str] | None = None,
+        content: bytes | None = None,
     ) -> httpx.Response:
         """Send one call to the main server and refuse on its refusal.
 
@@ -148,6 +154,7 @@ class CoreClient:
             token: The assistant's bearer token, passed on unchanged.
             params: Query parameters, if any.
             body: JSON body, if any.
+            content: Raw body, if any, in place of a JSON one.
 
         Returns:
             The successful answer.
@@ -168,6 +175,7 @@ class CoreClient:
                 headers=headers,
                 params=params,
                 json=body,
+                content=content,
             )
         except httpx.HTTPError as error:
             raise CoreUnreachable("The room is not answering.") from error
@@ -300,6 +308,124 @@ class CoreClient:
         response: httpx.Response = await self._request_send("GET", "/feed", token, params=params)
         return _answer_parse(RoomFeed, response)
 
+    async def directory_list(self, token: str, path: str) -> DirectoryListing:
+        """List a directory of the saved files.
+
+        Args:
+            token: The assistant's bearer token.
+            path: The directory, relative to the base; empty for the top.
+
+        Returns:
+            What it holds, without the server's own state.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without ``files:read``,
+                404 when nothing is there, 409 when the path is a file.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> listing = await core.directory_list(token, "harbor")  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send("GET", _filesPath_build(path), token)
+        if response.headers.get(ENTRY_HEADER) != "directory":
+            raise CoreRefusal(HTTP_CONFLICT, f"{path!r} is a file, not a directory.")
+        return _answer_parse(DirectoryListing, response)
+
+    async def file_read(self, token: str, path: str, limit: int) -> bytes:
+        """Read a saved file whole, if it is small enough to hand to an assistant.
+
+        The size is learned from the answer's headers before any of the
+        body is taken, so a large file costs nothing to refuse.
+
+        Args:
+            token: The assistant's bearer token.
+            path: The file, relative to the base.
+            limit: The most bytes to read.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without ``files:read``,
+                404 when nothing is there, 409 when the path is a
+                directory, 413 when the file is larger than ``limit``.
+            CoreUnreachable: When the main server cannot be asked, or
+                the key file cannot be read.
+
+        Example:
+            >>> text = await core.file_read(token, "harbor/notes.md", 4096)  # doctest: +SKIP
+        """
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {token}",
+            CONNECTOR_KEY_HEADER: self._key_read(),
+        }
+        url: str = f"{self.baseUrl}/connector{_filesPath_build(path)}"
+        try:
+            async with self._client.stream("GET", url, headers=headers) as response:
+                if response.status_code >= HTTP_ERROR_FLOOR:
+                    await response.aread()
+                    raise CoreRefusal(response.status_code, _reason_read(response))
+                if response.headers.get(ENTRY_HEADER) == "directory":
+                    raise CoreRefusal(HTTP_CONFLICT, f"{path!r} is a directory, not a file.")
+                size: int = int(response.headers.get("Content-Length", "0"))
+                if size > limit:
+                    raise CoreRefusal(
+                        HTTP_TOO_LARGE, f"{path!r} is {size} bytes; at most {limit} are read here."
+                    )
+                return await response.aread()
+        except httpx.HTTPError as error:
+            raise CoreUnreachable("The room is not answering.") from error
+
+    async def file_write(self, token: str, path: str, content: bytes) -> FileStoredResponse:
+        """Save bytes as a file, replacing what was there.
+
+        Args:
+            token: The assistant's bearer token.
+            path: Where to save, relative to the base.
+            content: The file's bytes.
+
+        Returns:
+            The stored path, byte count and SHA-256 digest.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without ``files:write``
+                or for a place that is the server's own, 400 for a path
+                that escapes the base, 409 when the target is a directory.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> stored = await core.file_write(token, "gemini/a.md", b"hello")  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send(
+            "PUT", _filesPath_build(path), token, content=content
+        )
+        return _answer_parse(FileStoredResponse, response)
+
+    async def ticket_create(self, token: str, path: str, method: str) -> FileTicketIssued:
+        """Ask for a one-use ticket to send or fetch one file without a token.
+
+        Args:
+            token: The assistant's bearer token.
+            path: The file, relative to the base.
+            method: ``PUT`` to send it, ``GET`` to fetch it.
+
+        Returns:
+            The ticket's secret and how long it lasts.
+
+        Raises:
+            CoreRefusal: 401 for a bad token, 403 without the scope the
+                direction needs or for a place that is the server's own,
+                404 for a ticket to fetch what is not there.
+            CoreUnreachable: When the main server cannot be asked.
+
+        Example:
+            >>> ticket = await core.ticket_create(token, "gemini/a.png", "PUT")  # doctest: +SKIP
+        """
+        response: httpx.Response = await self._request_send(
+            "POST", "/tickets", token, body={"path": path, "method": method}
+        )
+        return _answer_parse(FileTicketIssued, response)
+
     async def client_close(self) -> None:
         """Close the connection pool.
 
@@ -307,6 +433,19 @@ class CoreClient:
             >>> await core.client_close()  # doctest: +SKIP
         """
         await self._client.aclose()
+
+
+def _filesPath_build(path: str) -> str:
+    """Build the back-door route for a path among the saved files.
+
+    Args:
+        path: The path, relative to the base; empty for the top.
+
+    Returns:
+        The route, each part of the path escaped.
+    """
+    parts: list[str] = [quote(part, safe="") for part in path.split("/") if part]
+    return "/files" + "".join(f"/{part}" for part in parts)
 
 
 def _reason_read(response: httpx.Response) -> str:

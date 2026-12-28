@@ -263,7 +263,7 @@ def test_every_state_file_the_server_keeps_under_the_base_is_on_the_private_list
     from app.services.pairing_store import GRANTS_FILE_NAME
 
     assert set(PRIVATE_NAMES) == {ROOMS_DIR_NAME, CONNECTOR_KEY_DIR_NAME, GRANTS_FILE_NAME, CLIENTS_FILE_NAME}
-    assert "files:read" in ALL_SCOPES and "files:read" not in CONNECTOR_SCOPES
+    assert "files:read" in ALL_SCOPES and "files:read" in CONNECTOR_SCOPES
 
 
 def test_a_grant_that_may_write_files_saves_them_but_never_over_the_servers_state(

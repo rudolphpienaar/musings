@@ -160,7 +160,7 @@ def test_discovery_documents_name_the_endpoints_and_the_resource(test_client, si
         "refresh_token",
         DEVICE_GRANT,
     }
-    assert server["scopes_supported"] == ["messages:read", "messages:post"]
+    assert server["scopes_supported"] == ["messages:read", "messages:post", "files:read", "files:write"]
     for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
         resource = test_client.get(path).json()
         assert resource["resource"] == RESOURCE

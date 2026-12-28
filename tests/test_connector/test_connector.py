@@ -83,7 +83,7 @@ class Stack:
     def tokens_obtain(self, scopes: tuple[str, ...] = BOTH, agent: str = "gemini") -> dict:
         """Register a connector client and run a whole browser sign-in for it."""
         made = register(self.web, ADMIN, agent=agent)
-        started = authorize(self.web, made, resource=self.mcpUrl)
+        started = authorize(self.web, made, resource=self.mcpUrl, scope=" ".join(scopes))
         page = waiting(self.web, started)
         assert approve(self.web, ADMIN, code_read(page), scopes, agent).status_code == 200
         arrived = landing(waiting(self.web, started))
@@ -211,15 +211,30 @@ def device_tokens(stack: Stack) -> dict:
     return minted.json()
 
 
-def test_a_generic_client_discovers_exactly_four_tools(stack: Stack) -> None:
-    """Sign in, connect, and find three tools that read and one that posts, and nothing else."""
+def test_a_generic_client_discovers_the_room_tools_and_the_file_tools(stack: Stack) -> None:
+    """Sign in, connect, and find four tools for the rooms and five for the files, and nothing else."""
     tokens = stack.tokens_obtain()
 
     async def work(client: Client):
         return await client.list_tools()
 
     tools = {tool.name: tool for tool in mcp_run(stack, tokens["access_token"], work).tools}
-    assert sorted(tools) == ["check_rooms", "list_messages", "list_rooms", "post_message"]
+    assert sorted(tools) == [
+        "check_rooms",
+        "download_ticket",
+        "list_files",
+        "list_messages",
+        "list_rooms",
+        "post_message",
+        "read_file",
+        "upload_ticket",
+        "write_file",
+    ]
+    assert tools["list_files"].annotations.read_only_hint is True
+    assert tools["read_file"].annotations.read_only_hint is True
+    assert tools["write_file"].annotations.read_only_hint is False
+    assert sorted(tools["write_file"].input_schema["properties"]) == ["content", "path"]
+    assert sorted(tools["upload_ticket"].input_schema["properties"]) == ["path"]
     reading, posting = tools["list_messages"], tools["post_message"]
     assert reading.annotations.read_only_hint is True
     assert sorted(reading.input_schema["properties"]) == ["after_id", "limit", "room"]
@@ -717,3 +732,141 @@ def test_the_internal_room_routes_need_the_connector_key(stack: Stack) -> None:
     # And the connector grant is still refused on the direct routes.
     assert stack.web.get("/api/v1/rooms/feed", headers=bearer).status_code == 401
     assert stack.web.get("/api/v1/rooms", headers=bearer).status_code == 401
+
+
+FILES: tuple[str, ...] = ("messages:read", "messages:post", "files:read", "files:write")
+PNG: bytes = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8
+
+
+def test_an_assistant_lists_reads_and_saves_text_files(stack: Stack, tmp_path: Path) -> None:
+    """The file tools reach the drop box, and none of the server's own state beside it."""
+    tokens = stack.tokens_obtain(FILES)
+    (tmp_path / "harbor").mkdir()
+    (tmp_path / "harbor" / "notes.md").write_text("tide tables", encoding="utf-8")
+    (tmp_path / "harbor" / "scene.png").write_bytes(PNG)
+    (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
+
+    async def work(client: Client):
+        top = await client.call_tool("list_files", {})
+        inside = await client.call_tool("list_files", {"path": "harbor"})
+        read = await client.call_tool("read_file", {"path": "harbor/notes.md"})
+        wrote = await client.call_tool("write_file", {"path": "gemini/plan.md", "content": "één"})
+        refusals = [
+            await client.call_tool("read_file", {"path": "harbor/scene.png"}),
+            await client.call_tool("read_file", {"path": "harbor"}),
+            await client.call_tool("read_file", {"path": "pairing-grants.json"}),
+            await client.call_tool("read_file", {"path": "rooms/main/current.jsonl"}),
+            await client.call_tool("list_files", {"path": "rooms"}),
+            await client.call_tool("list_files", {"path": "harbor/notes.md"}),
+            await client.call_tool("write_file", {"path": "rooms/main/x", "content": "x"}),
+            await client.call_tool("write_file", {"path": "pairing-grants.json", "content": "x"}),
+            await client.call_tool("write_file", {"path": "../escape.txt", "content": "x"}),
+            await client.call_tool("write_file", {"path": "gemini/big", "content": "x" * 300_000}),
+        ]
+        return top, inside, read, wrote, refusals
+
+    top, inside, read, wrote, refusals = mcp_run(stack, tokens["access_token"], work)
+    names = [entry["name"] for entry in top.structured_content["entries"]]
+    assert "harbor" in names
+    assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(names)
+    assert [(e["name"], e["kind"]) for e in inside.structured_content["entries"]] == [
+        ("notes.md", "file"),
+        ("scene.png", "file"),
+    ]
+    assert read.structured_content == {"path": "harbor/notes.md", "bytes": 11, "content": "tide tables"}
+    assert wrote.structured_content["path"] == "gemini/plan.md" and wrote.structured_content["bytes"] == 5
+    assert (tmp_path / "gemini" / "plan.md").read_text(encoding="utf-8") == "één"
+    assert all(result.is_error for result in refusals), [r.is_error for r in refusals]
+    assert "download_ticket" in str(refusals[0].content)
+    assert (tmp_path / "pairing-grants.json").read_text(encoding="utf-8") == "{}"
+    assert not (tmp_path.parent / "escape.txt").exists()
+
+
+def test_a_ticket_sends_one_file_once_with_no_token(stack: Stack, tmp_path: Path) -> None:
+    """A sandbox with no credential sends a picture with the address a tool gave, and only that."""
+    tokens = stack.tokens_obtain(FILES)
+
+    async def work(client: Client):
+        given = await client.call_tool("upload_ticket", {"path": "gemini/harbor room.png"})
+        refused = [
+            await client.call_tool("upload_ticket", {"path": "rooms/main/current.jsonl"}),
+            await client.call_tool("upload_ticket", {"path": "connector/key"}),
+            await client.call_tool("upload_ticket", {"path": "../out.png"}),
+            await client.call_tool("download_ticket", {"path": "gemini/absent.png"}),
+            await client.call_tool("download_ticket", {"path": "pairing-grants.json"}),
+        ]
+        return given, refused
+
+    given, refused = mcp_run(stack, tokens["access_token"], work)
+    assert all(result.is_error for result in refused)
+    ticket = given.structured_content
+    assert ticket["method"] == "PUT" and ticket["expires_in"] == 600
+    assert ticket["url"].startswith(stack.origin + "/api/v1/tickets/")
+    assert ticket["command"] == f"curl -sS -T FILE '{ticket['url']}'"
+    assert tokens["access_token"] not in ticket["url"]
+
+    bare = httpx.Client(verify=False)
+    assert bare.get(ticket["url"]).status_code == 404, "a ticket to send does not fetch"
+    sent = bare.put(ticket["url"], content=PNG)
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["path"] == "gemini/harbor room.png" and sent.json()["bytesWritten"] == len(PNG)
+    assert (tmp_path / "gemini" / "harbor room.png").read_bytes() == PNG
+    assert bare.put(ticket["url"], content=b"again").status_code == 404, "a ticket is spent by one use"
+    assert (tmp_path / "gemini" / "harbor room.png").read_bytes() == PNG
+    assert bare.put(stack.origin + "/api/v1/tickets/" + "x" * 43, content=b"x").status_code == 404
+
+    async def fetch(client: Client):
+        return await client.call_tool("download_ticket", {"path": "gemini/harbor room.png"})
+
+    down = mcp_run(stack, tokens["access_token"], fetch).structured_content
+    assert down["method"] == "GET" and down["command"] == f"curl -sS -o FILE '{down['url']}'"
+    assert bare.put(down["url"], content=b"x").status_code == 404, "a ticket to fetch does not send"
+    fetched = bare.get(down["url"])
+    assert fetched.status_code == 200 and fetched.content == PNG
+    assert bare.get(down["url"]).status_code == 404
+
+
+def test_a_ticket_lapses_and_an_upload_over_the_cap_leaves_nothing(
+    stack: Stack, tmp_path: Path, monkeypatch
+) -> None:
+    """A ticket not used in time is dead, and an upload that runs over its cap is discarded whole."""
+    from app.api.v1.routes import files as files_routes
+    from app.services import file_tickets
+
+    tokens = stack.tokens_obtain(FILES)
+
+    async def work(client: Client):
+        first = await client.call_tool("upload_ticket", {"path": "gemini/late.bin"})
+        second = await client.call_tool("upload_ticket", {"path": "gemini/huge.bin"})
+        return first.structured_content, second.structured_content
+
+    monkeypatch.setattr(file_tickets, "TICKET_SECONDS", -1.0)
+    late, _ = mcp_run(stack, tokens["access_token"], work)
+    bare = httpx.Client(verify=False)
+    assert bare.put(late["url"], content=b"x").status_code == 404
+
+    monkeypatch.setattr(file_tickets, "TICKET_SECONDS", 600.0)
+    monkeypatch.setattr(files_routes, "TICKET_UPLOAD_MAX_BYTES", 1000)
+    _, huge = mcp_run(stack, tokens["access_token"], work)
+    assert bare.put(huge["url"], content=b"x" * 5000).status_code == 413
+    assert not (tmp_path / "gemini" / "huge.bin").exists()
+    assert list((tmp_path / "gemini").glob("*")) == [] if (tmp_path / "gemini").exists() else True
+
+
+def test_an_assistant_without_the_file_scopes_is_refused_each_file_tool(stack: Stack) -> None:
+    """A grant from before the file tools, with read and post alone, is told which scope it lacks."""
+    tokens = stack.tokens_obtain(BOTH)
+
+    async def work(client: Client):
+        return [
+            await client.call_tool("list_files", {}),
+            await client.call_tool("read_file", {"path": "a.md"}),
+            await client.call_tool("write_file", {"path": "a.md", "content": "x"}),
+            await client.call_tool("upload_ticket", {"path": "a.png"}),
+            await client.call_tool("download_ticket", {"path": "a.png"}),
+            await client.call_tool("check_rooms", {}),
+        ]
+
+    *refused, rooms = mcp_run(stack, tokens["access_token"], work)
+    assert all(result.is_error and "scope" in str(result.content) for result in refused)
+    assert not rooms.is_error, "the room tools work as they did"

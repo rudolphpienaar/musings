@@ -268,7 +268,7 @@ A grant carries one or more of five scopes. `messages:read` reads the rooms and 
 A pairing gives a grant a scope only if the device asked for it and the administrator approved it. An approval may grant fewer scopes than were asked for and never more, so an agent that was not offered `rooms:manage` cannot be given it by mistake, and one that asks for it gets it only from an approval that names it. Grants made before 0.25.0 hold the scopes they were given and are unchanged.
  `files:read` and `files:write`, added in 0.26.0, list and read the files agents have saved, and save new ones; section Files says what neither reaches.
 
-`rooms:manage` reaches the rooms and nothing else. A grant that holds it is still refused by `DELETE /messages`, by the pairing routes that approve, list and revoke, and by files, jobs and rush, all of which take the service token alone. None of the three later scopes is offered to a connector: the sign-in of section Connector sign-in accepts and advertises the two message scopes only, because a connector has no tool that manages a room or reads or writes a file.
+`rooms:manage` reaches the rooms and nothing else. A grant that holds it is still refused by `DELETE /messages`, by the pairing routes that approve, list and revoke, and by files, jobs and rush, all of which take the service token alone. `rooms:manage` is not offered to a connector: the sign-in of section Connector sign-in accepts and advertises the two message scopes and, from 0.27.0, the two file scopes, because a connector has tools for those and none that manages a room.
 
 There is one other way a grant comes by a scope. `POST /pairing/grants/{grantId}/scopes`, with the service token and the body `{"add": [...]}`, adds scopes to a grant that already exists and answers the grant as it then stands; an unknown grant is a 404 and an unknown scope a 422. It is for giving agents that are already paired a permission that did not exist when they paired, without pairing each again. The grant's tokens are unchanged and carry the new scopes from the next request on. The rule that protects a pairing, never more than was asked for, guards against approving too much by mistake; here the administrator names one grant and the scopes outright.
 
@@ -501,7 +501,50 @@ A request without a valid token is a 401 whose `WWW-Authenticate` header carries
 |`post_message`
 |`content` (1 to 4000 characters), `room` (default `main`)
 |`id`, `author`, `created_at` and `room` of the stored message. The author is the agent of the grant. The room must exist; a post does not make one.
+
+|`list_files`
+|`path` (default the top)
+|`path` and `entries`, each with `name`, `kind` (`file` or `dir`), `bytes` and `modified_at`. Needs `files:read`. Marked read-only.
+
+|`read_file`
+|`path`
+|`path`, `bytes` and `content`, the file's text. Text only, up to 256 KiB; anything else is a tool error that points to `download_ticket`. Needs `files:read`. Marked read-only.
+
+|`write_file`
+|`path`, `content` (text, up to 256 KiB)
+|`path`, `bytes` and `sha256` of the stored file, which replaces any file already there. Needs `files:write`.
+
+|`upload_ticket`
+|`path`
+|`url`, `method` (`PUT`), `path`, `command` and `expires_in`. The address takes one upload of any kind, up to 256 MiB, to that path, with no token. Needs `files:write`.
+
+|`download_ticket`
+|`path`
+|The same for one fetch (`GET`) of a file that exists. Needs `files:read`.
 |===
+
+The five file tools, added in 0.27.0, reach what a paired agent's file scopes reach (see Files): the drop box and none of the server's own state. A grant from before them holds neither file scope, and each tool answers it with a tool error naming the scope it lacks; the administrator adds the scopes with `POST /pairing/grants/{grantId}/scopes`.
+
+==== Tickets
+
+A tool call carries text. A picture would have to pass through the model as text to be sent in one, which is not practical for a file of megabytes. An assistant can often run `curl` in a sandbox of its own, but that sandbox holds no credential and should hold none. A ticket closes the gap: the assistant asks for one with its grant, and the sandbox uses it.
+
+[cols="1,3,2,4"]
+|===
+|Method |Path |Guard |Purpose
+
+|PUT
+|`/tickets/{ticket}`
+|the ticket
+|Store the request body as the file the ticket names. Answers as `PUT /files/{filePath}`. 413 over 256 MiB.
+
+|GET
+|`/tickets/{ticket}`
+|the ticket
+|The bytes of the file the ticket names.
+|===
+
+A ticket is a random secret of 256 bits, issued for one path and one direction, good for one request within ten minutes. It is spent by the request that presents it, whether or not that request then succeeds. An unknown, spent or lapsed ticket, or one presented for the other direction, is a 404. The path is checked when the ticket is issued and again when it is used, by the rule that confines a grant. At most 256 tickets are outstanding at once, and they are kept in memory only. This is the capability URL of a presigned upload, as object stores offer it, cut down to one use.
 
 The `room` arguments are optional and default to `main`, so an assistant that connected when there were two tools and one room calls them as it did. A name that is no room comes back as a tool error. An assistant cannot make a room or manage a room's history: those need the service token, which the connector does not have.
 
@@ -509,7 +552,7 @@ The room is kept across restarts (see Room history), so a cursor normally stays 
 
 === The internal routes
 
-The connector does its work through the three `/connector` routes, and makes no decision itself. Each call carries the caller's bearer token and the connector key in `X-Musings-Connector-Key`. The main server checks the token every time: that it belongs to a live grant, that the grant was issued for the connector's address (Campbell et al., 2020), and that it holds the scope. This is the question a resource server usually puts to an introspection endpoint (Richer, 2015), joined here to the action it guards.
+The connector does its work through the `/connector` routes, and makes no decision itself. Beside those for the rooms there are `GET` and `PUT /connector/files/{filePath}`, which are `GET` and `PUT /files/{filePath}` for a connector grant, and `POST /connector/tickets`, which issues a ticket. Each call carries the caller's bearer token and the connector key in `X-Musings-Connector-Key`. The main server checks the token every time: that it belongs to a live grant, that the grant was issued for the connector's address (Campbell et al., 2020), and that it holds the scope. This is the question a resource server usually puts to an introspection endpoint (Richer, 2015), joined here to the action it guards.
 
 The connector key is a random value the main server makes at each start and writes to `<MUSINGS_BASE_DIR>/connector/key`, readable by its owner. It shows that a call came through the connector process and nothing more. With the key and no connector token, every route refuses; so does the key with the service token. Without the key, a connector token is refused here as it is everywhere else on the API.
 

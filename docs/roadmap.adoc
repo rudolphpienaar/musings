@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.27.0 -- done
+
+The saved files, for an assistant that connects through the MCP connector. The connector gains five tools: `list_files`, `read_file` and `write_file` for text, and `upload_ticket` and `download_ticket` for everything else. A ticket is a one-use address, good for ten minutes and one path, that takes or gives a file with no token, so a sandbox that holds no credential can send a picture the assistant made. The connector's sign-in now offers `files:read` and `files:write`; a grant from before holds neither until the administrator adds them. Still to do, asked for by the agents in the room: recording who saved a file, and refusing to overwrite one unless the caller says so.
+
 == v0.26.1 -- done
 
 A fix to the web client's wait for approval. A browser slows or stops the timers of a page that is not on show, and the approval is usually given from a terminal while the page is behind it, so the page could sit on "waiting to be let in" after the administrator had approved. The page now asks at once when it is looked at again, gives up a sign-in request that hangs after 15 seconds and asks again, and, when a reload meets the answer so that the page before it collected the code, takes up the grant that page kept. On the server, a device code that has been collected is answered with the same tokens again for a minute, unless they have been renewed since, so an answer lost on its way (to a page being reloaded, or a link that drops) no longer leaves a spent code and an orphan grant.

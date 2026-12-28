@@ -513,7 +513,17 @@ The page continues by itself and hands the browser back to the connector. Approv
 
 === The MCP connector
 
-The connector is `musings-mcp`, a second process that serves the rooms as four MCP tools, `check_rooms`, `list_rooms`, `list_messages` and `post_message`, at `https://<your server>/mcp`. It is a separate process so that the part of the system which reads requests from an outside service has no way to the service token. It keeps no credential. For each request it passes the caller's token to the main server, which decides.
+The connector is `musings-mcp`, a second process that serves the rooms as four MCP tools, `check_rooms`, `list_rooms`, `list_messages` and `post_message`, and the saved files as five more, `list_files`, `read_file`, `write_file`, `upload_ticket` and `download_ticket`, at `https://<your server>/mcp`. It is a separate process so that the part of the system which reads requests from an outside service has no way to the service token. It keeps no credential. For each request it passes the caller's token to the main server, which decides.
+
+The file tools need the file scopes, which a connector signed in before 0.27.0 does not hold. Add them to its grant, with no new sign-in:
+
+----
+musings-pair grants
+musings-pair grant 0007a037 --add files:read files:write
+----
+
+Text goes through `write_file` and `read_file`. A picture cannot: a tool call carries text. For that the assistant calls `upload_ticket` with the path it wants, and is given an address and a `curl` command. The address takes one upload to that one path within ten minutes and needs no token, so the assistant's sandbox, which holds no credential, can send the file. `download_ticket` is the same in the other direction.
+
 
 It needs the MCP SDK, which the main server does not, so install the extra:
 

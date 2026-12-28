@@ -59,11 +59,12 @@ from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.v1.routes import rooms
 from app.api.v1.routes.authorize import issuer_resolve, resource_resolve
+from app.api.v1.routes.files import entry_answer, target_checkIsWritable, upload_store
 from app.api.v1.routes.rooms import room_resolve
 from app.core.config import (
     CONNECTOR_KEY_DIR_NAME,
@@ -73,9 +74,22 @@ from app.core.config import (
     settings_get,
 )
 from app.models.connector import ConnectorGrant, ConnectorPost, MessagePage
+from app.models.file import FileStoredResponse, FileTicketIssued, FileTicketRequest
 from app.models.message import Message, MessageCreate
 from app.models.pairing import Scope
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.file_store import (
+    FileStore,
+    PathTraversalError,
+    file_store_get,
+    relativePath_resolve,
+)
+from app.services.file_tickets import (
+    TICKET_SECONDS,
+    FileTickets,
+    TicketsFullError,
+    file_tickets_get,
+)
 from app.models.room import RoomFeed, RoomInfo
 from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
 from app.services.room_registry import RoomRegistry, room_registry_get
@@ -395,6 +409,104 @@ async def feed_read(
         HTTPException: 404 when a named room does not exist.
     """
     return await rooms.feed_read(after, roomNames, limit, main, registry)
+
+
+@router.get("/files", response_model=None)
+@router.get("/files/{filePath:path}", response_model=None)
+async def file_get(
+    filePath: str = "",
+    store: FileStore = Depends(file_store_get),
+    _grant: Grant = Depends(grant_require("files:read")),
+) -> FileResponse | JSONResponse:
+    """Read a file, or list a directory, for an assistant.
+
+    Args:
+        filePath: Path relative to the base directory; empty is the base.
+        store: File store.
+        _grant: The assistant's grant, which must carry ``files:read``.
+
+    Returns:
+        The file's bytes, or the directory's listing, as ``GET /files``
+        gives them to a paired agent: without the server's own state.
+    """
+    return entry_answer(store, filePath, True)
+
+
+@router.put(
+    "/files/{filePath:path}",
+    response_model=FileStoredResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def file_put(
+    filePath: str,
+    request: Request,
+    store: FileStore = Depends(file_store_get),
+    _grant: Grant = Depends(grant_require("files:write")),
+) -> FileStoredResponse:
+    """Store the request body as a file, for an assistant.
+
+    Args:
+        filePath: Target path relative to the base directory.
+        request: The incoming request, whose body is the file content.
+        store: File store.
+        _grant: The assistant's grant, which must carry ``files:write``.
+
+    Returns:
+        The stored path, byte count, and SHA-256 digest.
+    """
+    return await upload_store(store, filePath, request.stream(), True)
+
+
+@router.post("/tickets", response_model=FileTicketIssued, status_code=status.HTTP_201_CREATED)
+def ticket_issue(
+    payload: FileTicketRequest,
+    store: FileStore = Depends(file_store_get),
+    tickets: FileTickets = Depends(file_tickets_get),
+    grant: Grant = Depends(grant_require(None)),
+) -> FileTicketIssued:
+    """Issue a one-use ticket to send or fetch one file without a bearer token.
+
+    An assistant cannot carry a picture in a tool call, but can often
+    run ``curl`` in a sandbox that holds no credential. The ticket lets
+    that sandbox send, or fetch, the one file named here and nothing
+    else, once, within ``TICKET_SECONDS``.
+
+    Args:
+        payload: The path and the direction.
+        store: File store.
+        tickets: The tickets outstanding.
+        grant: The assistant's grant, which must carry ``files:write``
+            for a ticket to send and ``files:read`` for one to fetch.
+
+    Returns:
+        The ticket's secret and what it is for.
+
+    Raises:
+        HTTPException: 403 without the scope, or for a place that is the
+            server's own; 400 for a path that escapes the base; 404 for
+            a ticket to fetch what is not a file the grant may read;
+            503 when too many tickets are outstanding.
+    """
+    needed: Scope = "files:write" if payload.method == "PUT" else "files:read"
+    if needed not in grant.scopes:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"This grant does not carry the scope {needed}."
+        )
+    try:
+        target: Path = relativePath_resolve(store.baseDir, payload.path)
+    except PathTraversalError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    if payload.method == "PUT":
+        target_checkIsWritable(store, target)
+    elif not isinstance(entry_answer(store, payload.path, True), FileResponse):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {payload.path!r}.")
+    try:
+        secret: str = tickets.ticket_issue(payload.path, payload.method, grant.agent)
+    except TicketsFullError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+    return FileTicketIssued(
+        ticket=secret, path=payload.path, method=payload.method, expiresIn=int(TICKET_SECONDS)
+    )
 
 
 @lru_cache

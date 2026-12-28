@@ -86,3 +86,39 @@ class DirectoryListing(BaseModel):
 
     path: str
     entries: list[DirectoryEntry]
+
+
+class FileTicketRequest(BaseModel):
+    """A request for leave to send or fetch one file without a bearer token.
+
+    Attributes:
+        path: The file, relative to the base directory.
+        method: ``PUT`` to send it, ``GET`` to fetch it.
+
+    Example:
+        >>> FileTicketRequest(path="gemini/harbor.png", method="PUT").method
+        'PUT'
+    """
+
+    path: str = Field(min_length=1, max_length=1024)
+    method: Literal["PUT", "GET"]
+
+
+class FileTicketIssued(BaseModel):
+    """A ticket as it is handed to the one who asked.
+
+    Attributes:
+        ticket: The secret to present, once, at ``/tickets/{ticket}``.
+        path: The file it is for, relative to the base directory.
+        method: ``PUT`` or ``GET``.
+        expiresIn: Seconds until it lapses.
+
+    Example:
+        >>> FileTicketIssued(ticket="s", path="a.png", method="PUT", expiresIn=600).expiresIn
+        600
+    """
+
+    ticket: str
+    path: str
+    method: Literal["PUT", "GET"]
+    expiresIn: int

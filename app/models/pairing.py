@@ -58,7 +58,12 @@ ALL_SCOPES: tuple[Scope, ...] = (
 # a room or reads a file, so the scopes that let a grant do so are not offered
 # to one, and a connector that asks for every scope it is told of asks for no
 # more than before.
-CONNECTOR_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
+CONNECTOR_SCOPES: tuple[Scope, ...] = (
+    "messages:read",
+    "messages:post",
+    "files:read",
+    "files:write",
+)
 
 
 def redirectUri_check(value: str) -> str:
