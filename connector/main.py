@@ -68,7 +68,7 @@ from app import __version__
 from app.core.config import MCP_PATH
 from app.models.connector import CONTENT_MAX_LENGTH, MessagePage
 from app.models.message import Message
-from app.models.pairing import ALL_SCOPES
+from app.models.pairing import CONNECTOR_SCOPES
 from app.models.room import RoomFeed, RoomInfo
 from client.spark import SPARK_MARKER
 from connector.core import CoreClient, CoreRefusal, CoreUnreachable
@@ -459,7 +459,7 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             # A read-only grant is a whole grant, so no scope is required
             # just to connect; each tool is checked for its own on the main server.
             required_scopes=[],
-            scopes_supported=list(ALL_SCOPES),
+            scopes_supported=list(CONNECTOR_SCOPES),
             validate_token_resource=True,
         ),
     )

@@ -174,7 +174,103 @@ def test_a_paired_agent_reads_and_posts_in_a_room_under_its_own_name_and_no_more
         ("POST", "/sketches/clear"),
     ):
         refused = test_client.request(method, ROOMS + path, json={"name": "x"}, headers=agent)
-        assert refused.status_code == 401, path
+        assert refused.status_code == 403, path
+
+
+def manager_pair(test_client: TestClient, auth_headers, asked: str, granted: list[str]):
+    """Pair an agent, asking for some scopes and being granted some, and return the answers."""
+    begun = test_client.post(
+        "/api/v1/oauth/device_authorization", data={"client_id": "rudolph", "scope": asked}
+    )
+    assert begun.status_code == 200, begun.text
+    approved = test_client.post(
+        "/api/v1/pairing/approve",
+        json={"user_code": begun.json()["user_code"], "agent": "rudolph", "scopes": granted},
+        headers=auth_headers,
+    )
+    if approved.status_code != 200:
+        return approved, None
+    tokens = test_client.post(
+        "/api/v1/oauth/token",
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": begun.json()["device_code"],
+        },
+    ).json()
+    return approved, tokens
+
+
+def test_a_grant_that_may_manage_rooms_makes_saves_restores_and_clears_them(
+    kept: TestClient, auth_headers, monkeypatch
+) -> None:
+    """rooms:manage gives a paired browser the room commands, and nothing beyond them."""
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    everything = "messages:read messages:post rooms:manage"
+    _, tokens = manager_pair(kept, auth_headers, everything, everything.split())
+    assert sorted(tokens["scope"].split()) == sorted(everything.split())
+    owner = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    assert kept.post(ROOMS, json={"name": "sketches"}, headers=owner).status_code == 201
+    said_in = f"{ROOMS}/sketches/messages"
+    assert kept.post(said_in, json={"content": "a sketch"}, headers=owner).status_code == 201
+    saved = kept.post(f"{ROOMS}/sketches/save", json={"name": "keep"}, headers=owner)
+    assert saved.status_code == 201 and saved.json()["message_count"] == 1
+    assert kept.post(f"{ROOMS}/sketches/clear", headers=owner).json()["cleared"] == 1
+    assert said(kept, owner, said_in) == []
+    kinds = {each["kind"] for each in kept.get(f"{ROOMS}/sketches/saved", headers=owner).json()}
+    assert kinds == {"saved", "archive"}
+    restored = kept.post(f"{ROOMS}/sketches/restore", json={"name": "keep"}, headers=owner)
+    assert restored.status_code == 200 and said(kept, owner, said_in) == ["a sketch"]
+    assert (
+        kept.post("/api/v1/room/save", json={"name": "main-keep"}, headers=owner).status_code == 201
+    )
+    assert kept.get("/api/v1/room/saved", headers=owner).status_code == 200
+
+    for method, path in (
+        ("DELETE", "/api/v1/messages"),
+        ("GET", "/api/v1/pairing/grants"),
+        ("GET", "/api/v1/jobs/pending"),
+        ("GET", "/api/v1/rush/executors"),
+    ):
+        assert kept.request(method, path, headers=owner).status_code == 401, path
+
+
+def test_managing_rooms_is_granted_only_when_asked_for_and_approved(
+    test_client: TestClient, auth_headers, monkeypatch
+) -> None:
+    """Neither the device alone nor the administrator alone can add the scope."""
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    two = ["messages:read", "messages:post"]
+    everything = "messages:read messages:post rooms:manage"
+
+    _, narrowed = manager_pair(test_client, auth_headers, everything, two)
+    assert sorted(narrowed["scope"].split()) == sorted(two)
+    plain = {"Authorization": f"Bearer {narrowed['access_token']}"}
+    assert test_client.post(ROOMS, json={"name": "x"}, headers=plain).status_code == 403
+    assert test_client.post(f"{ROOMS}/main/clear", headers=plain).status_code == 403
+
+    widened, tokens = manager_pair(
+        test_client, auth_headers, "messages:read messages:post", everything.split()
+    )
+    assert widened.status_code != 200 and tokens is None
+
+    unknown = test_client.post(
+        "/api/v1/oauth/device_authorization",
+        data={"client_id": "rudolph", "scope": "messages:read rooms:own"},
+    )
+    assert unknown.status_code == 400 and unknown.json()["error"] == "invalid_scope"
+
+
+def test_a_connector_is_not_offered_the_scope_that_manages_rooms(
+    test_client: TestClient, monkeypatch
+) -> None:
+    """What a connector's sign-in is told of, and may ask for, is as it was."""
+    from app.models.pairing import ALL_SCOPES, CONNECTOR_SCOPES, ServerMetadata
+
+    assert CONNECTOR_SCOPES == ("messages:read", "messages:post")
+    assert set(ALL_SCOPES) - set(CONNECTOR_SCOPES) == {"rooms:manage"}
+    told = ServerMetadata.model_fields["scopesSupported"].default
+    assert told == ["messages:read", "messages:post"]
 
 
 def test_rooms_need_a_credential(test_client: TestClient, auth_headers) -> None:

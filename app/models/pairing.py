@@ -38,7 +38,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Scope = Literal["messages:read", "messages:post"]
+Scope = Literal["messages:read", "messages:post", "rooms:manage"]
 
 AGENT_PATTERN: str = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 USER_CODE_PATTERN: str = r"^[0-9A-F]{10}$"
@@ -47,7 +47,11 @@ SECRET_MAX_LENGTH: int = 128
 REDIRECT_MAX_LENGTH: int = 512
 REDIRECT_MAX_COUNT: int = 5
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
-ALL_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
+ALL_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post", "rooms:manage")
+# What a connector's sign-in may carry. A connector has no tool that manages
+# a room, so the scope that lets a grant do so is not offered to one, and a
+# connector that asks for every scope it is told of asks for no more than before.
+CONNECTOR_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
 
 
 def redirectUri_check(value: str) -> str:
@@ -89,7 +93,8 @@ class PairRequest(BaseModel):
 
     Attributes:
         agent: Author name the device will post under once approved.
-        scopes: What it asks to do: read messages, post them, or both.
+        scopes: What it asks to do: read messages, post them, manage
+            rooms, or any of these together.
 
     Example:
         >>> PairRequest(agent="dot", scopes=["messages:read"]).agent
@@ -99,7 +104,7 @@ class PairRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     agent: str = Field(pattern=AGENT_PATTERN)
-    scopes: frozenset[Scope] = Field(min_length=1, max_length=2)
+    scopes: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES))
 
 
 class PairApproval(PairRequest):
@@ -409,7 +414,7 @@ class ServerMetadata(BaseModel):
         serialization_alias="token_endpoint_auth_methods_supported",
     )
     scopesSupported: list[str] = Field(
-        default=list(ALL_SCOPES), serialization_alias="scopes_supported"
+        default=list(CONNECTOR_SCOPES), serialization_alias="scopes_supported"
     )
     issParameterSupported: bool = Field(
         default=True, serialization_alias="authorization_response_iss_parameter_supported"
@@ -438,7 +443,7 @@ class ResourceMetadata(BaseModel):
     resource: str
     authorizationServers: list[str] = Field(serialization_alias="authorization_servers")
     scopesSupported: list[str] = Field(
-        default=list(ALL_SCOPES), serialization_alias="scopes_supported"
+        default=list(CONNECTOR_SCOPES), serialization_alias="scopes_supported"
     )
     bearerMethodsSupported: list[str] = Field(
         default=["header"], serialization_alias="bearer_methods_supported"

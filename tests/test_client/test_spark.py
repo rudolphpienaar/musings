@@ -934,3 +934,32 @@ def test_pins_come_from_the_flag_or_the_environment_and_a_bad_one_is_a_usage_err
     with pytest.raises(SystemExit) as sent:
         spark_run(["--name", "rudolph", "--say", "hi"])
     assert sent.value.code == 0
+
+
+def test_the_timer_command_sets_shows_and_stops_a_rooms_timer(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Typed in spark: /timer sets a nudge for a quiet room in the typist's name, and says nothing aloud."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    typed = [
+        "/timer",
+        '/timer 5m "keep the conversation going"',
+        "/timer soon",
+        "/timer 5 too soon",
+        "/timer off",
+        "/timer",
+        "/quit",
+    ]
+    monkeypatch.setattr("builtins.input", input_script(typed, lambda: time.sleep(0.1)))
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    captured = capsys.readouterr()
+    assert captured.out.count("this room has no timer") == 2
+    assert (
+        "after 300 seconds of quiet the timer says: keep the conversation going "
+        "(set by rudolph; 0 of 5 nudges unanswered)"
+    ) in captured.out
+    assert "use /timer 300" in captured.out
+    assert "/timer failed: the wait must be 60 seconds to a day" in captured.err
+    assert "the timer is off" in captured.out
+    assert Room(live_server.client(), "muse").lines_list() == []

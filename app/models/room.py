@@ -14,6 +14,8 @@ Key components:
     - RoomFeed: what is new across rooms since a number.
     - RoomCleared: what clearing did.
     - RoomRestored: what restoring did.
+    - RoomTimerSet: the body that sets a room's timer.
+    - RoomTimerInfo: a room's timer, or that it has none.
 
 Typical usage:
     RoomCleared(cleared=12, archive="20261227T162301Z").model_dump(by_alias=True)
@@ -30,6 +32,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.message import Message
+from app.models.pairing import AGENT_PATTERN
 
 
 class RoomName(BaseModel):
@@ -153,3 +156,62 @@ class RoomRestored(BaseModel):
 
     restored: int
     archive: str | None
+
+
+class RoomTimerSet(BaseModel):
+    """What sets a room's timer.
+
+    The bounds are those of ``app.services.room_timers``, which checks
+    them again; they are stated here so that a bad request is refused
+    with the field named.
+
+    Attributes:
+        seconds: Silence, in seconds, before the timer speaks: 60 to 86400.
+        text: The line it says, 1 to 500 characters.
+        limit: Nudges in a row that may go unanswered before it stops:
+            1 to 50, and 5 if not given.
+        setBy: Who is setting it, for the holder of the service token to
+            say. A grant's own agent name is used whatever is sent.
+
+    Example:
+        >>> RoomTimerSet(seconds=300, text="keep the conversation going").limit
+        5
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    seconds: int = Field(ge=60, le=86_400)
+    text: str = Field(min_length=1, max_length=500)
+    limit: int = Field(default=5, ge=1, le=50)
+    setBy: str | None = Field(default=None, alias="set_by", pattern=AGENT_PATTERN)
+
+
+class RoomTimerInfo(BaseModel):
+    """A room's timer, or that it has none.
+
+    Attributes:
+        room: The room.
+        active: Whether a timer is running there. The fields below are
+            None when it is not.
+        seconds: Silence, in seconds, before it speaks.
+        text: The line it says.
+        setBy: Who set it.
+        limit: Unanswered nudges before it stops.
+        unanswered: Nudges given since anyone but the timer last spoke.
+        nextAt: When it will next speak if nobody does first.
+
+    Example:
+        >>> RoomTimerInfo(room="main", active=False).model_dump(by_alias=True)["next_at"] is None
+        True
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    room: str
+    active: bool
+    seconds: int | None = None
+    text: str | None = None
+    setBy: str | None = Field(default=None, alias="set_by")
+    limit: int | None = None
+    unanswered: int | None = None
+    nextAt: datetime | None = Field(default=None, alias="next_at")

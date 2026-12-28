@@ -72,8 +72,10 @@ from app.core.config import (
     TlsConfigError,
     settings_get,
 )
-from app.services.message_store import MAIN_ROOM_NAME, message_store_get
+from app.services.doorbell import doorbell_get
+from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
 from app.services.room_registry import room_registry_get
+from app.services.room_timers import room_timers_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
 from app.webpage import web_register
@@ -196,6 +198,37 @@ async def presence_sweep_loop() -> None:
         rush_store_get().presence_sweep()
 
 
+TIMERS_LOOK_SECONDS = 1.0
+
+
+def _room_find(name: str) -> MessageStore | None:
+    """Return a room's store by name, the main room's included.
+
+    Args:
+        name: The room's name.
+
+    Returns:
+        Its store, or None if there is no such room.
+    """
+    return message_store_get() if name == MAIN_ROOM_NAME else room_registry_get().room_get(name)
+
+
+async def room_timers_loop() -> None:
+    """Run the rooms' timers for the lifetime of the app.
+
+    Every ``TIMERS_LOOK_SECONDS`` each timer is looked at, and one whose
+    room has been quiet for its time says its line there. A fault in one
+    look is logged and the next look happens anyway, since a timer that
+    dies silently is worse than one that misses a second.
+    """
+    while True:
+        await asyncio.sleep(TIMERS_LOOK_SECONDS)
+        try:
+            await room_timers_get().timers_run(_room_find, doorbell_get())
+        except Exception:  # noqa: BLE001 -- the loop must outlive any one look's fault
+            logging.getLogger(__name__).exception("A look at the room timers failed.")
+
+
 @asynccontextmanager
 async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Run the presence sweeper for as long as the app serves.
@@ -212,6 +245,7 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
         Nothing; the sweeper runs until the app shuts down.
     """
     sweeper = asyncio.create_task(presence_sweep_loop())
+    timers = asyncio.create_task(room_timers_loop())
     connectorKey_write(settings_get().musingsBaseDir)
     message_store_get().log_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME / MAIN_ROOM_NAME)
     room_registry_get().rooms_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME)
@@ -219,6 +253,7 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         sweeper.cancel()
+        timers.cancel()
 
 
 REVISION_TIMEOUT_SECONDS: float = 2.0

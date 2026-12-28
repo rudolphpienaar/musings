@@ -173,8 +173,15 @@ try {
 
     await type('#sayText', '/clear');
     await enter();
-    await until('a refusal of the command', `document.getElementById('notice').textContent !== ''`);
-    report.commandNotice = await js(`document.getElementById('notice').textContent`);
+    await until('a refusal of the command', `document.querySelector('#bay .bay-note[data-tone="bad"]') !== null`);
+    report.commandNotice = await js(`document.querySelector('#bay .bay-note').textContent`);
+    report.plainPills = await texts('#deckPills .pill');
+    report.plainBarred = await js(`[...document.querySelectorAll('#bay dt[data-barred="true"]')].map((each) => each.textContent)`);
+    report.linesAreOnlySpeech = await js(`document.querySelectorAll('.line').length === document.querySelectorAll('.line-text').length && ![...document.querySelectorAll('.line-text')].some((each) => each.textContent.startsWith('/'))`);
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/who').click()`);
+    report.whoOpen = await js(`document.querySelector('#bay .bay-title').textContent + ':' + document.querySelectorAll('#who .who-row').length`);
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/who').click()`);
+    report.whoClosedByItsOwnPill = await js(`document.getElementById('bay').hidden`);
 
     await click('.seat[aria-current="page"]');
     report.gutterAway = await js(`document.getElementById('frame').dataset.gutter`);
@@ -199,6 +206,94 @@ try {
     await until('the sign-in view after signing out', `!document.getElementById('viewJoin').hidden`);
     report.grantKept = await js(`localStorage.getItem('musings.spark.grant')`);
     report.nameRemembered = await js(`document.getElementById('joinName').value`);
+
+    // A second sign-in, this time asking to manage rooms as well.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    const note = `(document.querySelector('#bay .bay-note')?.textContent ?? '')`;
+    const said = `[...document.querySelectorAll('.line-text')].map((each) => each.textContent)`;
+    const pillNamed = (scope, label) => `[...document.querySelectorAll(${JSON.stringify(scope + ' .pill')})].find((each) => each.textContent === ${JSON.stringify(label)})`;
+    const command = async (text) => {
+        await type('#sayText', text);
+        await enter();
+    };
+    report.mayAtFirst = await js(`[...document.querySelectorAll('#joinMay .pill')].map((each) => each.textContent + ':' + each.getAttribute('aria-pressed'))`);
+    await js(`${pillNamed('#joinMay', 'also manage rooms')}.click()`);
+    await until('the pill that joins', `document.querySelector('#joinActions .pill') !== null`);
+    await click('#joinActions .pill');
+    await until('the second code', `!document.getElementById('pairing').hidden && document.getElementById('pairCommand').textContent.includes('--manage')`);
+    report.manageCommand = await js(`document.getElementById('pairCommand').textContent`);
+    await admin('/pairing/approve', { user_code: report.manageCommand.split(' ')[2], agent: 'rudolph', scopes: ['messages:read', 'messages:post', 'rooms:manage'] });
+    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 8`);
+    report.managerPills = await texts('#deckPills .pill');
+    report.openAtFirst = await js(`document.querySelector('#deckPills .pill[aria-expanded="true"]').textContent`);
+    report.gutterHoldsOnlyRooms = await js(`document.querySelectorAll('#tower .pill').length === 0`);
+
+    await js(`${pillNamed('#deckPills', '/room')}.click()`);
+    await until('the form for a room', `document.querySelector('#bay input') !== null`);
+    report.roomPillBeforeName = await js(`document.querySelectorAll('#bay .bay-actions .pill').length`);
+    await type('#bay input', 'sketches');
+    report.roomPillForKnown = await texts('#bay .bay-actions .pill');
+    await js(`(() => { const input = document.querySelector('#bay input'); input.value = ''; input.dispatchEvent(new Event('input')); })()`);
+    await type('#bay input', 'drafts');
+    report.roomPillForNew = await js(`[...document.querySelectorAll('#bay .bay-actions .pill')].map((each) => each.textContent + ':' + (each.dataset.role ?? ''))`);
+    await enter();
+    await until('the new room on show', `document.getElementById('title').textContent === 'drafts' && ${note} === 'Made the room drafts.'`);
+    report.seatsWithNew = await texts('.seat-name');
+
+    await command('a line worth keeping');
+    await until('the line confirmed', `${said}.includes('a line worth keeping') && document.querySelector('.line[data-alive]') === null`);
+    await command('/save keep');
+    await until('the save reported', `${note} === 'Saved 1 messages as keep.' && document.querySelectorAll('#bay .bay-row').length === 1`);
+
+    await js(`${pillNamed('#deckPills', '/clear')}.click()`);
+    await until('the question before clearing', `document.querySelector('#bay .pill[data-role="act"]') !== null`);
+    report.clearQuestion = await js(`document.querySelector('#bay .bay-text').textContent`);
+    await js(`[...document.querySelectorAll('#bay .pill')].at(-1).click()`);
+    report.keptAfterCancel = await js(`document.querySelector('#bay .bay-title').textContent === '/who' && ${said}.includes('a line worth keeping')`);
+    await command('/clear');
+    await until('the question again', `document.querySelector('#bay .pill[data-role="act"]') !== null`);
+    report.typedClearAsksFirst = await js(`${said}.includes('a line worth keeping')`);
+    await click('#bay .pill[data-role="act"]');
+    await until('the room emptied', `${said}.length === 0 && ${note}.startsWith('Cleared 1 messages; archived as ')`);
+    await until('both copies listed', `document.querySelectorAll('#bay .bay-row').length === 2`);
+    report.copyNames = await texts('#bay .bay-name');
+
+    await send('Emulation.setDeviceMetricsOverride', { width: 412, height: 900, deviceScaleFactor: 1, mobile: true });
+    await sleep(250);
+    report.overflowWithCopies = await js('document.documentElement.scrollWidth - window.innerWidth');
+    report.panelShownOnPhone = await js(`getComputedStyle(document.getElementById('side')).display !== 'none'`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await js(`[...document.querySelectorAll('#bay .bay-row')].find((row) => row.querySelector('.bay-name').textContent === 'keep').querySelector('.pill').click()`);
+    await until('the question before restoring', `document.querySelector('#bay .pill[data-role="act"]') !== null`);
+    report.restoreQuestion = await js(`document.querySelector('#bay .bay-text').textContent`);
+    await click('#bay .pill[data-role="act"]');
+    await until('the copy restored', `${said}.includes('a line worth keeping') && ${note}.startsWith('Restored 1 messages from keep')`);
+
+    await command('/timer 300s "keep going"');
+    await until('the timer set', `${note} === 'The timer is set.'`);
+    report.timerSet = await js(`document.querySelector('#bay .bay-text').textContent`);
+    await command('/timer 5 too soon');
+    await until('a wait too short refused', `${note}.startsWith('The wait is 60 seconds')`);
+    await command('/timer off');
+    await until('the timer off', `${note} === 'The timer is off.'`);
+    report.timerOff = await js(`document.querySelector('#bay .bay-text').textContent`);
+
+    await command('/room main');
+    await until('main again', `document.getElementById('title').textContent === 'main'`);
+    await js(`${pillNamed('#deckPills', '/timer')}.click()`);
+    await until('the timer form', `document.querySelectorAll('#bay input').length === 2`);
+    report.timerPillBeforeText = await js(`document.querySelectorAll('#bay .pill[data-role="act"]').length`);
+    await js(`(() => { const input = document.querySelector('#bay .bay-seconds'); input.value = '90'; input.dispatchEvent(new Event('input')); })()`);
+    await type('#bay input:not(.bay-seconds)', 'still there?');
+    await click('#bay .pill[data-role="act"]');
+    await until('the timer set from the form', `${note} === 'The timer is set.'`);
+
+    await command('/nonsense');
+    await until('an unknown command refused', `${note} === 'There is no command /nonsense.'`);
+    await command('/help');
+    await until('help with nothing to say about it', `document.querySelector('#bay .bay-title').textContent === '/help' && ${note} === ''`);
+    report.managerBarred = await js(`document.querySelectorAll('#bay dt[data-barred="true"]').length`);
+    report.helpLists = await js(`document.querySelectorAll('#bay dt').length`);
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {

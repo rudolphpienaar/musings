@@ -133,10 +133,11 @@ def test_a_paired_agent_can_read_and_post_but_not_rearrange_the_room(
         ("GET", f"{ROOM}/saved"),
         ("POST", f"{ROOM}/restore"),
         ("POST", f"{ROOM}/clear"),
-        ("DELETE", MESSAGES),
     ):
         refused = kept.request(method, path, json={"name": "demo"}, headers=agent)
-        assert refused.status_code == 401, path
+        assert refused.status_code == 403, path
+        assert "rooms:manage" in refused.json()["detail"], path
+    assert kept.request("DELETE", MESSAGES, headers=agent).status_code == 401
     assert room(kept, auth_headers) == ["dot here"]
 
 

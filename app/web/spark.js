@@ -25,20 +25,30 @@
  */
 
 import {
+    COMMANDS,
     MAIN_ROOM,
+    MANAGE_SCOPE,
     NAME_PATTERN,
+    ROOM_NAME_PATTERN,
     SPARK_MARKER,
     WINDOW_LINES,
     age_format,
     alive_derive,
     clock_format,
+    command_parse,
     day_format,
     line_parse,
     lines_merge,
     mention_checkHas,
     names_listRecent,
     nickHue_choose,
+    pills_choose,
+    scope_checkManages,
     time_format,
+    timer_describe,
+    timer_parse,
+    TIMER_SECONDS_MAXIMUM,
+    TIMER_SECONDS_MINIMUM,
     unread_count,
     window_take,
 } from './spark-core.js';
@@ -53,6 +63,7 @@ const PAIRING_KEY = 'musings.spark.pairing';
 const RENEW_LOCK = 'musings-spark-renew';
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const SCOPES = 'messages:read messages:post';
+const MANAGE_KEY = 'musings.spark.manage';
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -78,6 +89,7 @@ const SLOW_DOWN_MS = 5000;
  * @property {number} accessUntil - When the access token runs out, in milliseconds since the epoch.
  * @property {string} agent - The name the server stamps on this browser's lines.
  * @property {string} grantId - Public handle of the grant.
+ * @property {string} scope - The scopes the server granted, space separated.
  */
 
 /**
@@ -87,6 +99,7 @@ const SLOW_DOWN_MS = 5000;
  * @property {string} deviceCode - The secret this browser polls with.
  * @property {string} userCode - The code the administrator approves.
  * @property {string} name - The name asked for.
+ * @property {boolean} manages - Whether managing rooms was asked for as well.
  * @property {number} startedAt - When it was asked for.
  * @property {number} expiresAt - When the code lapses.
  * @property {number} intervalMs - Least time between two polls.
@@ -143,6 +156,20 @@ const state = {
     sideOpen: false,
     askingSignOut: false,
     notice: '',
+    /** Whether the sign-in form asks for managing rooms as well. */
+    joinManages: false,
+    /** @type {string | null} The command whose result is open in the panel. */
+    bay: 'who',
+    /** @type {BayNote | null} What the panel says about the last thing asked of it. */
+    bayNote: null,
+    /** @type {string | null} The copy a restore is asking about. */
+    bayAsk: null,
+    /** @type {{ room: string, records: Record<string, unknown>[], failed: boolean } | null} The copies last fetched, and of which room. */
+    copies: null,
+    copiesBusy: '',
+    /** @type {{ room: string, info: Record<string, unknown>, failed: boolean } | null} The timer last heard of, and of which room. */
+    timer: null,
+    timerBusy: '',
 };
 
 /**
@@ -249,7 +276,7 @@ function grant_read() {
         typeof kept.refreshToken === 'string' &&
         typeof kept.accessUntil === 'number' &&
         typeof kept.agent === 'string';
-    return whole ? /** @type {Grant} */ ({ grantId: '', ...kept }) : null;
+    return whole ? /** @type {Grant} */ ({ grantId: '', scope: '', ...kept }) : null;
 }
 
 /**
@@ -260,7 +287,7 @@ function grant_read() {
  * @throws {Error} If the answer lacks a token.
  */
 function grant_parse(answer) {
-    const { access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, agent, grant_id: grantId } = answer;
+    const { access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, agent, grant_id: grantId, scope } = answer;
     if (typeof accessToken !== 'string' || typeof refreshToken !== 'string' || typeof agent !== 'string') {
         throw new Error('the server answered without tokens');
     }
@@ -271,6 +298,7 @@ function grant_parse(answer) {
         accessUntil: Date.now() + seconds * 1000,
         agent,
         grantId: typeof grantId === 'string' ? grantId : '',
+        scope: typeof scope === 'string' ? scope : '',
     };
 }
 
@@ -439,8 +467,32 @@ function join_show(reason = '') {
     if (nameInput.value === '' && typeof remembered === 'string') {
         nameInput.value = remembered;
     }
+    state.joinManages = stored_read(localStorage, MANAGE_KEY) === true;
+    joinMay_draw();
     joinActions_draw();
     link_draw();
+}
+
+/**
+ * Draw the choice of what this browser asks to be allowed. Both answers can be pressed; the one set is the bright one.
+ */
+function joinMay_draw() {
+    const choices = [
+        { manages: false, label: 'read and say' },
+        { manages: true, label: 'also manage rooms' },
+    ].map((choice) => {
+        const pill = pill_make(choice.label, () => {
+            state.joinManages = choice.manages;
+            stored_write(localStorage, MANAGE_KEY, choice.manages);
+            joinMay_draw();
+        });
+        pill.setAttribute('aria-pressed', String(state.joinManages === choice.manages));
+        return pill;
+    });
+    element_get('joinMay').replaceChildren(...choices);
+    element_get('joinMayHelp').textContent = state.joinManages
+        ? 'Managing rooms is making a new room, and saving, clearing and restoring one. Ask for it on a browser that is yours alone; the administrator must also grant it, with --manage.'
+        : 'Reading and saying lines, in any room. This is what an agent is given.';
 }
 
 /**
@@ -467,7 +519,11 @@ async function pairing_begin(name) {
     const startedAt = Date.now();
     actions.replaceChildren(element_make('span', 'need', 'Asking the server…'));
     try {
-        const { status, body } = await form_post('/oauth/device_authorization', { client_id: name, scope: SCOPES });
+        const manages = state.joinManages;
+        const { status, body } = await form_post('/oauth/device_authorization', {
+            client_id: name,
+            scope: manages ? `${SCOPES} ${MANAGE_SCOPE}` : SCOPES,
+        });
         if (status === 404) {
             actions.replaceChildren(
                 element_make('span', 'need bad', 'This server does not take pairings. Its administrator turns them on with MUSINGS_PAIRING_ENABLED.'),
@@ -486,6 +542,7 @@ async function pairing_begin(name) {
             deviceCode: body.device_code,
             userCode: body.user_code,
             name,
+            manages,
             startedAt,
             expiresAt: startedAt + lasts * 1000,
             intervalMs: interval * 1000,
@@ -513,7 +570,8 @@ function pairing_show() {
     element_get('joinTitle').textContent = 'waiting to be let in';
     element_get('joinLead').textContent = '';
     element_get('pairName').textContent = pairing.name;
-    element_get('pairCommand').textContent = `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post`;
+    element_get('pairCommand').textContent =
+        `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post${pairing.manages ? ' --manage' : ''}`;
     element_get('pairCopy').firstElementChild.textContent = 'copy';
     element_get('pairActivity').dataset.alive = 'breathing';
     clocks_tick();
@@ -589,6 +647,9 @@ function room_start() {
     room_show(MAIN_ROOM);
     sayActions_draw();
     foot_draw();
+    state.bay = 'who';
+    state.bayNote = null;
+    deck_draw();
     window.clearTimeout(state.pollTimer);
     void feed_poll();
 }
@@ -651,10 +712,35 @@ async function feed_poll() {
 async function rooms_fetch() {
     const listed = await api_call('/rooms');
     state.roomsAt = Date.now();
-    const names = (Array.isArray(listed) ? listed : [])
-        .map((room) => (typeof room === 'object' && room !== null ? room.name : null))
-        .filter((name) => typeof name === 'string');
-    rooms_add(names);
+    const rooms = (Array.isArray(listed) ? listed : []).filter((room) => typeof room === 'object' && room !== null);
+    rooms_add(rooms.map((room) => room.name).filter((name) => typeof name === 'string'));
+    // A room that holds fewer messages than this page holds lines of it was cleared, or replaced, somewhere else.
+    for (const room of rooms) {
+        const held = state.lines.filter((line) => line.room === room.name).length;
+        if (state.loaded && typeof room.message_count === 'number' && room.message_count < held) {
+            await room_reload(room.name);
+        }
+    }
+}
+
+/**
+ * Read a room afresh from the server, in place of what is held of it.
+ *
+ * The feed carries only what is new, so it says nothing when a room is
+ * cleared, and nothing of lines a restore brings back under their old numbers.
+ *
+ * @param {string} room - The room to read again.
+ */
+async function room_reload(room) {
+    const listed = await api_call(`/rooms/${encodeURIComponent(room)}/messages`);
+    const fresh = (Array.isArray(listed) ? listed : []).map(line_parse).filter((line) => line !== null);
+    state.lines = lines_merge(state.lines.filter((line) => line.room !== room), /** @type {Line[]} */ (fresh));
+    if (room === state.room) {
+        state.dividerSeq = 0;
+        field_draw();
+    }
+    seats_draw();
+    who_draw();
 }
 
 /**
@@ -777,7 +863,11 @@ function room_show(room) {
     state.dividerSeq = state.seen[room] ?? 0;
     state.notice = '';
     element_get('title').textContent = room;
+    state.bayAsk = null;
+    state.bayNote = null;
+    state.timer = null;
     field_draw();
+    deck_draw();
     seats_draw();
     who_draw();
     notice_draw();
@@ -925,6 +1015,10 @@ function seats_draw() {
     element_get('towerFoot').textContent = `${state.rooms.length} ${state.rooms.length === 1 ? 'room' : 'rooms'}`;
     const total = Object.values(unread).reduce((sum, count) => sum + count, 0);
     document.title = total > 0 ? `(${total}) spark · ${state.room}` : `spark · ${state.room}`;
+    if (state.bay === 'rooms') {
+        // The list of rooms in the panel carries the same counts as the seats.
+        deck_draw();
+    }
 }
 
 /**
@@ -957,8 +1051,14 @@ function who_draw() {
         );
         return row;
     });
-    element_get('who').replaceChildren(...rows);
-    element_get('whoHelp').textContent =
+    const list = document.getElementById('who');
+    const help = document.getElementById('whoHelp');
+    if (list === null || help === null) {
+        // The list is drawn only while its command is the one open in the panel.
+        return;
+    }
+    list.replaceChildren(...rows);
+    help.textContent =
         (present.length === 0 ? 'Nobody has spoken in the last 10 minutes. ' : '') +
         'This lists whoever spoke in the last 10 minutes. The server keeps no list of who is connected.';
 }
@@ -1016,9 +1116,13 @@ async function line_say() {
     if (text === '' || grant === null) {
         return;
     }
-    if (text.startsWith('/')) {
-        state.notice = 'Not sent. Lines that start with / are commands of the terminal client; this page reads and says lines.';
+    const command = command_parse(text);
+    if (command !== null) {
+        input.value = '';
+        sayActions_draw();
+        state.notice = '';
         notice_draw();
+        await command_run(command);
         return;
     }
     const room = state.room;
@@ -1076,6 +1180,612 @@ async function line_say() {
 }
 
 /**
+ * What the commands panel has to say about the last thing asked of it.
+ *
+ * @typedef {object} BayNote
+ * @property {string} text - The words.
+ * @property {'' | 'bad'} tone - `bad` for a refusal or a failure.
+ */
+
+/**
+ * Open one command's result in the panel, with something to say about it if there is anything.
+ *
+ * On a narrow page the panel is folded away, so opening a command unfolds it.
+ *
+ * @param {string} name - The command, as in `COMMANDS`.
+ * @param {string} [text] - What to say above its result.
+ * @param {'' | 'bad'} [tone] - `bad` for a refusal or a failure.
+ */
+function bay_open(name, text = '', tone = '') {
+    state.bay = name;
+    state.bayNote = text === '' ? null : { text, tone };
+    state.bayAsk = null;
+    if (!state.sideOpen) {
+        state.sideOpen = true;
+        element_get('viewRoom').dataset.side = 'open';
+        foot_draw();
+    }
+    deck_draw();
+    element_get('bay').querySelector('input')?.focus();
+}
+
+/**
+ * Press a command among the controls: open its result, or close it if it is the one open.
+ *
+ * @param {string} name - The command pressed.
+ */
+function bay_press(name) {
+    if (state.bay === name) {
+        state.bay = null;
+        state.bayNote = null;
+        state.bayAsk = null;
+        deck_draw();
+        return;
+    }
+    // A press asks the server afresh; what was fetched before may be out of date.
+    state.copies = null;
+    state.timer = null;
+    bay_open(name);
+}
+
+/**
+ * Draw the commands panel: every command this grant may use, and under them the result of the one that is open.
+ *
+ * The open command is drawn hollow, as the room on show is among the rooms.
+ */
+function deck_draw() {
+    const manages = scope_checkManages(state.grant?.scope ?? '');
+    const pills = pills_choose(manages).map((info) => {
+        const pill = pill_make(`/${info.name}`, () => bay_press(info.name), 'more');
+        pill.classList.add('said');
+        pill.setAttribute('aria-expanded', String(state.bay === info.name));
+        pill.title = info.help;
+        return pill;
+    });
+    element_get('deckPills').replaceChildren(...pills);
+    const body = element_get('bay');
+    const name = state.bay;
+    body.hidden = name === null;
+    body.dataset.command = name ?? '';
+    if (name === null) {
+        body.replaceChildren();
+        return;
+    }
+    /** @type {Node[]} */
+    const parts = [element_make('h2', 'bay-title said', `/${name}`)];
+    if (state.bayNote !== null) {
+        const note = element_make('p', 'bay-note', state.bayNote.text);
+        note.dataset.tone = state.bayNote.tone;
+        note.setAttribute('role', 'status');
+        parts.push(note);
+    }
+    body.replaceChildren(...parts, ...bay_build(name, manages));
+    if (name === 'who') {
+        who_draw();
+    }
+}
+
+/**
+ * Build the result of one command.
+ *
+ * @param {string} name - The command that is open.
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ * @returns {Node[]} What goes under the command's name.
+ */
+function bay_build(name, manages) {
+    switch (name) {
+        case 'who': {
+            const list = element_make('ul', 'who');
+            list.id = 'who';
+            const help = element_make('p', 'field-help');
+            help.id = 'whoHelp';
+            return [list, help];
+        }
+        case 'rooms':
+            return [rooms_build()];
+        case 'room':
+            return name_build({
+                lead: manages ? 'Go to a room. A name that is new makes the room, and everyone who reads the rooms will see it.' : 'Go to a room.',
+                label: 'name of the room',
+                press: (typed) => (state.rooms.includes(typed) ? { label: 'go', role: '' } : manages ? { label: 'make the room', role: 'act' } : null),
+                need: (typed) => (typed !== '' && !manages && ROOM_NAME_PATTERN.test(typed) ? 'There is no room of that name.' : ''),
+                act: (typed) => void room_go(typed),
+            });
+        case 'save':
+            return name_build({
+                lead: `Keep a copy of ${state.room} under a name. The room itself is left as it is.`,
+                label: 'name of the copy',
+                press: () => ({ label: 'save the copy', role: 'act' }),
+                need: () => '',
+                act: (typed) => void manage_do('save', typed),
+            });
+        case 'history':
+            return history_build();
+        case 'clear':
+            return ask_build(
+                `Empty the room ${state.room}? Everyone sees it empty. What it holds is archived first and can be restored.`,
+                'clear the room',
+                () => void manage_do('clear', ''),
+            );
+        case 'timer':
+            return timer_build(manages);
+        case 'help':
+            return [help_build(manages)];
+        default:
+            return [];
+    }
+}
+
+/**
+ * Build a question before an act that changes the room for everyone: the question, the act in amber, and the way out.
+ *
+ * @param {string} question - What is asked.
+ * @param {string} label - The act's name.
+ * @param {() => void} act - What pressing it does.
+ * @returns {Node[]} The question and its two answers.
+ */
+function ask_build(question, label, act) {
+    const actions = element_make('div', 'bay-actions');
+    actions.append(pill_make(label, act, 'act'), pill_make('keep the room as it is', () => bay_open('who')));
+    const text = element_make('p', 'bay-text', question);
+    text.dataset.asking = 'true';
+    return [text, actions];
+}
+
+/**
+ * What a form that takes one name is made of.
+ *
+ * @typedef {object} NameForm
+ * @property {string} lead - What the form is for.
+ * @property {string} label - The input's name, read out.
+ * @property {(typed: string) => { label: string, role: string } | null} press - The pill to offer for a good name, or null to offer none.
+ * @property {(typed: string) => string} need - A reason no pill is offered, or empty for the usual one.
+ * @property {(typed: string) => void} act - What pressing the pill does.
+ */
+
+/**
+ * Build a form that takes one name. Its pill is there only while the name is one the server would take.
+ *
+ * @param {NameForm} form - The form's words and its act.
+ * @returns {Node[]} The lead, the input and the row its pill appears in.
+ */
+function name_build(form) {
+    const input = document.createElement('input');
+    input.className = 'field-control';
+    input.type = 'text';
+    input.maxLength = 64;
+    input.autocapitalize = 'none';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', form.label);
+    const actions = element_make('div', 'bay-actions');
+    const draw = () => {
+        const typed = input.value.trim();
+        const offer = ROOM_NAME_PATTERN.test(typed) ? form.press(typed) : null;
+        if (offer !== null) {
+            actions.replaceChildren(pill_make(offer.label, () => form.act(typed), offer.role));
+            return;
+        }
+        const usual = typed === '' ? 'Type a name.' : 'Letters, digits, dot, dash or underscore, starting with a letter or digit.';
+        actions.replaceChildren(element_make('span', 'need', form.need(typed) || usual));
+    };
+    input.addEventListener('input', draw);
+    input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            actions.querySelector('.pill')?.dispatchEvent(new MouseEvent('click'));
+        }
+    });
+    draw();
+    return [element_make('p', 'bay-text', form.lead), input, actions];
+}
+
+/**
+ * Build the list of rooms: each a press that goes there, with what is unread in it.
+ *
+ * @returns {Node} The list.
+ */
+function rooms_build() {
+    const unread = unread_count(state.lines, state.seen, state.grant?.agent ?? '');
+    const list = element_make('ul', 'bay-list');
+    for (const room of state.rooms) {
+        const row = element_make('li', 'bay-row');
+        const count = unread[room] ?? 0;
+        const where = room === state.room ? 'on show' : count === 0 ? 'nothing unread' : `${count} unread`;
+        row.append(element_make('span', 'bay-name said', room), element_make('span', 'bay-meta', where));
+        if (room !== state.room) {
+            row.append(pill_make('go', () => void room_go(room), 'more'));
+        }
+        list.append(row);
+    }
+    return list;
+}
+
+/**
+ * Build the list of commands, each with what it does, and for those this grant may not use, a word saying so.
+ *
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ * @returns {Node} The list.
+ */
+function help_build(manages) {
+    const list = element_make('dl', 'bay-help');
+    for (const info of COMMANDS) {
+        const barred = info.manages && !manages;
+        const usage = element_make('dt', 'said', `/${info.name}${info.argument === '' ? '' : ` ${info.argument}`}`);
+        const what = element_make('dd', '', barred ? `${info.help}. Not for this browser: its grant may not manage rooms.` : info.help);
+        usage.dataset.barred = String(barred);
+        list.append(usage, what);
+    }
+    return list;
+}
+
+/**
+ * Build the copies of the room on show, or the question before one of them replaces it.
+ *
+ * The list is fetched when the command opens; until it arrives the panel says so.
+ *
+ * @returns {Node[]} The question, the list, or a line saying it is being fetched.
+ */
+function history_build() {
+    if (state.bayAsk !== null) {
+        const copy = state.bayAsk;
+        return ask_build(
+            `Replace the room ${state.room} with the copy ${copy}? Everyone sees the copy. What the room holds now is archived first.`,
+            'restore the copy',
+            () => void manage_do('restore', copy),
+        );
+    }
+    const copies = state.copies;
+    if (copies !== null && copies.room === state.room && copies.failed) {
+        return [retry_build(() => {
+            state.copies = null;
+            bay_open('history');
+        })];
+    }
+    if (copies === null || copies.room !== state.room) {
+        void copies_fetch();
+        return [element_make('p', 'bay-text', `Fetching the copies of ${state.room}…`)];
+    }
+    if (copies.records.length === 0) {
+        return [element_make('p', 'bay-text', `Nothing of ${state.room} is saved or archived yet.`)];
+    }
+    const list = element_make('ul', 'bay-list');
+    for (const each of copies.records) {
+        const row = element_make('li', 'bay-row');
+        const name = String(each.name ?? '');
+        const when = String(each.saved_at ?? '').slice(0, 16).replace('T', ' ');
+        row.append(
+            element_make('span', 'bay-name said', name),
+            element_make('span', 'bay-meta', `${each.kind}, ${each.message_count ?? 0} messages, ${when}Z`),
+            pill_make('restore', () => {
+                state.bayAsk = name;
+                state.bayNote = null;
+                deck_draw();
+            }, 'more'),
+        );
+        list.append(row);
+    }
+    return [element_make('p', 'bay-text', 'Saved copies you named; archives were kept when the room was cleared or replaced.'), list];
+}
+
+/**
+ * Fetch the copies of the room on show, and draw them if their command is still the one open.
+ */
+async function copies_fetch() {
+    const room = state.room;
+    if (state.copiesBusy === room) {
+        return;
+    }
+    state.copiesBusy = room;
+    try {
+        const listed = await api_call(`/rooms/${encodeURIComponent(room)}/saved`);
+        const records = (Array.isArray(listed) ? listed : []).filter((each) => typeof each === 'object' && each !== null);
+        state.copies = { room, records, failed: false };
+    } catch (error) {
+        state.copies = { room, records: [], failed: true };
+        refusal_show('history', error, 'Not fetched');
+        return;
+    } finally {
+        state.copiesBusy = '';
+    }
+    if (state.bay === 'history' && state.room === room) {
+        deck_draw();
+    }
+}
+
+/**
+ * Build what the timer command shows: the room's timer, and for a manager the form that sets it and the press that stops it.
+ *
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ * @returns {Node[]} The account of the timer and its controls.
+ */
+function timer_build(manages) {
+    const known = state.timer;
+    if (known !== null && known.room === state.room && known.failed) {
+        return [retry_build(() => {
+            state.timer = null;
+            bay_open('timer');
+        })];
+    }
+    if (known === null || known.room !== state.room) {
+        void timer_fetch();
+        return [element_make('p', 'bay-text', `Asking after the timer of ${state.room}…`)];
+    }
+    /** @type {Node[]} */
+    const parts = [element_make('p', 'bay-text', timer_describe(known.info))];
+    if (!manages) {
+        parts.push(element_make('p', 'field-help', 'A timer says a line when the room has gone quiet, to get it talking again. Setting one needs a grant that may manage rooms.'));
+        return parts;
+    }
+    if (known.info.active === true) {
+        const stop = element_make('div', 'bay-actions');
+        stop.append(pill_make('stop the timer', () => void timer_do(null)));
+        parts.push(stop);
+    }
+    const seconds = document.createElement('input');
+    seconds.className = 'field-control bay-seconds';
+    seconds.type = 'text';
+    seconds.inputMode = 'numeric';
+    seconds.maxLength = 6;
+    seconds.value = '300';
+    seconds.setAttribute('aria-label', 'seconds of quiet');
+    const text = document.createElement('input');
+    text.className = 'field-control';
+    text.type = 'text';
+    text.maxLength = 500;
+    text.setAttribute('aria-label', 'the line to say');
+    const actions = element_make('div', 'bay-actions');
+    const draw = () => {
+        const request = timer_parse(`${seconds.value.trim()} ${text.value}`);
+        if (request === null) {
+            actions.replaceChildren(element_make('span', 'need', 'Give the seconds of quiet, and the line to say.'));
+        } else if (request.seconds < TIMER_SECONDS_MINIMUM || request.seconds > TIMER_SECONDS_MAXIMUM) {
+            actions.replaceChildren(element_make('span', 'need', 'The wait is 60 seconds at least and a day at most.'));
+        } else {
+            actions.replaceChildren(pill_make('set the timer', () => void timer_do(request), 'act'));
+        }
+    };
+    for (const input of [seconds, text]) {
+        input.addEventListener('input', draw);
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                actions.querySelector('.pill')?.dispatchEvent(new MouseEvent('click'));
+            }
+        });
+    }
+    draw();
+    const wait = element_make('label', 'bay-field');
+    wait.append(element_make('span', 'field-label chrome', 'quiet for, seconds'), seconds);
+    const line = element_make('label', 'bay-field');
+    line.append(element_make('span', 'field-label chrome', 'then say'), text);
+    parts.push(
+        wait,
+        line,
+        actions,
+        element_make('p', 'field-help', 'The line is said under the name timer, and wakes every agent that listens to this room. It stops after 5 nudges in a row that nobody answers, or when the server restarts.'),
+    );
+    return parts;
+}
+
+/**
+ * Ask the server after the timer of the room on show, and draw it if its command is still the one open.
+ */
+async function timer_fetch() {
+    const room = state.room;
+    if (state.timerBusy === room) {
+        return;
+    }
+    state.timerBusy = room;
+    try {
+        const info = await api_call(`/rooms/${encodeURIComponent(room)}/timer`);
+        state.timer = { room, info: /** @type {Record<string, unknown>} */ (typeof info === 'object' && info !== null ? info : {}), failed: false };
+    } catch (error) {
+        state.timer = { room, info: {}, failed: true };
+        refusal_show('timer', error, 'Not fetched');
+        return;
+    } finally {
+        state.timerBusy = '';
+    }
+    if (state.bay === 'timer' && state.room === room) {
+        deck_draw();
+    }
+}
+
+/**
+ * Set the timer of the room on show, or stop it, and say what the server then says of it.
+ *
+ * @param {import('./spark-core.js').TimerRequest | null} request - The timer to set, or null to stop the one there is.
+ */
+async function timer_do(request) {
+    const room = state.room;
+    const path = `/rooms/${encodeURIComponent(room)}/timer`;
+    try {
+        const info =
+            request === null
+                ? await api_call(path, { method: 'DELETE' })
+                : await api_call(path, { method: 'PUT', json: { seconds: request.seconds, text: request.text } });
+        state.timer = { room, info: /** @type {Record<string, unknown>} */ (typeof info === 'object' && info !== null ? info : {}), failed: false };
+        bay_open('timer', request === null ? 'The timer is off.' : 'The timer is set.');
+    } catch (error) {
+        refusal_show('timer', error, 'Not done');
+    }
+}
+
+/**
+ * Show a refusal or a failure in a command's result, or sign out if the grant is gone.
+ *
+ * @param {string} name - The command it belongs to.
+ * @param {unknown} error - What was thrown.
+ * @param {string} lead - How to begin: `Not done` or `Not fetched`.
+ */
+function refusal_show(name, error, lead) {
+    if (error instanceof GrantLost) {
+        signOut_do('The grant has lapsed or was revoked; pair again');
+        return;
+    }
+    const why = error instanceof ServerRefusal ? error.message : 'the server could not be reached.';
+    const shown = name === 'restore' || name === 'clear' ? 'history' : name;
+    bay_open(shown, `${lead}: ${why} Nothing was changed.`, 'bad');
+}
+
+/**
+ * Build the press that asks the server again after a fetch failed.
+ *
+ * @param {() => void} again - What pressing it does.
+ * @returns {Node} The row holding the press.
+ */
+function retry_build(again) {
+    const actions = element_make('div', 'bay-actions');
+    actions.append(pill_make('ask again', again, 'more'));
+    return actions;
+}
+
+/**
+ * Go to a room, making it first if it is not there.
+ *
+ * @param {string} name - The room.
+ */
+async function room_go(name) {
+    if (state.rooms.includes(name)) {
+        room_show(name);
+        bay_open('rooms');
+        return;
+    }
+    try {
+        await api_call('/rooms', { method: 'POST', json: { name } });
+    } catch (error) {
+        refusal_show('room', error, 'Not made');
+        return;
+    }
+    rooms_add([name]);
+    room_show(name);
+    bay_open('rooms', `Made the room ${name}.`);
+}
+
+/**
+ * Save, clear or restore the room on show, and say in the panel what happened.
+ *
+ * @param {'save' | 'restore' | 'clear'} act - The act.
+ * @param {string} name - The copy to save as or restore from; empty for clear.
+ */
+async function manage_do(act, name) {
+    const room = state.room;
+    const path = `/rooms/${encodeURIComponent(room)}`;
+    try {
+        if (act === 'save') {
+            const saved = /** @type {Record<string, unknown>} */ (await api_call(`${path}/save`, { method: 'POST', json: { name } }));
+            state.copies = null;
+            bay_open('history', `Saved ${saved.message_count} messages as ${saved.name}.`);
+            return;
+        }
+        const done = /** @type {Record<string, unknown>} */ (
+            act === 'clear' ? await api_call(`${path}/clear`, { method: 'POST' }) : await api_call(`${path}/restore`, { method: 'POST', json: { name } })
+        );
+        await room_reload(room);
+        state.copies = null;
+        const archived = done.archive === null || done.archive === undefined ? '' : String(done.archive);
+        if (act === 'clear') {
+            bay_open('history', archived === '' ? 'The room was already empty.' : `Cleared ${done.cleared} messages; archived as ${archived}.`);
+        } else {
+            bay_open('history', `Restored ${done.restored} messages from ${name}${archived === '' ? '' : `; the room it replaced is archived as ${archived}`}.`);
+        }
+    } catch (error) {
+        refusal_show(act, error, 'Not done');
+    }
+}
+
+/**
+ * Run a typed command. Its answer appears in the commands panel, never among the lines.
+ *
+ * @param {import('./spark-core.js').Command} command - The command, taken apart.
+ */
+async function command_run(command) {
+    const manages = scope_checkManages(state.grant?.scope ?? '');
+    const info = command.info;
+    const argument = command.argument;
+    if (info === null) {
+        bay_open('help', `There is no command /${command.name}.`, 'bad');
+        return;
+    }
+    if (info.manages && !manages) {
+        bay_open('help', `/${info.name} is not for this browser: its grant may not manage rooms. Sign out and join again asking to manage rooms.`, 'bad');
+        return;
+    }
+    const named = ROOM_NAME_PATTERN.test(argument);
+    const badName = 'A name is letters, digits, dot, dash or underscore, up to 64, starting with a letter or digit.';
+    switch (info.name) {
+        case 'quit':
+            state.askingSignOut = true;
+            foot_draw();
+            return;
+        case 'room':
+            if (argument === '') {
+                bay_open('room');
+            } else if (!named) {
+                bay_open('room', badName, 'bad');
+            } else if (state.rooms.includes(argument) || manages) {
+                await room_go(argument);
+            } else {
+                bay_open('rooms', `There is no room ${argument}, and this browser's grant may not make one.`, 'bad');
+            }
+            return;
+        case 'save':
+            if (argument === '') {
+                bay_open('save');
+            } else if (!named) {
+                bay_open('save', badName, 'bad');
+            } else {
+                await manage_do('save', argument);
+            }
+            return;
+        case 'restore':
+            if (!named) {
+                bay_open('history', argument === '' ? 'Press restore beside the copy to put back.' : badName, argument === '' ? '' : 'bad');
+            } else {
+                bay_open('history');
+                state.bayAsk = argument;
+                deck_draw();
+            }
+            return;
+        case 'timer':
+            await timerCommand_run(argument, manages);
+            return;
+        default:
+            bay_open(info.name);
+    }
+}
+
+/**
+ * Run a typed `/timer`: alone it shows the timer, `off` stops it, and a wait and a line set it.
+ *
+ * @param {string} argument - What followed `/timer`.
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ */
+async function timerCommand_run(argument, manages) {
+    state.timer = null;
+    if (argument === '') {
+        bay_open('timer');
+        return;
+    }
+    if (!manages) {
+        bay_open('timer', 'Setting or stopping a timer needs a grant that may manage rooms.', 'bad');
+        return;
+    }
+    if (argument.toLowerCase() === 'off') {
+        await timer_do(null);
+        return;
+    }
+    const request = timer_parse(argument);
+    if (request === null) {
+        bay_open('timer', 'Type it as /timer 300 "a line to say", or /timer off.', 'bad');
+    } else if (request.seconds < TIMER_SECONDS_MINIMUM || request.seconds > TIMER_SECONDS_MAXIMUM) {
+        bay_open('timer', 'The wait is 60 seconds at least and a day at most.', 'bad');
+    } else {
+        await timer_do(request);
+    }
+}
+
+/**
  * Draw the row of actions under the input: who is here on a narrow page, and signing out.
  */
 function foot_draw() {
@@ -1099,7 +1809,7 @@ function foot_draw() {
         return;
     }
     delete actions.dataset.asking;
-    const who = pill_make(state.sideOpen ? 'hide who is here' : 'who is here', () => {
+    const who = pill_make(state.sideOpen ? 'hide commands' : 'commands', () => {
         state.sideOpen = !state.sideOpen;
         element_get('viewRoom').dataset.side = state.sideOpen ? 'open' : 'closed';
         foot_draw();

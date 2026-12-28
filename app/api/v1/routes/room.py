@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.core.security import token_verify
+from app.core.security import message_verify
 from app.models.room import RoomCleared, RoomName, RoomRecord, RoomRestored
 from app.services.message_store import (
     MessageStore,
@@ -50,7 +50,7 @@ from app.services.message_store import (
 # Named here because Starlette renamed its constant for 422 between versions.
 NAME_REFUSED_STATUS: int = 422
 
-router = APIRouter(prefix="/room", dependencies=[Depends(token_verify)])
+router = APIRouter(prefix="/room", dependencies=[Depends(message_verify("rooms:manage"))])
 
 
 def _record_build(entry: RoomEntry) -> RoomRecord:

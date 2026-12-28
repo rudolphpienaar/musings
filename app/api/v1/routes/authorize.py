@@ -47,14 +47,13 @@ from __future__ import annotations
 
 import html
 import re
-from typing import get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.core.config import API_PREFIX, MCP_PATH, settings_get
-from app.models.pairing import ALL_SCOPES, ResourceMetadata, Scope, ServerMetadata
+from app.models.pairing import CONNECTOR_SCOPES, ResourceMetadata, Scope, ServerMetadata
 from app.services import pairing_store
 from app.services.oauth_clients import (
     ClientRegistry,
@@ -244,12 +243,11 @@ def _scopes_parse(scope: str | None) -> frozenset[Scope]:
         SignInRefusal: ``invalid_scope`` for a name that is not a scope.
     """
     if scope is None or not scope.split():
-        return frozenset(ALL_SCOPES)
+        return frozenset(CONNECTOR_SCOPES)
     names: list[str] = scope.split()
-    known: tuple[str, ...] = get_args(Scope)
-    if any(name not in known for name in names):
+    if any(name not in CONNECTOR_SCOPES for name in names):
         raise SignInRefusal("invalid_scope", "scope must be messages:read, messages:post, or both.")
-    return frozenset(name for name in ALL_SCOPES if name in names)
+    return frozenset(name for name in CONNECTOR_SCOPES if name in names)
 
 
 def _signIn_parse(request: Request, client: OAuthClient, redirectUri: str, issuer: str) -> SignIn:

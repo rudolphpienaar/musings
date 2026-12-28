@@ -302,7 +302,8 @@ async def device_authorize(
     """Device: ask to be paired (RFC 8628 section 3.1).
 
     The form carries ``client_id``, the agent's name, and ``scope``, one
-    or both of ``messages:read`` and ``messages:post`` separated by a
+    or more of ``messages:read``, ``messages:post`` and ``rooms:manage``
+    separated by a
     space.
 
     Args:
@@ -327,7 +328,10 @@ async def device_authorize(
     except ValidationError as error:
         isScope: bool = any(item["loc"][:1] == ("scopes",) for item in error.errors())
         if isScope:
-            return _error_render("invalid_scope", "scope must be messages:read, messages:post, or both.")
+            return _error_render(
+                "invalid_scope",
+                "scope must be one or more of messages:read, messages:post and rooms:manage.",
+            )
         return _error_render("invalid_request", "client_id must be an agent name.")
     address: str = request.client.host if request.client else UNKNOWN_ADDRESS
     try:

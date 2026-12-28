@@ -68,7 +68,7 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
@@ -532,7 +532,8 @@ class Room:
         with self.memory.lock:
             try:
                 response = self.client.post(
-                    self.messagesPath, json={"content": f"{SPARK_MARKER}{text}", "author": self.name}
+                    self.messagesPath,
+                    json={"content": f"{SPARK_MARKER}{text}", "author": self.name},
                 )
                 response.raise_for_status()
                 posted: WireMessage = WireMessage.model_validate_json(response.content)
@@ -911,9 +912,15 @@ HELP_TEXT: str = (
     "/history        list saved rooms and archives\n"
     "/restore NAME   bring a saved or archived room back; the current one is archived\n"
     "/clear          empty the room into an archive\n"
+    "/timer          say whether the room has a timer\n"
+    "/timer 300 TEXT say TEXT whenever the room has been quiet for 300 seconds (also 5m, 1h)\n"
+    "/timer off      stop the room's timer\n"
     "/quit           leave (also /exit, Ctrl-D)"
 )
 HTTP_ERROR_FLOOR: int = 400
+TIMER_PATTERN: re.Pattern[str] = re.compile(r"^(\d+)([smh]?)\s+(.+)$", re.DOTALL)
+TIMER_UNIT_SECONDS: dict[str, int] = {"": 1, "s": 1, "m": 60, "h": 3600}
+TIMER_QUOTES: str = "\"'"
 
 
 def _history_call(room: Room, method: str, path: str, name: str | None = None) -> httpx.Response:
@@ -972,7 +979,11 @@ def history_report(room: Room, command: str, name: str | None) -> str:
         return f"saved {saved['message_count']} messages as {saved['name']}"
     if command == "restore":
         restored = _history_call(room, "POST", f"{room.historyPath}/restore", name).json()
-        kept: str = f"; the room it replaced is archived as {restored['archive']}" if restored["archive"] else ""
+        kept: str = (
+            f"; the room it replaced is archived as {restored['archive']}"
+            if restored["archive"]
+            else ""
+        )
         return f"restored {restored['restored']} messages from {name}{kept}"
     if command == "clear":
         cleared = _history_call(room, "POST", f"{room.historyPath}/clear").json()
@@ -987,6 +998,114 @@ def history_report(room: Room, command: str, name: str | None) -> str:
         f"{entry['saved_at'][:16].replace('T', ' ')}Z"
         for entry in entries
     )
+
+
+@dataclass(frozen=True)
+class TimerRequest:
+    """What a typed ``/timer`` asks for.
+
+    Attributes:
+        seconds: Silence, in seconds, before the timer speaks.
+        text: The line it says.
+
+    Example:
+        >>> TimerRequest(300, "keep going").seconds
+        300
+    """
+
+    seconds: int
+    text: str
+
+
+def timerRequest_parse(argument: str) -> TimerRequest | None:
+    """Read what follows ``/timer`` when it sets one.
+
+    Args:
+        argument: The rest of the line: a whole number, with ``s``, ``m``
+            or ``h`` after it if wanted, then the line to say, which may
+            be in quotes.
+
+    Returns:
+        The request, or None if the argument is not of that form.
+
+    Example:
+        >>> timerRequest_parse('300s "keep the conversation going"')
+        TimerRequest(seconds=300, text='keep the conversation going')
+        >>> timerRequest_parse("5m anyone?").seconds
+        300
+        >>> timerRequest_parse("soon") is None
+        True
+    """
+    found: re.Match[str] | None = TIMER_PATTERN.match(argument.strip())
+    if found is None:
+        return None
+    text: str = found.group(3).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in TIMER_QUOTES:
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    return TimerRequest(int(found.group(1)) * TIMER_UNIT_SECONDS[found.group(2)], text)
+
+
+def timer_describe(timer: dict[str, object]) -> str:
+    """Say in a line what a room's timer is, from the server's account of it.
+
+    Args:
+        timer: The answer of a timer route.
+
+    Returns:
+        A sentence for the person.
+
+    Example:
+        >>> timer_describe({"active": False})
+        'this room has no timer'
+    """
+    if not timer.get("active"):
+        return "this room has no timer"
+    return (
+        f"after {timer['seconds']} seconds of quiet the timer says: {timer['text']} "
+        f"(set by {timer['set_by']}; {timer['unanswered']} of {timer['limit']} nudges unanswered)"
+    )
+
+
+def timer_report(room: Room, argument: str) -> str:
+    """Carry out a ``/timer`` command and describe what happened.
+
+    Args:
+        room: The room to act on.
+        argument: What followed ``/timer``: nothing to show the timer,
+            ``off`` to stop it, or seconds and a line to set it.
+
+    Returns:
+        A line to show the person.
+
+    Raises:
+        RoomError: When the server refuses or cannot be reached.
+
+    Example:
+        >>> timer_report(room, "300 keep going")  # doctest: +SKIP
+        'after 300 seconds of quiet the timer says: keep going (set by rudolph; 0 of 5 nudges unanswered)'
+    """
+    path: str = f"/rooms/{room.roomName}/timer"
+    if not argument:
+        return timer_describe(_history_call(room, "GET", path).json())
+    if argument == "off":
+        _history_call(room, "DELETE", path)
+        return "the timer is off"
+    request: TimerRequest | None = timerRequest_parse(argument)
+    if request is None:
+        return 'use /timer 300 "a line to say", /timer off, or /timer alone to see it'
+    try:
+        response: httpx.Response = room.client.put(
+            path, json={"seconds": request.seconds, "text": request.text, "set_by": room.name}
+        )
+    except httpx.HTTPError as error:
+        raise RoomError(str(error) or type(error).__name__) from error
+    if response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
+        raise RoomError("the wait must be 60 seconds to a day, and the line 1 to 500 characters")
+    if response.status_code >= HTTP_ERROR_FLOOR:
+        raise RoomError(f"status {response.status_code}")
+    return timer_describe(response.json())
 
 
 def rooms_report(room: Room) -> str:
@@ -1074,6 +1193,11 @@ def command_run(room: Room, text: str) -> None:
             print(rooms_report(room))
         except RoomError as error:
             print(f"spark: /rooms failed: {error}", file=sys.stderr)
+    elif command == "timer":
+        try:
+            print(timer_report(room, name))
+        except RoomError as error:
+            print(f"spark: /timer failed: {error}", file=sys.stderr)
     elif command in ("save", "restore") and not name:
         print(f"spark: /{command} needs a name, as in /{command} before-the-demo")
     elif command in ("save", "restore", "history", "clear"):
@@ -1367,9 +1491,7 @@ def spark_run(argv: list[str] | None = None) -> None:
         name: str = name_resolve(args.name)
     except ValueError as error:
         parser.error(str(error))
-    room = Room(
-        transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, roomName=args.room
-    )
+    room = Room(transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, roomName=args.room)
     if args.say is not None:
         try:
             room.line_say(args.say)

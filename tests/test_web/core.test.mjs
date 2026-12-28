@@ -130,3 +130,60 @@ test('times and days are written in the reader\'s own zone', () => {
     assert.equal(time_format(at), '07:05');
     assert.equal(day_format(at), 'Sun 27 Dec 2026');
 });
+
+import { COMMANDS, ROOM_NAME_PATTERN, command_parse, pills_choose, scope_checkManages, timer_describe, timer_parse } from '../../app/web/spark-core.js';
+
+test('a line that starts with a slash is a command, and any other is a line to say', () => {
+    assert.equal(command_parse('hello /there'), null);
+    assert.deepEqual(command_parse('  /SAVE  before-the-demo '), {
+        name: 'save', argument: 'before-the-demo', info: COMMANDS.find((each) => each.name === 'save'),
+    });
+    assert.equal(command_parse('/clera').info, null);
+    assert.equal(command_parse('/room').argument, '');
+    assert.equal(command_parse('/').name, '');
+    assert.equal(command_parse('/timer 300s  "keep  going"').argument, '300s  "keep  going"');
+});
+
+test('the commands offered as controls are those this grant may use', () => {
+    assert.deepEqual(pills_choose(false).map((each) => each.name), ['who', 'rooms', 'room', 'timer', 'help']);
+    assert.deepEqual(
+        pills_choose(true).map((each) => each.name),
+        ['who', 'rooms', 'room', 'save', 'history', 'clear', 'timer', 'help'],
+    );
+    assert.equal(new Set(COMMANDS.map((each) => each.name)).size, COMMANDS.length);
+});
+
+test('a grant manages rooms only if the server said so', () => {
+    assert.ok(scope_checkManages('messages:post messages:read rooms:manage'));
+    assert.ok(!scope_checkManages('messages:post messages:read'));
+    assert.ok(!scope_checkManages(''));
+    assert.ok(!scope_checkManages('rooms:managed'));
+});
+
+test('room names are checked as the server checks them', () => {
+    for (const good of ['sketches', 'Before-the-demo', 'a', 'v0.24_x']) {
+        assert.ok(ROOM_NAME_PATTERN.test(good), good);
+    }
+    for (const bad of ['', '-lead', 'two words', 'a/b', 'x'.repeat(65)]) {
+        assert.ok(!ROOM_NAME_PATTERN.test(bad), bad);
+    }
+});
+
+test('a timer is typed as a wait and a line, in seconds, minutes or hours, quoted or not', () => {
+    assert.deepEqual(timer_parse('300s "keep the conversation going"'), { seconds: 300, text: 'keep the conversation going' });
+    assert.deepEqual(timer_parse("5m 'anyone?'"), { seconds: 300, text: 'anyone?' });
+    assert.deepEqual(timer_parse('2h still here'), { seconds: 7200, text: 'still here' });
+    assert.deepEqual(timer_parse('90 say "this" now'), { seconds: 90, text: 'say "this" now' });
+    for (const bad of ['', 'soon', '300', '300s', '300s ""', 'off', '5x hello']) {
+        assert.equal(timer_parse(bad), null, bad);
+    }
+});
+
+test('a timer is described from what the server says of it', () => {
+    assert.equal(timer_describe({ active: false }), 'This room has no timer.');
+    assert.equal(timer_describe(null), 'This room has no timer.');
+    assert.equal(
+        timer_describe({ active: true, seconds: 300, text: 'anyone?', set_by: 'rudolph', unanswered: 1, limit: 5 }),
+        'After 300 seconds of quiet the timer says: anyone? Set by rudolph; 1 of 5 nudges unanswered.',
+    );
+});
