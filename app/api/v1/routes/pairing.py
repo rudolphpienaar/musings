@@ -54,6 +54,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import time
 from urllib.parse import parse_qs, unquote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -73,6 +74,7 @@ from app.models.pairing import (
     PairApproval,
     PairDenial,
     PairGrant,
+    PairPending,
     PairPoll,
     PairRefresh,
     PairRequest,
@@ -649,6 +651,41 @@ def pairing_approve(
         registry.room_create(payload.agent)
         (files.baseDir / USERS_DIR_NAME / payload.agent).mkdir(parents=True, exist_ok=True)
     return PairStatus(status="approved")
+
+
+@router.get("/pairing/pending", response_model=list[PairPending])
+def pending_list(
+    response: Response,
+    store: PairingStore = Depends(pairing_store_get),
+    _token: str = Depends(token_verify),
+) -> list[PairPending]:
+    """Administrator: list the requests waiting for approval.
+
+    Args:
+        response: The response, to forbid caching.
+        store: Pairing store.
+        _token: Verified service token (unused beyond verification).
+
+    Returns:
+        One entry per waiting request, oldest first: who asks, for what,
+        from where, and whether it asked to be a user. Empty when nothing
+        is waiting.
+    """
+    _response_seal(response)
+    now: float = time.time()
+    return [
+        PairPending(
+            userCode=pair.userCode,
+            agent=pair.agent,
+            scopes=sorted(pair.scopes),
+            wantsHome=pair.wantsHome,
+            kind="device" if pair.signIn is None else "connector",
+            address=pair.address,
+            expiresIn=max(0, int(pair.expires - now)),
+            isApproved=pair.approvedScopes is not None,
+        )
+        for pair in store.pending_list()
+    ]
 
 
 @router.get("/pairing/grants", response_model=list[PairGrant])

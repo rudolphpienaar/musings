@@ -168,6 +168,8 @@ try {
     await until('the room', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('.line').length >= 1`);
     report.firstLines = await texts('.line-text');
     report.seats = await texts('.seat-name');
+    await until('the version of the server shown', `/  v\\d+\\.\\d+\\.\\d+$/.test(document.getElementById('serverName').textContent)`);
+    report.serverShown = await js(`document.getElementById('serverName').textContent`);
     report.ownerStyled = await js(`getComputedStyle(document.body).backgroundColor`);
     report.currentSeat = await js(`document.querySelector('.seat[aria-current="page"] .seat-name').textContent`);
     report.whoami = await js(`document.getElementById('whoami').textContent`);

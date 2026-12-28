@@ -1019,6 +1019,24 @@ class PairingStore:
                 self._grants_save()
             return len(doomed)
 
+    def pending_list(self) -> list[PendingPair]:
+        """List the requests still waiting for an answer, for the administrator.
+
+        Returns:
+            The requests that have neither lapsed nor been denied,
+            oldest first. One that is approved stays in the list until
+            its device collects its tokens.
+
+        Example:
+            >>> store = PairingStore()
+            >>> started = store.pairing_start("dot", frozenset({"messages:read"}), "a")
+            >>> [pair.agent for pair in store.pending_list()]
+            ['dot']
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            return [pair for pair in self.pending.values() if not pair.isDenied]
+
     def grants_list(self) -> list[Grant]:
         """List the live grants, for the administrator.
 

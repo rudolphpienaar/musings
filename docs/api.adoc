@@ -376,6 +376,8 @@ JSON body: `user_code`, `agent` and `scopes` (a list). The agent must be the one
 
 With `"home": true` the approval makes the agent a user (see <<users>>): the room and folder of its name are made if they are not there, and the grant is confined to them. A name that cannot be a room's, or that is `main` or `feed`, is a 400 and leaves the request pending. A connector sign-in cannot be approved this way.
 
+`GET /pairing/pending`, with the service token, lists the requests still waiting: for each its `user_code`, `agent`, `scopes`, `kind` (`device` or `connector`), the `address` it came from, `expires_in` seconds, `approved` (true once approved and not yet collected), and `wants_home`, which is true when the device asked to be a user. It is the owner's own view of what is being asked, so an approval need not rest on a command line the asker sent. `musings-pair pending` prints it, with the command that approves each.
+
 `POST /pairing/deny` takes `user_code` alone and answers `{"status": "denied"}`. A polling device then gets `access_denied` from `/oauth/token`, and a waiting browser is sent back to its connector with `error=access_denied`.
 
 [[users]]

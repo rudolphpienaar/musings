@@ -68,7 +68,7 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
@@ -225,7 +225,32 @@ def pins_parse(spec: str) -> tuple[tuple[str, int], ...]:
     return tuple(pins.items())
 
 
-def splash_render(name: str, address: str, palette: Palette | None = None) -> str:
+def serverVersion_fetch(client: httpx.Client) -> str:
+    """Ask the server which version of musings it is running.
+
+    Args:
+        client: A client for the service.
+
+    Returns:
+        The version, as in ``0.31.0``; empty when the server cannot be
+        asked, or is from before it could say.
+
+    Example:
+        >>> serverVersion_fetch(client)  # doctest: +SKIP
+        '0.31.0'
+    """
+    try:
+        response: httpx.Response = client.get("/version")
+        if response.status_code != httpx.codes.OK:
+            return ""
+        return str(response.json()["version"])
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def splash_render(
+    name: str, address: str, palette: Palette | None = None, serverVersion: str = ""
+) -> str:
     """Build the banner spark shows on joining the room.
 
     Spark carries a version of its own, ``__version__`` in this module,
@@ -238,11 +263,14 @@ def splash_render(name: str, address: str, palette: Palette | None = None) -> st
         address: The musings service the room lives on, as a URL.
         palette: Colors; with one the lettering is drawn in the
             participant's own speaker color. None renders plain.
+        serverVersion: The version of musings the service runs, shown
+            after its address; empty when it is not known.
 
     Returns:
         The name in figlet lettering (the ``slant`` font, kept as a
         literal), then one line with spark's version, the participant's
-        name and the service address. No trailing newline.
+        name, the service address and the service's version. No
+        trailing newline.
 
     Example:
         >>> banner = splash_render("rudolph", "https://musings.example.org:8888/api/v1")
@@ -251,12 +279,15 @@ def splash_render(name: str, address: str, palette: Palette | None = None) -> st
         ...     "   on https://musings.example.org:8888/api/v1"
         ... )
         True
+        >>> splash_render("rudolph", "https://x", None, "0.31.0").endswith("on https://x (musings 0.31.0)")
+        True
     """
     art: str = SPLASH_ART.strip("\n")
     if palette is not None:
         color: int = speaker_color(name, palette)
         art = "\n".join(text_color(row, color) for row in art.split("\n"))
-    return f"{art}\n\n  version {__version__}   speaking as {name}   on {address}"
+    server: str = f" (musings {serverVersion})" if serverVersion else ""
+    return f"{art}\n\n  version {__version__}   speaking as {name}   on {address}{server}"
 
 
 def palette_choose(
@@ -1284,7 +1315,8 @@ def conversation_run(
     except RoomError as error:
         print(f"spark: cannot join the room: {error}", file=sys.stderr)
         return 1
-    print(f"\n{splash_render(room.name, str(room.client.base_url), palette)}\n")
+    serverVersion: str = serverVersion_fetch(room.client)
+    print(f"\n{splash_render(room.name, str(room.client.base_url), palette, serverVersion)}\n")
     for line in earlier:
         print(line_render(line, palette=palette, width=width_measure()))
     print("spark: in the room as " + room.name + "; /help lists commands, /quit or Ctrl-D leaves")

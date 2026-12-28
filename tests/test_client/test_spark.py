@@ -997,3 +997,24 @@ def test_the_topic_command_sets_shows_and_clears_a_rooms_topic(
     )
     said = [line.text for line in Room(live_server.client(), "muse").lines_list()]
     assert said == ["rudolph set the topic: plan the harbor demo", "rudolph cleared the topic."]
+
+
+def test_spark_says_which_version_of_musings_the_server_runs(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The banner names the server's version after its address; a server that cannot say leaves it out."""
+    import httpx
+
+    from app import __version__ as serverVersion
+    from client.spark import serverVersion_fetch
+
+    assert serverVersion_fetch(live_server.client()) == serverVersion
+    old = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404)), base_url="http://old")
+    assert serverVersion_fetch(old) == ""
+    down = httpx.Client(base_url="http://127.0.0.1:9")
+    assert serverVersion_fetch(down) == ""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    monkeypatch.setattr("builtins.input", input_script(["/quit"], lambda: time.sleep(0.1)))
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    assert f"(musings {serverVersion})" in capsys.readouterr().out

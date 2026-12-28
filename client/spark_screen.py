@@ -69,6 +69,7 @@ from client.spark import (
     command_run,
     names_recent,
     room_change,
+    serverVersion_fetch,
     speaker_color,
     text_wrap,
 )
@@ -88,6 +89,8 @@ INPUT_HISTORY_KEEP: int = 200
 INPUT_PROMPT: str = "> "
 KEY_WAIT_MILLISECONDS: int = 100
 ROOMS_POLL_SECONDS: float = 10.0
+# The server's version is asked for once in this many looks at the rooms: every five minutes.
+VERSION_EVERY_POLLS: int = 30
 EVERYONE_NAMES: tuple[str, ...] = ("all", "everyone")
 BASIC_COLORS: tuple[int, ...] = (
     curses.COLOR_CYAN,
@@ -829,6 +832,7 @@ class Screen:
         self.seenCounts: dict[str, int] = {}
         self.unread: dict[str, int] = {}
         self.topics: dict[str, str] = {}
+        self.serverVersion: str = ""
         self._events: queue.Queue[_Event] = queue.Queue()
         self._watch: RoomWatch | None = None
         self._stopped: threading.Event = threading.Event()
@@ -966,6 +970,8 @@ class Screen:
         rows: list[Row] = entries_layout(self.entries, width, self.room.name)
         self.offset = offset_limit(len(rows), areaHeight, self.offset)
         address: str = str(self.room.client.base_url)
+        if self.serverVersion:
+            address += f"  musings {self.serverVersion}"
         topic: str = self.topics.get(self.room.roomName, "")
         bar: str = titleBar_render(self.room.roomName, address, width, topic)
         self.text_draw(0, 0, bar, curses.A_REVERSE)
@@ -1059,7 +1065,12 @@ class Screen:
         no such list; the first refusal ends the asking, and the status
         bar then shows no other rooms.
         """
+        polls: int = 0
         while not self._stopped.is_set():
+            # Asked again now and then, so that a server restarted on a new release is shown as it is.
+            if polls % VERSION_EVERY_POLLS == 0:
+                self.serverVersion = serverVersion_fetch(self.room.client) or self.serverVersion
+            polls += 1
             try:
                 listing = _history_call(self.room, "GET", "/rooms").json()
                 counts = tuple(
