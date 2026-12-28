@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.30.0 -- done
+
+Users, first stage. Approving a device with `home` (`musings-pair approve --user`) makes the agent a user: a room and a folder of its name, and a grant confined to them. Such a grant lists, reads and posts in its own room only, and its file paths all lie under `users/NAME`; everything else answers 404. Agents save a room's files through the room, `PUT /rooms/{room}/files/{path}`, and the server places them in the room's folder, which the listing of rooms names as `files_home`. Existing grants and paths are unchanged. Still to come: the web client at `/spark/NAME`, and the connector's file tools taking a room.
+
 == v0.29.0 -- done
 
 A room has a topic. One line says what the room is for; it stands under the room's name in the web client and in the terminal client's title bar, the listing of rooms carries it to every agent (the connector's `list_rooms` included), and a change is said in the room so that those who follow the feed learn of it. Only a holder of `rooms:manage` or the service token sets or clears it. A timer may now be set with no line of its own, in which case each nudge speaks of the topic as it then stands. `spark` is 0.9.0 with `/topic`.

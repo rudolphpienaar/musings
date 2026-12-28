@@ -85,10 +85,13 @@ class RoomInfo(BaseModel):
         messageCount: How many messages it holds now.
         lastAt: When its newest message was posted, or None when empty.
         topic: What the room is for, as its owner set it; empty if unset.
+        filesHome: The folder, under the base directory, that files saved
+            through this room land in: ``users/NAME`` for a user's room,
+            and empty, meaning the shared tree, for any other.
 
     Example:
         >>> RoomInfo(name="main", messageCount=0, lastAt=None).model_dump(by_alias=True)
-        {'name': 'main', 'message_count': 0, 'last_at': None, 'topic': ''}
+        {'name': 'main', 'message_count': 0, 'last_at': None, 'topic': '', 'files_home': ''}
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -97,6 +100,7 @@ class RoomInfo(BaseModel):
     messageCount: int = Field(alias="message_count")
     lastAt: datetime | None = Field(alias="last_at")
     topic: str = ""
+    filesHome: str = Field(default="", alias="files_home")
 
 
 class RoomTopicSet(BaseModel):

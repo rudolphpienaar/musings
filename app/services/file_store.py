@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from app.core.config import USERS_DIR_NAME
 from app.models.file import (
     DirectoryEntry,
     DirectoryListing,
@@ -355,6 +356,27 @@ class FileStore:
         return FileStoredResponse(
             path=storedPath, bytesWritten=bytesWritten, sha256=digest.hexdigest()
         )
+
+    def roomFolder_find(self, room: str) -> str:
+        """Say which folder the files of a room are saved under.
+
+        A user's room has the folder ``users/NAME``, made when the user
+        was; its being there is what makes the room a user's. Any other
+        room saves into the shared tree.
+
+        Args:
+            room: The room's name, already known to be a room's.
+
+        Returns:
+            The folder relative to the base directory, or empty for the
+            shared tree.
+
+        Example:
+            >>> FileStore(Path("/nonexistent")).roomFolder_find("main")
+            ''
+        """
+        folder: Path = self.baseDir / USERS_DIR_NAME / room
+        return f"{USERS_DIR_NAME}/{room}" if room and folder.is_dir() else ""
 
     def entry_locate(self, relativePath: str) -> Path:
         """Locate an existing file or directory under the base directory.

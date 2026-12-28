@@ -13,10 +13,10 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.core.config import settings_get
+from app.core.config import API_PREFIX, settings_get
 from app.models.pairing import Scope
 from app.services.pairing_store import (
     Grant,
@@ -51,7 +51,8 @@ def token_verify(
             detail="Missing bearer token.",
         )
     if not secrets.compare_digest(
-        credentials.credentials.encode("utf-8"), settings.musingsToken.encode("utf-8"),
+        credentials.credentials.encode("utf-8"),
+        settings.musingsToken.encode("utf-8"),
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -81,12 +82,14 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
     """
 
     def grant_resolve(
+        request: Request,
         credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
         store: PairingStore = Depends(pairing_store_get),
     ) -> Grant | None:
         """Check the bearer token against the service token, then the grants.
 
         Args:
+            request: The request, whose path a confined grant is held to.
             credentials: The parsed ``Authorization`` header.
             store: Pairing store.
 
@@ -95,7 +98,9 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
 
         Raises:
             HTTPException: 401 for a missing, unknown or expired token;
-                403 for a paired token without the scope.
+                403 for a paired token without the scope, or for a
+                confined grant that asks to make a room; 404 for a
+                confined grant outside its home.
         """
         if credentials is None or credentials.scheme.lower() != "bearer":
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token.")
@@ -107,10 +112,57 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
         if not settings.pairingEnabled:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid bearer token.")
         try:
-            return store.grant_verify(credentials.credentials, scope)
+            grant: Grant = store.grant_verify(credentials.credentials, scope)
         except ScopeMissingError as error:
             raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
         except TokenInvalidError as error:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
+        if grant.home is not None:
+            # The path as the router matched it, so that no spelling of it is read two ways.
+            home_check(grant.home, request.method, str(request.scope["path"]))
+        return grant
 
     return grant_resolve
+
+
+def home_check(home: str, method: str, path: str) -> None:
+    """Hold a confined grant to its home, whatever route it has reached.
+
+    Every route a grant may use passes through ``message_verify``, so
+    this one check covers them all, and a route added later is closed to
+    a confined grant until it is named here. What is allowed: the list
+    of rooms and the feed, which their routes cut down to the one room;
+    anything under the grant's own room; and the file routes, which take
+    its paths as lying under its own folder.
+
+    Args:
+        home: The user the grant is confined to.
+        method: The request's method.
+        path: The request's path, with the API's prefix.
+
+    Raises:
+        HTTPException: 403 when it asks to make a room; 404 for anything
+            else outside its home, as if it were not there.
+
+    Example:
+        >>> home_check("reza", "GET", "/api/v1/rooms/reza/messages")
+        >>> home_check("reza", "GET", "/api/v1/rooms/main/messages")
+        Traceback (most recent call last):
+        ...
+        fastapi.exceptions.HTTPException: 404: Not found.
+    """
+    parts: list[str] = (
+        path.removeprefix(API_PREFIX).strip("/").split("/") if path.startswith(API_PREFIX) else []
+    )
+    isRooms: bool = parts[:1] == ["rooms"]
+    if isRooms and len(parts) == 1 and method == "GET":
+        return
+    if isRooms and parts[1:] == ["feed"]:
+        return
+    if isRooms and len(parts) >= 3 and parts[1] == home:
+        return
+    if parts[:1] in (["files"], ["save"]):
+        return
+    if isRooms and len(parts) == 1:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This grant may not make rooms.")
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")

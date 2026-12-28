@@ -373,20 +373,22 @@ async def message_post(
 async def rooms_list(
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
-    _grant: Grant = Depends(grant_require("messages:read")),
+    grant: Grant = Depends(grant_require("messages:read")),
+    files: FileStore = Depends(file_store_get),
 ) -> list[RoomInfo]:
     """Connector: list the rooms, as ``GET /rooms`` does.
 
     Args:
         main: The main room's store.
         registry: The other rooms.
-        _grant: Verified grant with the read scope (unused beyond verification).
+        grant: Verified grant with the read scope.
+        files: The file store, to say where each room's files go.
 
     Returns:
-        Each room's name, how many messages it holds and when the
-        newest was posted.
+        Each room's name, how many messages it holds, when the newest
+        was posted, its topic and the folder its files are saved under.
     """
-    return await rooms.rooms_list(main, registry)
+    return await rooms.rooms_list(main, registry, grant, files)
 
 
 @router.get("/feed", response_model=RoomFeed)
@@ -415,7 +417,7 @@ async def feed_read(
     Raises:
         HTTPException: 404 when a named room does not exist.
     """
-    return await rooms.feed_read(after, roomNames, limit, main, registry)
+    return await rooms.feed_read(after, roomNames, limit, main, registry, _grant)
 
 
 @router.get("/files", response_model=None)
