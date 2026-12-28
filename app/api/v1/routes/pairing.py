@@ -59,7 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import ValidationError
 
-from app.core.config import settings_get
+from app.core.config import USERS_DIR_NAME, settings_get
 from app.core.security import token_verify
 from app.models.pairing import (
     REDIRECT_MAX_LENGTH,
@@ -79,6 +79,9 @@ from app.models.pairing import (
     PairTokens,
 )
 from app.services import pairing_store
+from app.services.file_store import FileStore, file_store_get
+from app.services.message_store import MAIN_ROOM_NAME, RoomNameError, name_check
+from app.services.room_registry import RoomRegistry, room_registry_get
 from app.services.oauth_clients import (
     ClientCredentials,
     ClientError,
@@ -287,6 +290,10 @@ def _client_render(client: OAuthClient) -> ClientInfo:
         createdAt=client.createdAt,
     )
 
+
+# The names a user cannot have: the main room's, which is everyone's, and
+# the word that follows ``/rooms/`` in the path of the feed.
+USER_NAMES_RESERVED: frozenset[str] = frozenset({MAIN_ROOM_NAME, "feed"})
 
 router = APIRouter(dependencies=[Depends(pairing_checkIsEnabled)])
 
@@ -535,31 +542,51 @@ def pairing_approve(
     response: Response,
     store: PairingStore = Depends(pairing_store_get),
     _token: str = Depends(token_verify),
+    registry: RoomRegistry = Depends(room_registry_get),
+    files: FileStore = Depends(file_store_get),
 ) -> PairStatus:
     """Administrator: approve the request a device is showing the code for.
+
+    With ``home`` the agent becomes a user: a room and a folder of its
+    own name are made if they are not there, and the grant is confined
+    to them. Approving a second device for the same user gives it the
+    same room and folder.
 
     Args:
         payload: The code, and the agent and scopes being granted.
         response: The response, to forbid caching.
         store: Pairing store.
         _token: Verified service token (unused beyond verification).
+        registry: The rooms, for a user's room.
+        files: The file store, for a user's folder.
 
     Returns:
         ``approved``.
 
     Raises:
         HTTPException: 404 for an unknown or lapsed code, 409 when it was
-            approved already, 400 when the agent or scopes do not fit.
+            approved already, 400 when the agent or scopes do not fit, or
+            the agent's name cannot be a user's.
     """
     _response_seal(response)
+    if payload.home:
+        try:
+            if payload.agent in USER_NAMES_RESERVED:
+                raise RoomNameError(f"No user can be named {payload.agent!r}.")
+            name_check(payload.agent)
+        except RoomNameError as error:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     try:
-        store.pairing_approve(payload.userCode, payload.agent, payload.scopes)
+        store.pairing_approve(payload.userCode, payload.agent, payload.scopes, payload.home)
     except PairingUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     except PairingApprovedError as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     except PairingMismatchError as error:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    if payload.home:
+        registry.room_create(payload.agent)
+        (files.baseDir / USERS_DIR_NAME / payload.agent).mkdir(parents=True, exist_ok=True)
     return PairStatus(status="approved")
 
 
@@ -588,6 +615,7 @@ def grants_list(
             renewableUntil=grant.refreshExpires,
             clientId=grant.clientId,
             resource=grant.resource,
+            home=grant.home,
         )
         for grant in store.grants_list()
     ]

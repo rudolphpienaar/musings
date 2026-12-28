@@ -25,7 +25,7 @@ from pathlib import Path, PurePath
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.core.config import CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME
+from app.core.config import CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME, USERS_DIR_NAME
 from app.core.security import message_verify
 from app.models.file import (
     DirectoryListing,
@@ -49,8 +49,10 @@ from app.services.file_tickets import (
     TicketUnknownError,
     file_tickets_get,
 )
+from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
 from app.services.oauth_clients import CLIENTS_FILE_NAME
 from app.services.pairing_store import GRANTS_FILE_NAME, Grant
+from app.services.room_registry import RoomRegistry, room_registry_get
 
 router = APIRouter()
 
@@ -113,14 +115,91 @@ def entry_checkIsPrivate(relative: PurePath) -> bool:
     return any(parts[0] == name or parts[0].startswith(name + ".") for name in PRIVATE_NAMES)
 
 
-def entry_answer(store: FileStore, filePath: str, isConfined: bool) -> FileResponse | JSONResponse:
+def root_choose(grant: Grant | None) -> str:
+    """Say which folder a caller's file paths are taken as lying under.
+
+    Args:
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        ``users/NAME`` for a grant confined to a user, whose whole view
+        of the files is that folder; empty, the base directory, for
+        anyone else.
+
+    Example:
+        >>> root_choose(None)
+        ''
+    """
+    return "" if grant is None or grant.home is None else f"{USERS_DIR_NAME}/{grant.home}"
+
+
+def rooted_join(store: FileStore, root: str, filePath: str) -> str:
+    """Put a path under a root folder, and make sure it stays there.
+
+    The check is made on the resolved target, so a symbolic link inside
+    the root that points out of it is refused like any other way out.
+
+    Args:
+        store: File store, for its base directory.
+        root: The folder, relative to the base directory; empty for the
+            base itself, in which case the path is returned as given.
+        filePath: The path as the caller gave it, relative to the root.
+
+    Returns:
+        The path relative to the base directory.
+
+    Raises:
+        PathTraversalError: When the path is absolute, has a ``..`` in
+            it, or resolves outside the root.
+
+    Example:
+        >>> rooted_join(FileStore(Path("/nonexistent")), "users/reza", "a/b.txt")
+        'users/reza/a/b.txt'
+    """
+    if not root:
+        return filePath
+    if filePath.startswith("/"):
+        raise PathTraversalError(f"Absolute path rejected: {filePath!r}.")
+    joined: str = f"{root}/{filePath}" if filePath else root
+    # Both are resolved here: the helper checks the base, and gives the path back with links unfollowed.
+    target: Path = relativePath_resolve(store.baseDir, joined).resolve()
+    if not target.is_relative_to(relativePath_resolve(store.baseDir, root).resolve()):
+        raise PathTraversalError(f"Path escapes its folder: {filePath!r}.")
+    return joined
+
+
+def rooted_strip(root: str, path: str) -> str:
+    """Give a path back as the caller under a root spelt it.
+
+    Args:
+        root: The folder the caller's paths lie under; empty for none.
+        path: A path relative to the base directory, inside the root.
+
+    Returns:
+        The path relative to the root; empty for the root itself.
+
+    Example:
+        >>> rooted_strip("users/reza", "users/reza/a/b.txt")
+        'a/b.txt'
+    """
+    if not root:
+        return path
+    return "" if path == root else path.removeprefix(root + "/")
+
+
+def entry_answer(
+    store: FileStore, filePath: str, isConfined: bool, root: str = ""
+) -> FileResponse | JSONResponse:
     """Answer a read of a path: a file's bytes, or a directory's listing.
 
     Args:
         store: File store.
-        filePath: Path relative to the base directory; empty is the base.
+        filePath: Path relative to the root; empty is the root itself.
         isConfined: Whether the reader is kept from the server's own
             state, as every reader but the service token's holder is.
+        root: The folder the path lies under, relative to the base
+            directory; empty for the base. A listing gives its own path
+            relative to this.
 
     Returns:
         The file as a raw byte response, or the directory listing.
@@ -130,7 +209,7 @@ def entry_answer(store: FileStore, filePath: str, isConfined: bool) -> FileRespo
             when nothing exists there, or it is not for this reader.
     """
     try:
-        target: Path = store.entry_locate(filePath)
+        target: Path = store.entry_locate(rooted_join(store, root, filePath))
     except PathTraversalError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except FileNotFoundError as error:
@@ -141,6 +220,7 @@ def entry_answer(store: FileStore, filePath: str, isConfined: bool) -> FileRespo
     if not target.is_dir():
         return FileResponse(target, headers=FILE_HEADERS)
     listing: DirectoryListing = store.directory_list(target)
+    listing = listing.model_copy(update={"path": rooted_strip(root, listing.path)})
     if isConfined:
         listing = listing.model_copy(
             update={
@@ -180,32 +260,38 @@ async def upload_store(
     isConfined: bool,
     saver: Saver | None = None,
     isCreateOnly: bool = False,
+    root: str = "",
 ) -> FileStoredResponse:
     """Store a stream of bytes as a file, replacing what was there.
 
     Args:
         store: File store.
-        filePath: Target path relative to the base directory.
+        filePath: Target path relative to the root.
         chunks: The file's bytes as they arrive.
         isConfined: Whether the writer is kept from the server's own
             state, as every writer but the service token's holder is.
         saver: Who is saving, to be shown in listings.
         isCreateOnly: Refuse if a file is already there.
+        root: The folder the path lies under, relative to the base
+            directory; empty for the base. The stored path is given
+            back relative to this.
 
     Returns:
         The stored path, byte count, and SHA-256 digest.
 
     Raises:
-        HTTPException: 400 when the target would escape the base; 403
-            when a confined writer names a place that is the server's
-            own; 409 when the target is a directory or sits under a
+        HTTPException: 400 when the target would escape the base or its
+            root; 403 when a confined writer names a place that is the
+            server's own; 409 when the target is a directory or sits under a
             file; 412 when ``isCreateOnly`` and a file is there; 413
             when a capped stream runs over its cap.
     """
     try:
+        fullPath: str = rooted_join(store, root, filePath)
         if isConfined:
-            target_checkIsWritable(store, relativePath_resolve(store.baseDir, filePath))
-        return await store.file_write(filePath, chunks, saver, isCreateOnly)
+            target_checkIsWritable(store, relativePath_resolve(store.baseDir, fullPath))
+        stored: FileStoredResponse = await store.file_write(fullPath, chunks, saver, isCreateOnly)
+        return stored.model_copy(update={"path": rooted_strip(root, stored.path)})
     except FileOccupiedError as error:
         raise HTTPException(
             status.HTTP_412_PRECONDITION_FAILED, f"{error} {OCCUPIED_HINT}"
@@ -296,15 +382,18 @@ async def file_save(
             412 when asked not to replace and a file is there.
     """
     try:
+        root: str = root_choose(grant)
+        directory: str = rooted_join(store, root, payload.dir)
         if grant is not None:
-            target_checkIsWritable(store, path_resolve(store.baseDir, payload.dir, payload.file))
-        return store.file_save(
-            payload.dir,
+            target_checkIsWritable(store, path_resolve(store.baseDir, directory, payload.file))
+        saved: FileSaveResponse = store.file_save(
+            directory,
             payload.file,
             payload.content,
             saver_resolve(grant, declared),
             ifNoneMatch == CREATE_ONLY,
         )
+        return saved.model_copy(update={"path": rooted_strip(root, saved.path)})
     except FileOccupiedError as error:
         raise HTTPException(
             status.HTTP_412_PRECONDITION_FAILED, f"{error} {OCCUPIED_HINT}"
@@ -356,6 +445,7 @@ async def file_put(
         grant is not None,
         saver_resolve(grant, declared),
         ifNoneMatch == CREATE_ONLY,
+        root_choose(grant),
     )
 
 
@@ -390,7 +480,109 @@ async def file_get(
         HTTPException: 400 when the path would escape the base; 404
             when nothing exists there, or it is not for this caller.
     """
-    return entry_answer(store, filePath, grant is not None)
+    return entry_answer(store, filePath, grant is not None, root_choose(grant))
+
+
+def roomRoot_find(
+    room: str,
+    store: FileStore = Depends(file_store_get),
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
+) -> str:
+    """Find the folder a room's files are saved under (FastAPI dependency).
+
+    Args:
+        room: The room's name, from the path.
+        store: File store.
+        main: The main room's store.
+        registry: The other rooms.
+
+    Returns:
+        The folder relative to the base directory: ``users/NAME`` for a
+        user's room, empty, the shared tree, for any other.
+
+    Raises:
+        HTTPException: 404 when there is no room of that name.
+    """
+    if room != MAIN_ROOM_NAME and registry.room_get(room) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
+    return store.roomFolder_find(room)
+
+
+@router.put(
+    "/rooms/{room}/files/{filePath:path}",
+    response_model=FileStoredResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def roomFile_put(
+    filePath: str,
+    request: Request,
+    root: str = Depends(roomRoot_find),
+    store: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("files:write")),
+    ifNoneMatch: str | None = Header(default=None, alias="If-None-Match"),
+    declared: str | None = Header(default=None, alias=AGENT_HEADER),
+) -> FileStoredResponse:
+    """Store the request body as a file of a room.
+
+    An agent that serves several rooms does not choose where a room's
+    files go: it saves through the room, and the server puts the file
+    in that room's folder. For a user's room that is the user's own
+    folder, which is all that user sees of the files; for any other
+    room it is the shared tree, as ``PUT /files`` is.
+
+    Args:
+        filePath: Target path relative to the room's folder.
+        request: The incoming request, whose body is the file content.
+        root: The room's folder.
+        store: File store.
+        grant: None for the service token; the grant of a paired agent.
+        ifNoneMatch: ``*`` to refuse if a file is already there.
+        declared: The name a holder of the service token gives itself.
+
+    Returns:
+        The stored path, relative to the room's folder, with the byte
+        count and SHA-256 digest.
+
+    Raises:
+        HTTPException: As ``PUT /files``; and 404 for an unknown room.
+    """
+    return await upload_store(
+        store,
+        filePath,
+        request.stream(),
+        grant is not None,
+        saver_resolve(grant, declared),
+        ifNoneMatch == CREATE_ONLY,
+        root,
+    )
+
+
+@router.get("/rooms/{room}/files", response_model=None)
+@router.get("/rooms/{room}/files/{filePath:path}", response_model=None)
+async def roomFile_get(
+    filePath: str = "",
+    root: str = Depends(roomRoot_find),
+    store: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("files:read")),
+) -> FileResponse | JSONResponse:
+    """Return a file of a room, or a listing when the path is a directory.
+
+    Args:
+        filePath: Path relative to the room's folder; empty lists the
+            folder itself.
+        root: The room's folder.
+        store: File store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The file as a raw byte response, or the directory listing, whose
+        path is relative to the room's folder.
+
+    Raises:
+        HTTPException: As ``GET /files``; and 404 for an unknown room.
+    """
+    return entry_answer(store, filePath, grant is not None, root)
 
 
 @router.put(

@@ -115,6 +115,10 @@ API_PREFIX: str = "/api/v1"
 MCP_PATH: str = "/mcp"
 CONNECTOR_KEY_DIR_NAME: str = "connector"
 ROOMS_DIR_NAME: str = "rooms"
+# A user is a room, a folder and a grant confined to both. The folder is
+# ``users/NAME`` under the base directory, and its being there is the record
+# that the room NAME is a user's.
+USERS_DIR_NAME: str = "users"
 CONNECTOR_KEY_FILE_NAME: str = "key"
 CONNECTOR_KEY_HEADER: str = "X-Musings-Connector-Key"
 

@@ -513,3 +513,20 @@ def test_a_paired_agent_lists_fetches_and_saves_files_once_its_grant_is_widened(
     assert "Cannot read" in capsys.readouterr().err
     printed_tokens = state_load(statePath)
     assert printed_tokens.accessToken not in top
+
+
+def test_approving_with_user_confines_the_device_to_a_room_and_folder_of_its_name(
+    pairing_server, tmp_path: Path, capsys
+) -> None:
+    """musings-pair approve --user makes the agent a user, and grants says so."""
+    statePath = tmp_path / "state" / "dot.json"
+    thread, code = device_pairInThread(statePath, capsys)
+    assert pairing_run(["approve", "--agent", "dot", "--post", "--user", code]) == 0
+    thread.join(10.0)
+    assert not thread.is_alive()
+    capsys.readouterr()
+    assert pairing_run(["grants"]) == 0
+    assert "confined to user dot" in capsys.readouterr().out
+    args = ["--state", str(statePath)]
+    assert pairing_run(["say", *args, "hello from home"]) == 1, "the main room is not this user's"
+    capsys.readouterr()

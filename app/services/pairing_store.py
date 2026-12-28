@@ -174,6 +174,8 @@ class PendingPair:
         signIn: For a connector's browser sign-in, what it asked for;
             None for a device pairing.
         isDenied: Whether the administrator refused the request.
+        isHome: Whether the approval confines the grant to the agent's
+            own room and folder.
     """
 
     userCode: str
@@ -185,6 +187,7 @@ class PendingPair:
     lastPoll: float | None = None
     signIn: SignIn | None = None
     isDenied: bool = False
+    isHome: bool = False
 
 
 @dataclass
@@ -205,6 +208,10 @@ class Grant:
             for a device pairing.
         resource: The resource the tokens are for, or None for a device
             pairing, whose tokens are for the message routes themselves.
+        home: The user this grant is confined to, or None for a grant
+            that sees the whole server. A confined grant reads and posts
+            in the room of that name only, and its files are those under
+            that user's folder.
 
     Example:
         >>> Grant("g1", "dot", ["messages:read"], "a", 1.0, "r", 2.0).agent
@@ -221,6 +228,7 @@ class Grant:
     spentDigest: str | None = None
     clientId: str | None = None
     resource: str | None = None
+    home: str | None = None
 
 
 @dataclass
@@ -348,6 +356,25 @@ def secret_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _grant_record(grant: Grant) -> dict[str, object]:
+    """Put a grant in the form it is written to disk in.
+
+    A grant that is not confined is written without ``home``, as grants
+    were before there were users, so that a server from before then can
+    still read a file that holds none.
+
+    Args:
+        grant: The grant.
+
+    Returns:
+        Its fields by name.
+    """
+    record: dict[str, object] = asdict(grant)
+    if grant.home is None:
+        del record["home"]
+    return record
+
+
 class PairingStore:
     """Pending pairing requests and the grants they turn into.
 
@@ -404,7 +431,7 @@ class PairingStore:
         scratch: Path = self.path.with_suffix(".tmp")
         descriptor: int = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump([asdict(grant) for grant in self.grants.values()], handle)
+            json.dump([_grant_record(grant) for grant in self.grants.values()], handle)
         os.replace(scratch, self.path)
 
     def _stale_prune(self, now: float) -> None:
@@ -505,13 +532,17 @@ class PairingStore:
             )
             return PairStart(deviceCode=deviceCode, userCode=userCode)
 
-    def pairing_approve(self, userCode: str, agent: str, scopes: frozenset[Scope]) -> None:
+    def pairing_approve(
+        self, userCode: str, agent: str, scopes: frozenset[Scope], isHome: bool = False
+    ) -> None:
         """Approve a pending request. The caller has proved it is the administrator.
 
         Args:
             userCode: Verification code the device displayed.
             agent: Agent being let in; must be the one that was asked for.
             scopes: Scopes granted; no more than were asked for.
+            isHome: Confine the grant to the agent's own room and folder.
+                Only a device pairing can be so confined.
 
         Raises:
             PairingUnknownError: When no pending request has that code.
@@ -534,7 +565,10 @@ class PairingStore:
                 raise PairingApprovedError("Pairing already approved.")
             if agent != pair.agent or not scopes.issubset(pair.scopes):
                 raise PairingMismatchError("Agent/scopes do not match the pending request.")
+            if isHome and pair.signIn is not None:
+                raise PairingMismatchError("A connector's sign-in cannot be confined to a user.")
             pair.approvedScopes = scopes
+            pair.isHome = isHome
 
     def pairing_deny(self, userCode: str) -> None:
         """Refuse a pending request. The caller has proved it is the administrator.
@@ -623,6 +657,7 @@ class PairingStore:
             if len(self.grants) >= MAX_GRANTS:
                 raise PairingBusyError("Grant capacity reached; retry later.")
             grant: Grant = self._grant_create(pair.agent, sorted(pair.approvedScopes), None)
+            grant.home = pair.agent if pair.isHome else None
             del self.pending[key]
             tokens: TokenSet = self._tokens_mint(grant, now)
             self._collected[key] = (now + RECOLLECT_SECONDS, tokens)

@@ -127,6 +127,8 @@ class PairApproval(PairRequest):
 
     Attributes:
         userCode: The verification code the device displayed.
+        home: Make the agent a user: give it a room and a folder of its
+            own name, and confine the grant to them.
 
     Example:
         >>> PairApproval(agent="dot", scopes=["messages:read"], user_code="0A1B2C3D4E").userCode
@@ -134,6 +136,7 @@ class PairApproval(PairRequest):
     """
 
     userCode: str = Field(pattern=USER_CODE_PATTERN, alias="user_code")
+    home: bool = False
 
 
 class PairPoll(BaseModel):
@@ -248,6 +251,8 @@ class PairGrant(BaseModel):
             for a paired device.
         resource: The resource the grant's tokens are for, or None for a
             paired device.
+        home: The user the grant is confined to, or None for a grant
+            that sees the whole server.
 
     Example:
         >>> grant = PairGrant(grantId="g1", agent="dot", scopes=["messages:read"], renewableUntil=9.0)
@@ -263,6 +268,7 @@ class PairGrant(BaseModel):
     renewableUntil: float = Field(serialization_alias="renewable_until")
     clientId: str | None = Field(default=None, serialization_alias="client_id")
     resource: str | None = None
+    home: str | None = None
 
 
 class GrantWidening(BaseModel):

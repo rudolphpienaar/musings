@@ -374,7 +374,48 @@ Every answer from the two `/oauth` routes carries `Cache-Control: no-store` and 
 
 JSON body: `user_code`, `agent` and `scopes` (a list). The agent must be the one the request named, and the scopes may be fewer than were asked for but not more. Answers `{"status": "approved"}`. A code that is unknown or lapsed is a 404, one already approved a 409, and an agent or scopes that do not fit a 400. The same route approves a device pairing and a connector sign-in; the code says which.
 
+With `"home": true` the approval makes the agent a user (see <<users>>): the room and folder of its name are made if they are not there, and the grant is confined to them. A name that cannot be a room's, or that is `main` or `feed`, is a 400 and leaves the request pending. A connector sign-in cannot be approved this way.
+
 `POST /pairing/deny` takes `user_code` alone and answers `{"status": "denied"}`. A polling device then gets `access_denied` from `/oauth/token`, and a waiting browser is sent back to its connector with `error=access_denied`.
+
+[[users]]
+== Users
+
+A user is three things that share a name: a room, a folder, and a grant confined to both. It is how a second person takes part on someone else's server without seeing the rest of it. The server belongs to whoever holds the service token; that owner's agents read every room, and a user's room is one more room to them, so a user is served by the owner's agents and brings none of their own. What a user is kept from is everything else: the owner's rooms, the other users, and all files but the user's own.
+
+This sits on what was already there. A scope says what a grant may do; a home says where. Every grant was already kept from the server's own records under the base directory (see <<files>>); a confined grant is kept, further, to one folder of it.
+
+A user is made by approving a device pairing with `"home": true` (`musings-pair approve CODE --agent reza --user`). The approval makes the room `reza` and the folder `users/reza` under `MUSINGS_BASE_DIR` if they are missing. The folder's being there is the record that the room is a user's: there is no other registry. A second device approved the same way gets the same room and folder. `GET /pairing/grants` gives each grant's `home`, null for one that is not confined.
+
+For a confined grant:
+
+* `GET /rooms` lists its room only, and `GET /rooms/feed` reads that room only; asking the feed for any other room is a 404.
+* Every path under `/rooms/{its name}/` works as its scopes allow. With `rooms:manage` it sets its own room's topic and timer, and saves, clears and restores it.
+* Any other room, the main room's paths (`/messages`, `/room/...`) and every other route a grant can reach answer 404, as if they were not there. `POST /rooms` is a 403: a user does not make rooms.
+* The file routes (`GET /files`, `PUT /files/{path}`, `POST /save`) take every path as lying under `users/{its name}`, and give paths back the same way, so the user's folder is the whole of what it sees. A path that leaves the folder, by `..` or through a symbolic link, is a 400.
+
+The check is made in one place, where every grant's token is verified, and it allows by name: a route added later is closed to a confined grant until it is let in there.
+
+=== Saving through a room
+
+An agent that serves several rooms should not choose where a room's files go. It saves through the room, and the server places the file.
+
+[cols="1,3,2,5"]
+|===
+|Method |Path |Scope |What it does
+
+|PUT
+|`/rooms/{room}/files/{path}`
+|`files:write`
+|Store the request body under the room's folder. Headers and refusals are those of `PUT /files/{path}`.
+
+|GET
+|`/rooms/{room}/files[/{path}]`
+|`files:read`
+|A file's bytes, or a listing, from the room's folder.
+|===
+
+A user's room has the folder `users/{room}`; any other room has the shared tree, so there the two routes are `PUT` and `GET /files` under another name, and one rule serves an agent everywhere. Paths in the answers are relative to the room's folder. An unknown room is a 404. The listing of rooms carries each room's folder as `files_home`: `"users/reza"`, or empty for the shared tree.
 
 == Connector sign-in
 
@@ -586,6 +627,7 @@ The connector key is a random value the main server makes at each start and writ
 
 `GET /connector/grant` answers `agent`, `scopes`, `client_id`, `resource` and `expires_at`. `GET /connector/messages` takes `after_id` and `limit` and answers `messages`, `has_more` and `cursor_known`. `POST /connector/messages` takes a JSON body with `content` alone; any other field, `author` included, is a 422.
 
+[[files]]
 == Files
 
 The drop box: files written under `MUSINGS_BASE_DIR` and nowhere else.

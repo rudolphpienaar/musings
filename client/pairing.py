@@ -959,7 +959,14 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         )
         response = client.post(
             "pairing/approve",
-            json={"user_code": arguments.code.upper(), "agent": arguments.agent, "scopes": scopes},
+            json={
+                "user_code": arguments.code.upper(),
+                "agent": arguments.agent,
+                "scopes": scopes,
+                # Sent only when asked for, so that approving against a
+                # server from before there were users still works.
+                **({"home": True} if arguments.user else {}),
+            },
             headers=headers,
         )
         _reply_check(response, "Approving")
@@ -990,9 +997,10 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         for grant in response.json():
             until: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(grant["renewable_until"]))
             via: str = f"  via {grant['client_id']}" if grant.get("client_id") else ""
+            home: str = f"  confined to user {grant['home']}" if grant.get("home") else ""
             print(
                 f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}"
-                f"  until {until}{via}"
+                f"  until {until}{via}{home}"
             )
 
 
@@ -1099,6 +1107,12 @@ def _parser_build() -> argparse.ArgumentParser:
     approve = commands.add_parser("approve", help="admin: approve a verification code")
     approve.add_argument("--agent", required=True, help="the agent being let in")
     approve.add_argument("--post", action="store_true", help="grant posting as well as reading")
+    approve.add_argument(
+        "--user",
+        action="store_true",
+        help="make the agent a user: a room and a folder of its own name, "
+        "and a grant that sees nothing else",
+    )
     approve.add_argument(
         "--manage",
         action="store_true",

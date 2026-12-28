@@ -58,6 +58,7 @@ from app.models.room import (
     RoomTopicSet,
 )
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.file_store import FileStore, file_store_get
 from client.spark import SPARK_MARKER
 from app.services.message_store import (
     MAIN_ROOM_NAME,
@@ -81,11 +82,13 @@ FEED_LIMIT_MAX: int = 500
 router = APIRouter(prefix="/rooms")
 
 
-def _info_build(summary: RoomSummary) -> RoomInfo:
+def _info_build(summary: RoomSummary, files: FileStore | None = None) -> RoomInfo:
     """Turn a room's summary into its wire form.
 
     Args:
         summary: The summary from the registry.
+        files: The file store, to say where the room's files go; None
+            leaves that as the shared tree.
 
     Returns:
         The record a route answers with.
@@ -95,6 +98,7 @@ def _info_build(summary: RoomSummary) -> RoomInfo:
         messageCount=summary.messageCount,
         lastAt=summary.lastAt,
         topic=summary.topic,
+        filesHome="" if files is None else files.roomFolder_find(summary.name),
     )
 
 
@@ -129,45 +133,53 @@ def room_resolve(
     return store
 
 
-@router.get(
-    "", response_model=list[RoomInfo], dependencies=[Depends(message_verify("messages:read"))]
-)
+@router.get("", response_model=list[RoomInfo])
 async def rooms_list(
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
+    grant: Grant | None = Depends(message_verify("messages:read")),
+    files: FileStore = Depends(file_store_get),
 ) -> list[RoomInfo]:
     """List the rooms, the main one first and the rest by name.
 
     Args:
         main: The main room's store.
         registry: The other rooms.
+        grant: None for the service token; the grant of a paired agent.
+            One confined to a user is told of that user's room only.
+        files: The file store, to say where each room's files go.
 
     Returns:
-        Each room's name, how many messages it holds and when the
-        newest was posted.
+        Each room's name, how many messages it holds, when the newest
+        was posted, its topic, and the folder its files are saved under.
 
     Example:
         >>> import asyncio
-        >>> [info.name for info in asyncio.run(rooms_list(MessageStore(), RoomRegistry()))]
+        >>> from pathlib import Path
+        >>> store = FileStore(Path("/nonexistent"))
+        >>> listing = rooms_list(MessageStore(), RoomRegistry(), None, store)
+        >>> [info.name for info in asyncio.run(listing)]
         ['main']
     """
-    summaries: list[RoomSummary] = [await room_summarize(MAIN_ROOM_NAME, main)]
+    home: str | None = None if grant is None else grant.home
+    summaries: list[RoomSummary] = []
+    if home is None:
+        summaries.append(await room_summarize(MAIN_ROOM_NAME, main))
     for name in registry.names_list():
         store: MessageStore | None = registry.room_get(name)
-        if store is not None:
+        if store is not None and home in (None, name):
             summaries.append(await room_summarize(name, store))
-    return [_info_build(summary) for summary in summaries]
+    return [_info_build(summary, files) for summary in summaries]
 
 
-@router.get(
-    "/feed", response_model=RoomFeed, dependencies=[Depends(message_verify("messages:read"))]
-)
+@router.get("/feed", response_model=RoomFeed)
 async def feed_read(
     after: int = Query(default=0, ge=0),
     rooms: str | None = Query(default=None, max_length=1024),
     limit: int = Query(default=FEED_LIMIT_DEFAULT, ge=1, le=FEED_LIMIT_MAX),
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
+    grant: Grant | None = Depends(message_verify("messages:read")),
 ) -> RoomFeed:
     """Read what has been posted since a number, in every room or in some.
 
@@ -190,17 +202,20 @@ async def feed_read(
         limit: The most messages to return.
         main: The main room's store.
         registry: The other rooms.
+        grant: None for the service token; the grant of a paired agent.
+            For one confined to a user, every room is that user's room.
 
     Returns:
         The messages after that number, oldest first, at most ``limit``,
         with the number to send next time and whether more are waiting.
 
     Raises:
-        HTTPException: 404 when a named room does not exist.
+        HTTPException: 404 when a named room does not exist, or is not
+            one this grant may read.
 
     Example:
         >>> import asyncio
-        >>> feed = asyncio.run(feed_read(0, None, 200, MessageStore(), RoomRegistry()))
+        >>> feed = asyncio.run(feed_read(0, None, 200, MessageStore(), RoomRegistry(), None))
         >>> feed.messages, feed.more
         ([], False)
     """
@@ -209,6 +224,10 @@ async def feed_read(
         if rooms is None
         else [name.strip() for name in rooms.split(",") if name.strip()]
     )
+    if grant is not None and grant.home is not None:
+        if rooms is not None and any(name != grant.home for name in names):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such room.")
+        names = [grant.home]
     cursorKnown: bool = after <= main.sequence.last
     floor: int = after if cursorKnown else 0
     waiting: list[Message] = []
@@ -236,6 +255,7 @@ async def room_create(
     response: Response,
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
+    files: FileStore = Depends(file_store_get),
 ) -> RoomInfo:
     """Make a room. Asking for one that exists is not an error.
 
@@ -245,6 +265,7 @@ async def room_create(
             already there and 201 when this call made it.
         main: The main room's store.
         registry: The other rooms.
+        files: The file store, to say where the room's files go.
 
     Returns:
         The room, as a listing shows it.
@@ -254,7 +275,11 @@ async def room_create(
 
     Example:
         >>> import asyncio
-        >>> made = room_create(RoomName(name="sketches"), Response(), MessageStore(), RoomRegistry())
+        >>> from pathlib import Path
+        >>> store = FileStore(Path("/nonexistent"))
+        >>> made = room_create(
+        ...     RoomName(name="sketches"), Response(), MessageStore(), RoomRegistry(), store
+        ... )
         >>> asyncio.run(made).name
         'sketches'
     """
@@ -266,7 +291,7 @@ async def room_create(
         raise HTTPException(history.NAME_REFUSED_STATUS, str(error)) from error
     if not made:
         response.status_code = status.HTTP_200_OK
-    return _info_build(await room_summarize(payload.name, store))
+    return _info_build(await room_summarize(payload.name, store), files)
 
 
 @router.get(
