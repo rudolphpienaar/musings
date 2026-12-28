@@ -18,6 +18,7 @@ Typical usage:
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path, PurePath
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -39,6 +40,12 @@ from app.services.file_store import (
     path_resolve,
     relativePath_resolve,
 )
+from app.services.file_tickets import (
+    FileTicket,
+    FileTickets,
+    TicketUnknownError,
+    file_tickets_get,
+)
 from app.services.oauth_clients import CLIENTS_FILE_NAME
 from app.services.pairing_store import GRANTS_FILE_NAME, Grant
 
@@ -50,6 +57,10 @@ router = APIRouter()
 # reads none of it: these names at the top of the base directory, and any
 # name beside them that begins with one (a file half written), are hidden
 # from it, as is anything whose name begins with a dot.
+# A ticket lets a sandbox with no credential send one file. The cap keeps a
+# leaked or misused ticket from filling the disk.
+TICKET_UPLOAD_MAX_BYTES: int = 256 * 1024 * 1024
+
 PRIVATE_NAMES: tuple[str, ...] = (
     ROOMS_DIR_NAME,
     CONNECTOR_KEY_DIR_NAME,
@@ -88,6 +99,106 @@ def entry_checkIsPrivate(relative: PurePath) -> bool:
     if any(part.startswith(".") for part in parts):
         return True
     return any(parts[0] == name or parts[0].startswith(name + ".") for name in PRIVATE_NAMES)
+
+
+def entry_answer(store: FileStore, filePath: str, isConfined: bool) -> FileResponse | JSONResponse:
+    """Answer a read of a path: a file's bytes, or a directory's listing.
+
+    Args:
+        store: File store.
+        filePath: Path relative to the base directory; empty is the base.
+        isConfined: Whether the reader is kept from the server's own
+            state, as every reader but the service token's holder is.
+
+    Returns:
+        The file as a raw byte response, or the directory listing.
+
+    Raises:
+        HTTPException: 400 when the path would escape the base; 404
+            when nothing exists there, or it is not for this reader.
+    """
+    try:
+        target: Path = store.entry_locate(filePath)
+    except PathTraversalError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    relative: PurePath = PurePath(target.relative_to(store.baseDir.resolve()))
+    if isConfined and entry_checkIsPrivate(relative):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file or directory: {filePath!r}.")
+    if not target.is_dir():
+        return FileResponse(target, headers=FILE_HEADERS)
+    listing: DirectoryListing = store.directory_list(target)
+    if isConfined:
+        listing = listing.model_copy(
+            update={
+                "entries": [
+                    entry
+                    for entry in listing.entries
+                    if not entry_checkIsPrivate(relative / entry.name)
+                ]
+            }
+        )
+    return JSONResponse(listing.model_dump(mode="json"), headers={ENTRY_HEADER: "directory"})
+
+
+async def upload_store(
+    store: FileStore, filePath: str, chunks: AsyncIterator[bytes], isConfined: bool
+) -> FileStoredResponse:
+    """Store a stream of bytes as a file, replacing what was there.
+
+    Args:
+        store: File store.
+        filePath: Target path relative to the base directory.
+        chunks: The file's bytes as they arrive.
+        isConfined: Whether the writer is kept from the server's own
+            state, as every writer but the service token's holder is.
+
+    Returns:
+        The stored path, byte count, and SHA-256 digest.
+
+    Raises:
+        HTTPException: 400 when the target would escape the base; 403
+            when a confined writer names a place that is the server's
+            own; 409 when the target is a directory or sits under a
+            file; 413 when a capped stream runs over its cap.
+    """
+    try:
+        if isConfined:
+            target_checkIsWritable(store, relativePath_resolve(store.baseDir, filePath))
+        return await store.file_write(filePath, chunks)
+    except PathTraversalError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    except FileTargetError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except UploadTooLargeError as error:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(error)) from error
+
+
+class UploadTooLargeError(Exception):
+    """An upload ran over the size allowed to it."""
+
+
+async def chunks_cap(chunks: AsyncIterator[bytes], limit: int) -> AsyncIterator[bytes]:
+    """Pass a stream of bytes through, and stop it if it runs over a limit.
+
+    Args:
+        chunks: The bytes as they arrive.
+        limit: The most bytes to let through.
+
+    Yields:
+        The same chunks, until the limit is passed.
+
+    Raises:
+        UploadTooLargeError: When more than ``limit`` bytes arrive. The
+            file store then discards what it had written.
+    """
+    seen: int = 0
+    async for chunk in chunks:
+        seen += len(chunk)
+        if seen > limit:
+            raise UploadTooLargeError(f"The upload is larger than {limit} bytes.")
+        yield chunk
 
 
 def target_checkIsWritable(store: FileStore, target: Path) -> None:
@@ -175,14 +286,7 @@ async def file_put(
             when a paired agent names a place that is the server's own;
             409 when the target is a directory or sits under a file.
     """
-    try:
-        if grant is not None:
-            target_checkIsWritable(store, relativePath_resolve(store.baseDir, filePath))
-        return await store.file_write(filePath, request.stream())
-    except PathTraversalError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
-    except FileTargetError as error:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    return await upload_store(store, filePath, request.stream(), grant is not None)
 
 
 @router.get("/files", response_model=None)
@@ -216,26 +320,71 @@ async def file_get(
         HTTPException: 400 when the path would escape the base; 404
             when nothing exists there, or it is not for this caller.
     """
+    return entry_answer(store, filePath, grant is not None)
+
+
+@router.put(
+    "/tickets/{ticket}", response_model=FileStoredResponse, status_code=status.HTTP_201_CREATED
+)
+async def ticket_put(
+    ticket: str,
+    request: Request,
+    store: FileStore = Depends(file_store_get),
+    tickets: FileTickets = Depends(file_tickets_get),
+) -> FileStoredResponse:
+    """Store the request body as the file a ticket names. No bearer token is taken.
+
+    The ticket is the whole of the caller's authority: it was issued to
+    a grant with ``files:write`` for one path, and is spent by this
+    request whether or not the upload then succeeds.
+
+    Args:
+        ticket: The secret a ticket was issued with.
+        request: The incoming request, whose body is the file content.
+        store: File store.
+        tickets: The tickets outstanding.
+
+    Returns:
+        The stored path, byte count, and SHA-256 digest.
+
+    Raises:
+        HTTPException: 404 when the ticket is unknown, used, lapsed or
+            for fetching; otherwise as an upload by a grant, and 413
+            when the body is larger than ``TICKET_UPLOAD_MAX_BYTES``.
+    """
     try:
-        target: Path = store.entry_locate(filePath)
-    except PathTraversalError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-    relative: PurePath = PurePath(target.relative_to(store.baseDir.resolve()))
-    if grant is not None and entry_checkIsPrivate(relative):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file or directory: {filePath!r}.")
-    if not target.is_dir():
-        return FileResponse(target, headers=FILE_HEADERS)
-    listing: DirectoryListing = store.directory_list(target)
-    if grant is not None:
-        listing = listing.model_copy(
-            update={
-                "entries": [
-                    entry
-                    for entry in listing.entries
-                    if not entry_checkIsPrivate(relative / entry.name)
-                ]
-            }
-        )
-    return JSONResponse(listing.model_dump(mode="json"), headers={ENTRY_HEADER: "directory"})
+        held: FileTicket = tickets.ticket_redeem(ticket, "PUT")
+    except TicketUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    capped: AsyncIterator[bytes] = chunks_cap(request.stream(), TICKET_UPLOAD_MAX_BYTES)
+    return await upload_store(store, held.path, capped, True)
+
+
+@router.get("/tickets/{ticket}", response_model=None)
+async def ticket_get(
+    ticket: str,
+    store: FileStore = Depends(file_store_get),
+    tickets: FileTickets = Depends(file_tickets_get),
+) -> FileResponse:
+    """Return the bytes of the file a ticket names. No bearer token is taken.
+
+    Args:
+        ticket: The secret a ticket was issued with.
+        store: File store.
+        tickets: The tickets outstanding.
+
+    Returns:
+        The file as a raw byte response.
+
+    Raises:
+        HTTPException: 404 when the ticket is unknown, used, lapsed or
+            for sending, or the path is no longer a file a grant may read.
+    """
+    try:
+        held: FileTicket = tickets.ticket_redeem(ticket, "GET")
+    except TicketUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    answer: FileResponse | JSONResponse = entry_answer(store, held.path, True)
+    if not isinstance(answer, FileResponse):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {held.path!r}.")
+    return answer

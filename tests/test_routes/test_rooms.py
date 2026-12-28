@@ -264,13 +264,13 @@ def test_managing_rooms_is_granted_only_when_asked_for_and_approved(
 def test_a_connector_is_not_offered_the_scope_that_manages_rooms(
     test_client: TestClient, monkeypatch
 ) -> None:
-    """What a connector's sign-in is told of, and may ask for, is as it was."""
+    """A connector's sign-in is told of the room and file scopes, and never of managing rooms."""
     from app.models.pairing import ALL_SCOPES, CONNECTOR_SCOPES, ServerMetadata
 
-    assert CONNECTOR_SCOPES == ("messages:read", "messages:post")
-    assert set(ALL_SCOPES) - set(CONNECTOR_SCOPES) == {"rooms:manage", "files:read", "files:write"}
+    assert CONNECTOR_SCOPES == ("messages:read", "messages:post", "files:read", "files:write")
+    assert set(ALL_SCOPES) - set(CONNECTOR_SCOPES) == {"rooms:manage"}
     told = ServerMetadata.model_fields["scopesSupported"].default
-    assert told == ["messages:read", "messages:post"]
+    assert told == ["messages:read", "messages:post", "files:read", "files:write"]
 
 
 def test_rooms_need_a_credential(test_client: TestClient, auth_headers) -> None:
