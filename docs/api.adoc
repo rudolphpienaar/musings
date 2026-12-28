@@ -326,7 +326,7 @@ Errors have status 400.
 |The administrator refused the pairing.
 
 |`expired_token`
-|The pairing lapsed unapproved, was already collected, or never existed. Start again.
+|The pairing lapsed unapproved, was collected more than a minute ago, or never existed. Start again. Within a minute of the first collection the same device code is answered with the same tokens, unless they have been renewed since, so that an answer lost on its way can be asked for again.
 
 |`invalid_grant`
 |The refresh token is unknown, expired, revoked, or was used before.

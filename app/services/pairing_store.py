@@ -80,6 +80,7 @@ PAIR_SECONDS: int = 300
 ACCESS_SECONDS: int = 3600
 REFRESH_SECONDS: int = 30 * 24 * 3600
 INTERVAL_SECONDS: int = 3
+RECOLLECT_SECONDS: float = 60.0
 MAX_PENDING: int = 64
 MAX_PENDING_PER_ADDRESS: int = 3
 MAX_GRANTS: int = 256
@@ -290,7 +291,10 @@ class PairStart:
 
 @dataclass(frozen=True)
 class TokenSet:
-    """Raw tokens for one grant, handed out once and never stored.
+    """Raw tokens for one grant, never written to disk.
+
+    A device's first tokens are held in memory for ``RECOLLECT_SECONDS``
+    in case their answer was lost; see ``pairing_redeem``.
 
     Attributes:
         accessToken: Bearer token for the message routes.
@@ -373,6 +377,7 @@ class PairingStore:
         self.grants: dict[str, Grant] = {}
         self.codes: dict[str, AuthorizationCode] = {}
         self._starts: deque[tuple[float, str]] = deque()
+        self._collected: dict[str, tuple[float, TokenSet]] = {}
         self._lock = threading.Lock()
         self._grants_load()
 
@@ -416,6 +421,9 @@ class PairingStore:
         if len(live) != len(self.grants):
             self.grants = live
             self._grants_save()
+        self._collected = {
+            key: kept for key, kept in self._collected.items() if kept[0] > now
+        }
         while self._starts and self._starts[0][0] <= now - RATE_WINDOW_SECONDS:
             self._starts.popleft()
 
@@ -557,7 +565,16 @@ class PairingStore:
             pair.approvedScopes = None
 
     def pairing_redeem(self, deviceCode: str) -> TokenSet | None:
-        """Collect the tokens for an approved request, once.
+        """Collect the tokens for an approved request.
+
+        The request is spent by the first collection. For
+        ``RECOLLECT_SECONDS`` after it, the same device code is answered
+        with the same tokens, as long as they have not been renewed
+        since. An answer can be lost on its way, to a page being
+        reloaded or a link that drops, and a device that never received
+        its tokens would otherwise hold a spent code and an orphan grant.
+        The device code is the device's own secret, so this gives nobody
+        else anything.
 
         Args:
             deviceCode: The secret returned to the device when it started.
@@ -584,6 +601,15 @@ class PairingStore:
             pair: PendingPair | None = self.pending.get(key)
             # A browser sign-in ends in an authorization code, never in
             # tokens handed straight to whoever holds the browser's secret.
+            if pair is None:
+                again: TokenSet | None = self._collected.get(key, (0.0, None))[1]
+                live: Grant | None = None if again is None else self.grants.get(again.grant.grantId)
+                if (
+                    again is not None
+                    and live is not None
+                    and live.refreshDigest == secret_digest(again.refreshToken)
+                ):
+                    return again
             if pair is None or pair.signIn is not None:
                 raise PairingUnknownError("Pairing expired, used, or unknown.")
             if pair.isDenied:
@@ -598,7 +624,9 @@ class PairingStore:
                 raise PairingBusyError("Grant capacity reached; retry later.")
             grant: Grant = self._grant_create(pair.agent, sorted(pair.approvedScopes), None)
             del self.pending[key]
-            return self._tokens_mint(grant, now)
+            tokens: TokenSet = self._tokens_mint(grant, now)
+            self._collected[key] = (now + RECOLLECT_SECONDS, tokens)
+            return tokens
 
     def _grant_create(self, agent: str, scopes: list[str], signIn: SignIn | None) -> Grant:
         """Add a grant with no tokens yet; ``_tokens_mint`` gives it its first.

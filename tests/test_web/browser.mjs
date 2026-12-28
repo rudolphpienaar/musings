@@ -82,6 +82,9 @@ try {
         if (logged?.level === 'error' && logged.text.includes('status of 404') && (logged.url ?? '').includes('/api/v1/files/')) {
             // The journey asks for two files it must be refused; the browser logs each refusal.
             report.refusedFiles = [...(report.refusedFiles ?? []), logged.url.split('/api/v1/files/')[1]];
+        } else if (logged?.level === 'error' && logged.text.includes('status of 400') && (logged.url ?? '').endsWith('/api/v1/oauth/token')) {
+            // "Not approved yet" is a 400 by RFC 8628, and a page that is looked at asks at once.
+            report.askedBeforeApproval = (report.askedBeforeApproval ?? 0) + 1;
         } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
             problems.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`);
         }
@@ -225,10 +228,16 @@ try {
     await js(`${pillNamed('#joinMay', 'browse files')}.click()`);
     report.mayOnceSet = await js(`[...document.querySelectorAll('#joinMay .pill')].map((each) => each.textContent + ':' + each.getAttribute('aria-pressed'))`);
     await until('the pill that joins', `document.querySelector('#joinActions .pill') !== null`);
+    // A page that is not on show has its timers stopped by the browser. Stop them here, so that the only
+    // thing that can carry the page on after the approval is its being looked at again.
+    await js(`window.timeoutKept = window.setTimeout; window.setTimeout = () => 0; true`);
     await click('#joinActions .pill');
     await until('the second code', `!document.getElementById('pairing').hidden && document.getElementById('pairCommand').textContent.includes('--manage')`);
     report.manageCommand = await js(`document.getElementById('pairCommand').textContent`);
     await admin('/pairing/approve', { user_code: report.manageCommand.split(' ')[2], agent: 'rudolph', scopes: ['messages:read', 'messages:post', 'rooms:manage', 'files:read'] });
+    await sleep(1200);
+    report.stalledWhileUnseen = await js(`!document.getElementById('pairing').hidden`);
+    await js(`window.setTimeout = window.timeoutKept; document.dispatchEvent(new Event('visibilitychange')); true`);
     await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 9`);
     report.managerPills = await texts('#deckPills .pill');
     report.openAtFirst = await js(`document.querySelector('#deckPills .pill[aria-expanded="true"]').textContent`);

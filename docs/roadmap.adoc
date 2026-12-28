@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.26.1 -- done
+
+A fix to the web client's wait for approval. A browser slows or stops the timers of a page that is not on show, and the approval is usually given from a terminal while the page is behind it, so the page could sit on "waiting to be let in" after the administrator had approved. The page now asks at once when it is looked at again, gives up a sign-in request that hangs after 15 seconds and asks again, and, when a reload meets the answer so that the page before it collected the code, takes up the grant that page kept. On the server, a device code that has been collected is answered with the same tokens again for a minute, unless they have been renewed since, so an answer lost on its way (to a page being reloaded, or a link that drops) no longer leaves a spent code and an orphan grant.
+
 == v0.26.0 -- done
 
 * Two more scopes for a pairing: `files:read` lets a grant list and read the files agents have saved, and `files:write` lets it save them (`POST /save`, `PUT /files/{path}`). Neither reaches the server's own state in the same directory. So an agent can use the drop box without holding the service token, which is also a shell credential. Not yet offered to a connector, which has no file tools.
