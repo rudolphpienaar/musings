@@ -54,7 +54,7 @@ def test_a_new_room_is_separate_from_the_main_room(test_client: TestClient, auth
     """What is said in one room is not seen in another."""
     made = test_client.post(ROOMS, json={"name": "sketches"}, headers=auth_headers)
     assert made.status_code == 201
-    assert made.json() == {"name": "sketches", "message_count": 0, "last_at": None}
+    assert made.json() == {"name": "sketches", "message_count": 0, "last_at": None, "topic": ""}
     again = test_client.post(ROOMS, json={"name": "sketches"}, headers=auth_headers)
     assert again.status_code == 200
 
@@ -497,3 +497,78 @@ def test_a_log_from_before_numbering_is_numbered_once_and_keeps_its_numbers(
     assert {m.room for m in loaded} == {"sketches"}
     reloaded = asyncio.run(MessageStore(tmp_path, "sketches", Sequence()).message_list())
     assert reloaded == loaded
+
+
+def test_a_room_has_a_topic_that_is_set_announced_listed_and_kept(
+    test_client: TestClient, auth_headers, tmp_path, monkeypatch
+) -> None:
+    """The topic is set by one who manages rooms, said in the room, shown in listings, and survives a clear."""
+    from app.core.config import settings_get
+    from tests.test_routes.test_files import grant_pair
+
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    manager = grant_pair(test_client, auth_headers, ["messages:read", "messages:post", "rooms:manage"])
+    agent = grant_pair(test_client, auth_headers, ["messages:read", "messages:post"])
+    assert test_client.post("/api/v1/rooms", json={"name": "sketches"}, headers=auth_headers).status_code == 201
+    path = "/api/v1/rooms/sketches/topic"
+
+    assert test_client.get(path, headers=agent).json() == {"room": "sketches", "topic": ""}
+    assert test_client.put(path, json={"text": "x"}, headers=agent).status_code == 403
+    assert test_client.delete(path, headers=agent).status_code == 403
+    assert test_client.put(path, json={"text": "x"}).status_code == 401
+
+    put = test_client.put(path, json={"text": "  plan the   harbor demo "}, headers=manager)
+    assert put.status_code == 200 and put.json() == {"room": "sketches", "topic": "plan the harbor demo"}
+    assert test_client.get(path, headers=agent).json()["topic"] == "plan the harbor demo"
+    rooms = {room["name"]: room["topic"] for room in test_client.get("/api/v1/rooms", headers=agent).json()}
+    assert rooms == {"main": "", "sketches": "plan the harbor demo"}
+    lines = test_client.get("/api/v1/rooms/sketches/messages", headers=agent).json()
+    assert [(line["author"], line["content"]) for line in lines] == [
+        ("topic", "[spark] rudolph set the topic: plan the harbor demo")
+    ]
+    feed = test_client.get("/api/v1/rooms/feed?after=0", headers=agent).json()
+    assert feed["messages"][-1]["room"] == "sketches", "those who follow the feed learn of it"
+
+    byToken = test_client.put(path, json={"text": "ship it", "set_by": "muse"}, headers=auth_headers)
+    assert byToken.json()["topic"] == "ship it"
+    last = test_client.get("/api/v1/rooms/sketches/messages", headers=agent).json()[-1]
+    assert last["content"] == "[spark] muse set the topic: ship it"
+
+    for body in ({"text": ""}, {"text": "x" * 301}, {}):
+        assert test_client.put(path, json=body, headers=manager).status_code == 422, body
+    assert test_client.put(path, json={"text": "   "}, headers=manager).status_code == 400
+    assert test_client.get(path, headers=agent).json()["topic"] == "ship it", "a refused change changes nothing"
+    assert test_client.put("/api/v1/rooms/nowhere/topic", json={"text": "x"}, headers=manager).status_code == 404
+
+    assert test_client.post("/api/v1/rooms/sketches/clear", headers=manager).status_code == 200
+    assert test_client.get(path, headers=agent).json()["topic"] == "ship it", "the topic is the room's, not its history's"
+
+    dropped = test_client.delete(path, headers=manager)
+    assert dropped.status_code == 200 and dropped.json()["topic"] == ""
+    said = [line["content"] for line in test_client.get("/api/v1/rooms/sketches/messages", headers=agent).json()]
+    assert said == ["[spark] rudolph cleared the topic."]
+    assert test_client.delete(path, headers=manager).status_code == 200
+    assert len(test_client.get("/api/v1/rooms/sketches/messages", headers=agent).json()) == 1, "clearing nothing says nothing"
+
+
+def test_a_topic_is_read_again_when_the_server_starts(tmp_path) -> None:
+    """The topic is kept beside the room's log."""
+    import asyncio
+
+    from app.services.message_store import MessageStore
+
+    first = MessageStore(tmp_path / "room")
+    assert asyncio.run(first.topic_set("plan the demo")) == "plan the demo"
+    assert MessageStore(tmp_path / "room").topic == "plan the demo"
+    asyncio.run(first.topic_set(""))
+    assert MessageStore(tmp_path / "room").topic == ""
+
+
+def test_the_holder_of_the_service_token_says_who_clears_a_topic(test_client: TestClient, auth_headers) -> None:
+    """A client that holds the service token names its person, as it does when setting a timer."""
+    path = "/api/v1/rooms/main/topic"
+    assert test_client.put(path, json={"text": "x", "set_by": "rudolph"}, headers=auth_headers).status_code == 200
+    assert test_client.delete(path + "?set_by=Not%20A%20Name", headers=auth_headers).status_code == 422
+    assert test_client.delete(path + "?set_by=rudolph", headers=auth_headers).status_code == 200
+    last = test_client.get("/api/v1/rooms/main/messages", headers=auth_headers).json()[-1]
+    assert (last["author"], last["content"]) == ("topic", "[spark] rudolph cleared the topic.")

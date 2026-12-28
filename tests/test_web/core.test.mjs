@@ -145,12 +145,12 @@ test('a line that starts with a slash is a command, and any other is a line to s
 });
 
 test('the commands offered as controls are those this grant may use', () => {
-    assert.deepEqual(pills_choose(false).map((each) => each.name), ['who', 'rooms', 'room', 'timer', 'help']);
+    assert.deepEqual(pills_choose(false).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'help']);
     assert.deepEqual(
         pills_choose(true).map((each) => each.name),
-        ['who', 'rooms', 'room', 'save', 'history', 'clear', 'timer', 'help'],
+        ['who', 'rooms', 'room', 'save', 'history', 'clear', 'topic', 'timer', 'help'],
     );
-    assert.deepEqual(pills_choose(false, true).map((each) => each.name), ['who', 'rooms', 'room', 'timer', 'files', 'help']);
+    assert.deepEqual(pills_choose(false, true).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'files', 'help']);
     assert.equal(new Set(COMMANDS.map((each) => each.name)).size, COMMANDS.length);
 });
 
@@ -175,7 +175,9 @@ test('a timer is typed as a wait and a line, in seconds, minutes or hours, quote
     assert.deepEqual(timer_parse("5m 'anyone?'"), { seconds: 300, text: 'anyone?' });
     assert.deepEqual(timer_parse('2h still here'), { seconds: 7200, text: 'still here' });
     assert.deepEqual(timer_parse('90 say "this" now'), { seconds: 90, text: 'say "this" now' });
-    for (const bad of ['', 'soon', '300', '300s', '300s ""', 'off', '5x hello']) {
+    assert.deepEqual(timer_parse('300'), { seconds: 300, text: '' });
+    assert.deepEqual(timer_parse('5m ""'), { seconds: 300, text: '' });
+    for (const bad of ['', 'soon', 'off', '5x hello', '5x']) {
         assert.equal(timer_parse(bad), null, bad);
     }
 });
@@ -186,6 +188,10 @@ test('a timer is described from what the server says of it', () => {
     assert.equal(
         timer_describe({ active: true, seconds: 300, text: 'anyone?', set_by: 'rudolph', unanswered: 1, limit: 5 }),
         'After 300 seconds of quiet the timer says: anyone? Set by rudolph; 1 of 5 nudges unanswered.',
+    );
+    assert.equal(
+        timer_describe({ active: true, seconds: 60, text: '', set_by: 'rudolph', unanswered: 0, limit: 5 }),
+        "After 60 seconds of quiet the timer speaks of the room's topic. Set by rudolph; 0 of 5 nudges unanswered.",
     );
 });
 

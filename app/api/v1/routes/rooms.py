@@ -44,6 +44,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.api.v1.routes import room as history
 from app.core.security import message_verify
 from app.models.message import Message, MessageCreate
+from app.models.pairing import AGENT_PATTERN
 from app.models.room import (
     RoomCleared,
     RoomFeed,
@@ -53,8 +54,11 @@ from app.models.room import (
     RoomRestored,
     RoomTimerInfo,
     RoomTimerSet,
+    RoomTopic,
+    RoomTopicSet,
 )
 from app.services.doorbell import Doorbell, doorbell_get
+from client.spark import SPARK_MARKER
 from app.services.message_store import (
     MAIN_ROOM_NAME,
     MessageStore,
@@ -87,7 +91,10 @@ def _info_build(summary: RoomSummary) -> RoomInfo:
         The record a route answers with.
     """
     return RoomInfo(
-        name=summary.name, messageCount=summary.messageCount, lastAt=summary.lastAt
+        name=summary.name,
+        messageCount=summary.messageCount,
+        lastAt=summary.lastAt,
+        topic=summary.topic,
     )
 
 
@@ -414,6 +421,125 @@ async def room_clear(store: MessageStore = Depends(room_resolve)) -> RoomCleared
 TIMER_SETTER_DEFAULT: str = "admin"
 
 
+TOPIC_AUTHOR: str = "topic"
+
+
+async def _topic_announce(store: MessageStore, doorbell: Doorbell, said: str) -> None:
+    """Say in a room that its topic changed, so that all who read the room learn of it.
+
+    Args:
+        store: The room's store.
+        doorbell: Rung as for any line.
+        said: The line, without the marker.
+    """
+    line: Message = await store.message_post(
+        MessageCreate(content=SPARK_MARKER + said, author=TOPIC_AUTHOR)
+    )
+    doorbell.message_notice(line)
+
+
+@router.get(
+    "/{room}/topic", response_model=RoomTopic, dependencies=[Depends(message_verify("messages:read"))]
+)
+async def topic_get(room: str, store: MessageStore = Depends(room_resolve)) -> RoomTopic:
+    """Say what a room is for.
+
+    Args:
+        room: The room's name, from the path.
+        store: The room's store.
+
+    Returns:
+        The room's topic; empty if none is set.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(topic_get("main", MessageStore())).topic
+        ''
+    """
+    return RoomTopic(room=room, topic=store.topic)
+
+
+@router.put("/{room}/topic", response_model=RoomTopic)
+async def topic_set(
+    room: str,
+    payload: RoomTopicSet,
+    store: MessageStore = Depends(room_resolve),
+    doorbell: Doorbell = Depends(doorbell_get),
+    grant: Grant | None = Depends(message_verify("rooms:manage")),
+) -> RoomTopic:
+    """Set what a room is for, and say so in the room.
+
+    The topic is one line that stands at the head of the room for
+    whoever arrives, as a channel's topic does in IRC (Oikarinen and
+    Reed, 1993). The change is also said in the room, under the name
+    ``topic``, so those who follow the feed learn of it.
+
+    Args:
+        room: The room's name, from the path.
+        payload: The topic.
+        store: The room's store.
+        doorbell: Rung for the line that announces the change.
+        grant: None for the service token; for a paired agent, its
+            grant, whose agent name is given as the setter.
+
+    Returns:
+        The topic as kept.
+
+    Raises:
+        HTTPException: 400 when the text is empty once trimmed, in which
+            case the topic is left as it was.
+
+    Example:
+        >>> import asyncio
+        >>> body = RoomTopicSet(text="plan the demo")
+        >>> asyncio.run(topic_set("main", body, MessageStore(), Doorbell(), None)).topic
+        'plan the demo'
+    """
+    setter: str = grant.agent if grant is not None else payload.setBy or TIMER_SETTER_DEFAULT
+    if not payload.text.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A topic needs some text.")
+    try:
+        topic: str = await store.topic_set(payload.text)
+    except ValueError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    await _topic_announce(store, doorbell, f"{setter} set the topic: {topic}")
+    return RoomTopic(room=room, topic=topic)
+
+
+@router.delete("/{room}/topic", response_model=RoomTopic)
+async def topic_drop(
+    room: str,
+    store: MessageStore = Depends(room_resolve),
+    doorbell: Doorbell = Depends(doorbell_get),
+    grant: Grant | None = Depends(message_verify("rooms:manage")),
+    setBy: str | None = Query(default=None, alias="set_by", pattern=AGENT_PATTERN),
+) -> RoomTopic:
+    """Clear a room's topic, and say so in the room if it had one.
+
+    Args:
+        room: The room's name, from the path.
+        store: The room's store.
+        doorbell: Rung for the line that announces the change.
+        grant: None for the service token; the grant of a paired agent.
+        setBy: Who is clearing it, for the holder of the service token
+            to say; a paired agent's own name is used whatever is sent.
+
+    Returns:
+        The room with no topic.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(topic_drop("main", MessageStore(), Doorbell(), None, None)).topic
+        ''
+    """
+    had: str = store.topic
+    await store.topic_set("")
+    if had:
+        setter: str = grant.agent if grant is not None else setBy or TIMER_SETTER_DEFAULT
+        await _topic_announce(store, doorbell, f"{setter} cleared the topic.")
+    return RoomTopic(room=room, topic="")
+
+
 def timerInfo_build(room: str, timer: RoomTimer | None) -> RoomTimerInfo:
     """Describe a room's timer for the wire.
 
@@ -446,7 +572,7 @@ def timerInfo_build(room: str, timer: RoomTimer | None) -> RoomTimerInfo:
 async def timer_set(
     room: str,
     payload: RoomTimerSet,
-    _store: MessageStore = Depends(room_resolve),
+    store: MessageStore = Depends(room_resolve),
     timers: RoomTimers = Depends(room_timers_get),
     grant: Grant | None = Depends(message_verify("rooms:manage")),
 ) -> RoomTimerInfo:
@@ -455,11 +581,13 @@ async def timer_set(
     Whenever nobody has spoken in the room for ``seconds``, the server
     says ``text`` there under the name ``timer``. It stops after ``limit``
     nudges in a row that nobody answers, or when the server restarts.
+    With no ``text`` the timer speaks of the room's topic, as it stands
+    when each nudge is given.
 
     Args:
         room: The room's name, from the path.
         payload: The silence, the line and the limit.
-        _store: The room's store; asked for so that an unknown room is a 404.
+        store: The room's store, for its topic; an unknown room is a 404.
         timers: The timers of every room.
         grant: None for the service token; for a paired agent, its
             grant, whose agent name is recorded as the setter.
@@ -467,12 +595,20 @@ async def timer_set(
     Returns:
         The timer now running.
 
+    Raises:
+        HTTPException: 400 when there is no text and the room has no topic.
+
     Example:
         >>> import asyncio
         >>> body = RoomTimerSet(seconds=300, text="anyone?")
         >>> asyncio.run(timer_set("main", body, MessageStore(), RoomTimers(), None)).setBy
         'admin'
     """
+    if not payload.text.strip() and not store.topic:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Give the timer a line to say, or set the room's topic first.",
+        )
     setter: str = grant.agent if grant is not None else payload.setBy or TIMER_SETTER_DEFAULT
     timer: RoomTimer = timers.timer_set(room, payload.seconds, payload.text, setter, payload.limit)
     return timerInfo_build(room, timer)

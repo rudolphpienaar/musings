@@ -179,6 +179,8 @@ class RoomCount:
     Attributes:
         name: The room's name.
         messageCount: How many messages it holds.
+        topic: What the room is for; empty if no topic is set, or the
+            server is from before rooms had topics.
 
     Example:
         >>> RoomCount("sketches", 3).messageCount
@@ -187,6 +189,7 @@ class RoomCount:
 
     name: str
     messageCount: int
+    topic: str = ""
 
 
 @dataclass(frozen=True)
@@ -498,13 +501,17 @@ def unread_count(listing: list[RoomCount], seen: dict[str, int], current: str) -
     }
 
 
-def titleBar_render(roomName: str, address: str, width: int) -> str:
-    """Draw the bar at the top: what this is, which room, and which server.
+def titleBar_render(roomName: str, address: str, width: int, topic: str = "") -> str:
+    """Draw the bar at the top: what this is, which room, its topic, and which server.
+
+    The server's address gives way first when the screen is narrow, and
+    the topic is then cut to what fits.
 
     Args:
         roomName: The room the participant is in.
         address: The server's address.
         width: The columns of the screen.
+        topic: What the room is for; empty for none.
 
     Returns:
         A line exactly ``width`` columns wide.
@@ -512,8 +519,10 @@ def titleBar_render(roomName: str, address: str, width: int) -> str:
     Example:
         >>> titleBar_render("main", "https://musings.example.org", 44)
         ' spark  #main   https://musings.example.org '
+        >>> titleBar_render("main", "https://musings.example.org", 30, "plan the demo")
+        ' spark  #main  plan the demo  '
     """
-    left: str = f" spark  #{roomName} "
+    left: str = f" spark  #{roomName} " + (f" {topic} " if topic else "")
     right: str = f" {address} "
     if text_measure(left) + text_measure(right) > width:
         return text_clip(left, width).ljust(width)
@@ -819,6 +828,7 @@ class Screen:
         self.offset: int = 0
         self.seenCounts: dict[str, int] = {}
         self.unread: dict[str, int] = {}
+        self.topics: dict[str, str] = {}
         self._events: queue.Queue[_Event] = queue.Queue()
         self._watch: RoomWatch | None = None
         self._stopped: threading.Event = threading.Event()
@@ -956,7 +966,9 @@ class Screen:
         rows: list[Row] = entries_layout(self.entries, width, self.room.name)
         self.offset = offset_limit(len(rows), areaHeight, self.offset)
         address: str = str(self.room.client.base_url)
-        self.text_draw(0, 0, titleBar_render(self.room.roomName, address, width), curses.A_REVERSE)
+        topic: str = self.topics.get(self.room.roomName, "")
+        bar: str = titleBar_render(self.room.roomName, address, width, topic)
+        self.text_draw(0, 0, bar, curses.A_REVERSE)
         shown: list[Row] = rows_window(rows, areaHeight, self.offset)
         for index, row in enumerate(shown, start=1 + areaHeight - len(shown)):
             column: int = 0
@@ -1051,7 +1063,10 @@ class Screen:
             try:
                 listing = _history_call(self.room, "GET", "/rooms").json()
                 counts = tuple(
-                    RoomCount(str(each["name"]), int(each["message_count"])) for each in listing
+                    RoomCount(
+                        str(each["name"]), int(each["message_count"]), str(each.get("topic") or "")
+                    )
+                    for each in listing
                 )
             except (RoomError, KeyError, TypeError, ValueError):
                 if not self._roomsKnown:
@@ -1079,6 +1094,7 @@ class Screen:
             if each.name == self.room.roomName:
                 self.seenCounts[each.name] = each.messageCount
         self.unread = unread_count(list(listing), self.seenCounts, self.room.roomName)
+        self.topics = {each.name: each.topic for each in listing}
 
     def room_enter(self, roomName: str, history: int) -> None:
         """Go to another room and show what is already in it.

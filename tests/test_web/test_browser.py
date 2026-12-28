@@ -106,7 +106,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["newRule"] is True
 
     assert "may not manage rooms" in report["commandNotice"]
-    assert report["plainPills"] == ["/who", "/rooms", "/room", "/timer", "/help"]
+    assert report["plainPills"] == ["/who", "/rooms", "/room", "/topic", "/timer", "/help"]
     assert report["plainBarred"] == [
         "/save NAME",
         "/history",
@@ -133,7 +133,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         == f"musings-pair approve {code} --agent rudolph --post --manage --files"
     )
     assert report["managerPills"] == [
-        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/timer", "/files", "/help",
+        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/topic", "/timer", "/files", "/help",
     ]  # fmt: skip
     assert report["openAtFirst"] == "/who"
     assert report["gutterHoldsOnlyRooms"] is True
@@ -151,9 +151,18 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     )
     assert report["timerOff"] == "This room has no timer."
     assert report["timerPillBeforeText"] == 0
-    assert report["managerBarred"] == 0 and report["helpLists"] == 11
+    assert report["topicHiddenBefore"] is True and report["topicHiddenAfter"] is True
+    assert report["topicShown"] == "plan the harbor demo"
+    assert report["timerOfTopic"].startswith("After 120 seconds of quiet the timer speaks of the room's topic.")
+    assert report["topicFormValue"] == "plan the harbor demo"
+    assert report["topicFormPills"] == ["clear the topic"], "nothing to set until the text differs"
+    assert report["managerBarred"] == 0 and report["helpLists"] == 12
     drafts = Room(admin, "x", roomName="drafts").lines_list()
-    assert [each.text for each in drafts] == ["a line worth keeping"]
+    assert [each.text for each in drafts] == [
+        "a line worth keeping",
+        "rudolph set the topic: plan the harbor demo",
+        "rudolph cleared the topic.",
+    ]
     assert all(each.text[:1] != "/" for each in Room(admin, "x").lines_list())
     assert admin.get("/rooms/drafts/timer").json()["active"] is False
     kept = admin.get("/rooms/main/timer").json()

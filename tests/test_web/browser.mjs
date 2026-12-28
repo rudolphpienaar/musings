@@ -252,7 +252,7 @@ try {
     await sleep(1200);
     report.stalledWhileUnseen = await js(`!document.getElementById('pairing').hidden`);
     await js(`window.setTimeout = window.timeoutKept; document.dispatchEvent(new Event('visibilitychange')); true`);
-    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 9`);
+    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 10`);
     report.managerPills = await texts('#deckPills .pill');
     report.openAtFirst = await js(`document.querySelector('#deckPills .pill[aria-expanded="true"]').textContent`);
     report.gutterHoldsOnlyRooms = await js(`document.querySelectorAll('#tower .pill').length === 0`);
@@ -306,6 +306,27 @@ try {
     await command('/timer off');
     await until('the timer off', `${note} === 'The timer is off.'`);
     report.timerOff = await js(`document.querySelector('#bay .bay-text').textContent`);
+
+    // A topic stands under the room's name, is said in the room, and is what a timer with no line speaks of.
+    report.topicHiddenBefore = await js(`document.getElementById('topic').hidden`);
+    await command('/topic plan the   harbor demo');
+    await until('the topic set', `${note} === 'The topic is set.'`);
+    report.topicShown = await js(`document.getElementById('topic').hidden ? '' : document.getElementById('topic').textContent`);
+    await until('the topic said in the room', `${said}.includes('rudolph set the topic: plan the harbor demo')`);
+    await command('/timer 120');
+    await until('the timer of the topic set', `${note} === 'The timer is set.'`);
+    report.timerOfTopic = await js(`document.querySelector('#bay .bay-text').textContent`);
+    await command('/timer off');
+    await until('the timer of the topic off', `${note} === 'The timer is off.'`);
+    await js(`${pillNamed('#deckPills', '/topic')}.click()`);
+    await until('the topic form', `document.querySelector('#bay textarea') !== null`);
+    report.topicFormValue = await js(`document.querySelector('#bay textarea').value`);
+    report.topicFormPills = await js(`[...document.querySelectorAll('#bay .bay-actions .pill')].map((each) => each.textContent)`);
+    await command('/topic off');
+    await until('the topic cleared', `${note} === 'The topic is cleared.'`);
+    report.topicHiddenAfter = await js(`document.getElementById('topic').hidden`);
+    await command('/timer 120');
+    await until('a timer with nothing to say refused', `${note}.startsWith('Give the line to say')`);
 
     await command('/room main');
     await until('main again', `document.getElementById('title').textContent === 'main'`);

@@ -963,3 +963,37 @@ def test_the_timer_command_sets_shows_and_stops_a_rooms_timer(
     assert "/timer failed: the wait must be 60 seconds to a day" in captured.err
     assert "the timer is off" in captured.out
     assert Room(live_server.client(), "muse").lines_list() == []
+
+
+def test_the_topic_command_sets_shows_and_clears_a_rooms_topic(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Typed in spark: /topic sets what the room is for in the typist's name, and a timer may speak of it."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    typed = [
+        "/topic",
+        "/timer 60",
+        "/topic plan the harbor demo",
+        "/topic",
+        "/timer 60",
+        "/timer off",
+        "/topic off",
+        "/topic",
+        "/quit",
+    ]
+    monkeypatch.setattr("builtins.input", input_script(typed, lambda: time.sleep(0.1)))
+    with pytest.raises(SystemExit):
+        spark_run(["--name", "rudolph", "--interval", "0.05"])
+    captured = capsys.readouterr()
+    assert captured.out.count("this room has no topic") == 2
+    assert captured.out.count("the topic is: plan the harbor demo") == 2
+    assert "the topic is cleared" in captured.out
+    assert (
+        "/timer failed: give the timer a line to say, or set the room's topic first" in captured.err
+    )
+    assert (
+        "after 60 seconds of quiet the timer speaks of the room's topic (set by rudolph;"
+        in captured.out
+    )
+    said = [line.text for line in Room(live_server.client(), "muse").lines_list()]
+    assert said == ["rudolph set the topic: plan the harbor demo", "rudolph cleared the topic."]

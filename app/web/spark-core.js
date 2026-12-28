@@ -357,6 +357,12 @@ export const ROOM_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const MANAGE_SCOPE = 'rooms:manage';
 /** The shortest silence a timer may wait for, in seconds; the server's own floor. */
 export const TIMER_SECONDS_MINIMUM = 60;
+
+/** The most characters a room's topic may have; the server's own limit. */
+export const TOPIC_MAXIMUM = 300;
+
+/** The name under which the server says in a room that its topic changed. */
+export const TOPIC_AUTHOR = 'topic';
 /** The longest silence a timer may wait for, in seconds; the server's own ceiling. */
 export const TIMER_SECONDS_MAXIMUM = 86_400;
 /** Seconds in each unit a timer's wait may be typed in. */
@@ -388,7 +394,8 @@ export const COMMANDS = [
     { name: 'history', argument: '', manages: true, files: false, pill: true, help: 'list the copies of this room, saved and archived' },
     { name: 'restore', argument: 'NAME', manages: true, files: false, pill: false, help: 'put a copy in place of this room, archiving it first' },
     { name: 'clear', argument: '', manages: true, files: false, pill: true, help: 'empty this room; what it held is archived first' },
-    { name: 'timer', argument: '300 TEXT | off', manages: false, files: false, pill: true, help: 'say TEXT whenever this room has been quiet that long; a manager sets and stops it' },
+    { name: 'topic', argument: 'TEXT | off', manages: false, files: false, pill: true, help: 'say what this room is for, at its head and to all who read it; a manager sets and clears it' },
+    { name: 'timer', argument: '300 [TEXT] | off', manages: false, files: false, pill: true, help: 'say TEXT, or speak of the topic, whenever this room has been quiet that long; a manager sets and stops it' },
     { name: 'files', argument: 'PATH', manages: false, files: true, pill: true, help: 'browse the files agents have saved on the server, and open one' },
     { name: 'help', argument: '', manages: false, files: false, pill: true, help: 'list these commands' },
     { name: 'quit', argument: '', manages: false, files: false, pill: false, help: 'sign this browser out' },
@@ -469,6 +476,7 @@ export function scope_checkManages(scope) {
 /**
  * Read what follows `/timer` when it sets one: a whole number, with `s`, `m`
  * or `h` after it if wanted, then the line to say, which may be in quotes.
+ * With no line the text is empty, and the timer speaks of the room's topic.
  *
  * @param {string} argument - The rest of the typed line.
  * @returns {TimerRequest | null} The request, or null if the argument is not of that form.
@@ -476,11 +484,12 @@ export function scope_checkManages(scope) {
  * @example
  * ```js
  * timer_parse('300s "keep the conversation going"'); // { seconds: 300, text: 'keep the conversation going' }
+ * timer_parse('300'); // { seconds: 300, text: '' }: the timer speaks of the room's topic
  * timer_parse('soon'); // null
  * ```
  */
 export function timer_parse(argument) {
-    const found = /^(\d+)([smh]?)\s+([\s\S]+)$/.exec(argument.trim());
+    const found = /^(\d+)([smh]?)(?:\s+([\s\S]+))?$/.exec(argument.trim());
     if (found === null) {
         return null;
     }
@@ -490,7 +499,7 @@ export function timer_parse(argument) {
         text = text.slice(1, -1).trim();
     }
     const unit = /** @type {keyof typeof TIMER_UNIT_SECONDS} */ (found[2] ?? '');
-    return text === '' ? null : { seconds: Number(found[1]) * TIMER_UNIT_SECONDS[unit], text };
+    return { seconds: Number(found[1]) * TIMER_UNIT_SECONDS[unit], text };
 }
 
 /**
@@ -508,7 +517,8 @@ export function timer_describe(timer) {
     if (typeof timer !== 'object' || timer === null || timer.active !== true) {
         return 'This room has no timer.';
     }
-    return `After ${timer.seconds} seconds of quiet the timer says: ${timer.text} Set by ${timer.set_by}; ${timer.unanswered} of ${timer.limit} nudges unanswered.`;
+    const says = timer.text === '' ? "speaks of the room's topic." : `says: ${timer.text}`;
+    return `After ${timer.seconds} seconds of quiet the timer ${says} Set by ${timer.set_by}; ${timer.unanswered} of ${timer.limit} nudges unanswered.`;
 }
 
 /** The scope a grant must carry to browse and read the files saved on the server. */

@@ -113,7 +113,7 @@ def test_a_timer_whose_room_is_gone_is_dropped_and_bad_settings_are_refused() ->
     for seconds, text, limit in (
         (59, "x", 1),
         (86_401, "x", 1),
-        (60, "  ", 1),
+        (60, "x" * 501, 1),
         (60, "x", 0),
         (60, "x", 51),
     ):
@@ -147,10 +147,12 @@ def test_the_routes_set_show_and_stop_a_rooms_timer(
 
     for body in (
         {"seconds": 59, "text": "x"},
-        {"seconds": 60, "text": ""},
+        {"seconds": 60, "text": "x" * 501},
         {"seconds": 60, "text": "x", "limit": 51},
     ):
         assert test_client.put(path, json=body, headers=auth_headers).status_code == 422, body
+    untitled = test_client.put(path, json={"seconds": 60, "text": ""}, headers=auth_headers)
+    assert untitled.status_code == 400 and "topic" in untitled.json()["detail"]
     for method in ("GET", "PUT", "DELETE"):
         gone = test_client.request(
             method,
@@ -238,3 +240,20 @@ def test_the_running_server_says_the_line_without_being_asked(tmp_path, monkeypa
     assert rt.ROOM_TIMERS.timers == {}, (
         "each stopped at its limit, and the one with no room was dropped"
     )
+
+
+def test_a_timer_with_no_line_speaks_of_the_topic_as_it_stands(test_client, auth_headers) -> None:
+    """Set with no text in a room that has a topic, a timer nudges with the topic of the moment."""
+    from app.services.room_timers import RoomTimer
+
+    assert test_client.put("/api/v1/rooms/main/topic", json={"text": "the demo"}, headers=auth_headers).status_code == 200
+    made = test_client.put("/api/v1/rooms/main/timer", json={"seconds": 60}, headers=auth_headers)
+    assert made.status_code == 200 and made.json()["text"] == ""
+
+    timer = RoomTimer("main", 60, "", "rudolph", 5, START)
+    assert timer.nudge_render("the demo") == (
+        "The topic is: the demo. Where does it stand? (timer set by rudolph; nudge 1 of 5)"
+    )
+    assert timer.nudge_render("ship it").startswith("The topic is: ship it.")
+    assert timer.nudge_render("").startswith("The room has gone quiet.")
+    assert RoomTimer("main", 60, "anyone?", "rudolph", 5, START).nudge_render("the demo").startswith("anyone?")

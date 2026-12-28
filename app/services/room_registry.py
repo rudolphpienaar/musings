@@ -64,6 +64,7 @@ class RoomSummary:
         name: The room's name.
         messageCount: How many messages it holds now.
         lastAt: When its newest message was posted, or None when empty.
+        topic: What the room is for, as its owner set it; empty if unset.
 
     Example:
         >>> RoomSummary("sketches", 0, None).name
@@ -73,6 +74,7 @@ class RoomSummary:
     name: str
     messageCount: int
     lastAt: datetime | None
+    topic: str = ""
 
 
 async def room_summarize(name: str, store: MessageStore) -> RoomSummary:
@@ -91,7 +93,9 @@ async def room_summarize(name: str, store: MessageStore) -> RoomSummary:
         0
     """
     messages = await store.message_list()
-    return RoomSummary(name, len(messages), messages[-1].createdAt if messages else None)
+    return RoomSummary(
+        name, len(messages), messages[-1].createdAt if messages else None, store.topic
+    )
 
 
 class RoomRegistry:
