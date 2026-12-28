@@ -38,7 +38,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Scope = Literal["messages:read", "messages:post", "rooms:manage"]
+Scope = Literal["messages:read", "messages:post", "rooms:manage", "files:read", "files:write"]
 
 AGENT_PATTERN: str = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 USER_CODE_PATTERN: str = r"^[0-9A-F]{10}$"
@@ -47,10 +47,17 @@ SECRET_MAX_LENGTH: int = 128
 REDIRECT_MAX_LENGTH: int = 512
 REDIRECT_MAX_COUNT: int = 5
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
-ALL_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post", "rooms:manage")
+ALL_SCOPES: tuple[Scope, ...] = (
+    "messages:read",
+    "messages:post",
+    "rooms:manage",
+    "files:read",
+    "files:write",
+)
 # What a connector's sign-in may carry. A connector has no tool that manages
-# a room, so the scope that lets a grant do so is not offered to one, and a
-# connector that asks for every scope it is told of asks for no more than before.
+# a room or reads a file, so the scopes that let a grant do so are not offered
+# to one, and a connector that asks for every scope it is told of asks for no
+# more than before.
 CONNECTOR_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
 
 
@@ -94,7 +101,7 @@ class PairRequest(BaseModel):
     Attributes:
         agent: Author name the device will post under once approved.
         scopes: What it asks to do: read messages, post them, manage
-            rooms, or any of these together.
+            rooms, read files, write files, or any of these together.
 
     Example:
         >>> PairRequest(agent="dot", scopes=["messages:read"]).agent
@@ -251,6 +258,22 @@ class PairGrant(BaseModel):
     renewableUntil: float = Field(serialization_alias="renewable_until")
     clientId: str | None = Field(default=None, serialization_alias="client_id")
     resource: str | None = None
+
+
+class GrantWidening(BaseModel):
+    """Scopes the administrator adds to a grant that already exists.
+
+    Attributes:
+        add: The scopes to add; those the grant already has are no error.
+
+    Example:
+        >>> GrantWidening(add=["files:read", "files:write"]).add == {"files:read", "files:write"}
+        True
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    add: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES))
 
 
 class PairStatus(BaseModel):

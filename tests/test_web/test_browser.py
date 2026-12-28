@@ -16,6 +16,32 @@ from tests.conftest import TEST_TOKEN, LiveServer
 DRIVER = Path(__file__).resolve().parent / "browser.mjs"
 BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
 
+STORYBOARD = '# Harbor\n\n<b>not bold</b> <img src=x onerror="window.planted=1">\n'
+
+
+def png_build(width: int, height: int) -> bytes:
+    """Build a small black PNG, so that the browser has a real picture to decode."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        """Frame one PNG chunk with its length and checksum."""
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    rows = (b"\0" + b"\0" * width) * height
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+PNG_TWO_BY_ONE = png_build(2, 1)
+
 
 def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -33,6 +59,13 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     admin.post(
         "/messages", json={"author": "agy", "content": "a job result, not a line of the room"}
     )
+
+    (tmp_path / "harbor" / "out").mkdir(parents=True)
+    (tmp_path / "harbor" / "storyboard.md").write_text(STORYBOARD, encoding="utf-8")
+    (tmp_path / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
+    (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
+    (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "connector").mkdir(exist_ok=True)
 
     origin = live_server.url.removesuffix("/api/v1")
     ran = subprocess.run(
@@ -69,7 +102,13 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
 
     assert "may not manage rooms" in report["commandNotice"]
     assert report["plainPills"] == ["/who", "/rooms", "/room", "/timer", "/help"]
-    assert report["plainBarred"] == ["/save NAME", "/history", "/restore NAME", "/clear"]
+    assert report["plainBarred"] == [
+        "/save NAME",
+        "/history",
+        "/restore NAME",
+        "/clear",
+        "/files PATH",
+    ]
     assert report["linesAreOnlySpeech"] is True, "a command's answer is never among the lines"
     assert report["whoOpen"].startswith("/who:") and report["whoOpen"] != "/who:0"
     assert report["whoClosedByItsOwnPill"] is True
@@ -81,11 +120,15 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["signOutAsks"] is True
     assert report["grantKept"] is None and report["nameRemembered"] == "rudolph"
 
-    assert report["mayAtFirst"] == ["read and say:true", "also manage rooms:false"]
+    assert report["mayAtFirst"] == ["manage rooms:false", "browse files:false"]
+    assert report["mayOnceSet"] == ["manage rooms:true", "browse files:true"]
     code = report["manageCommand"].split(" ")[2]
-    assert report["manageCommand"] == f"musings-pair approve {code} --agent rudolph --post --manage"
+    assert (
+        report["manageCommand"]
+        == f"musings-pair approve {code} --agent rudolph --post --manage --files"
+    )
     assert report["managerPills"] == [
-        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/timer", "/help",
+        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/timer", "/files", "/help",
     ]  # fmt: skip
     assert report["openAtFirst"] == "/who"
     assert report["gutterHoldsOnlyRooms"] is True
@@ -103,7 +146,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     )
     assert report["timerOff"] == "This room has no timer."
     assert report["timerPillBeforeText"] == 0
-    assert report["managerBarred"] == 0 and report["helpLists"] == 10
+    assert report["managerBarred"] == 0 and report["helpLists"] == 11
     drafts = Room(admin, "x", roomName="drafts").lines_list()
     assert [each.text for each in drafts] == ["a line worth keeping"]
     assert all(each.text[:1] != "/" for each in Room(admin, "x").lines_list())
@@ -115,3 +158,25 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         "still there?",
         "rudolph",
     )
+
+    assert "harbor" in report["treeAtTop"] and "harbor/" in report["paneAtTop"]
+    assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(report["treeAtTop"])
+    assert report["linesHiddenWhileBrowsing"] is True and report["filesPillIsOpen"] == "true"
+    assert [each for each in report["treeWithBranch"] if each.startswith("harbor")] == [
+        "harbor",
+        "harbor/out",
+        "harbor/storyboard.md",
+    ], "an open branch shows its folders, then its files"
+    assert report["twistOpensWithoutSelecting"] is True and report["treeBranchShut"] is True
+    assert report["paneOfFolder"] == ["out/", "storyboard.md"]
+    assert report["trail"] == "files/harbor"
+    assert report["textShown"] == STORYBOARD and report["fileIsCurrentInTree"] == "harbor/storyboard.md"
+    assert report["markupIsNotRun"] is True
+    assert report["escapeGoesBack"] is True and report["backPillGoesBack"] is True
+    assert report["pictureFrom"] == "blob:"
+    assert report["trailToPicture"] == "files/harbor/out/scene 1.png"
+    assert report["filmMeta"] == "3.0 MB"
+    assert report["overflowWithFile"] == 0
+    assert report["narrowShowsOneColumn"] is True and report["narrowTurnsToTree"] is True
+    assert report["stateIsNotInTheTree"] is True and report["filesPillClosesIt"] is True
+    assert report["refusedFiles"] == ["pairing-grants.json", "rooms"]

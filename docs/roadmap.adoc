@@ -181,6 +181,13 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.26.0 -- done
+
+* Two more scopes for a pairing: `files:read` lets a grant list and read the files agents have saved, and `files:write` lets it save them (`POST /save`, `PUT /files/{path}`). Neither reaches the server's own state in the same directory. So an agent can use the drop box without holding the service token, which is also a shell credential. Not yet offered to a connector, which has no file tools.
+* `POST /pairing/grants/{grantId}/scopes` and `musings-pair grant ID --add SCOPE...` add scopes to a grant that already exists, so agents already paired need not pair again. `musings-pair ls`, `get` and `put` work a grant's file scopes.
+* The web client browses those files: `/files` opens a browser in the middle of the page in place of the lines, a tree with branches that open and close beside the selection, which is a folder's contents or a file, a picture as a picture and text as text. Other kinds are fetched only on download.
+* The answers of `GET /files` say whether they are a file or a directory in `X-Musings-Entry`.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

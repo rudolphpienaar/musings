@@ -892,6 +892,35 @@ class PairingStore:
             del self.grants[grantId]
             self._grants_save()
 
+    def grant_widen(self, grantId: str, scopes: frozenset[Scope]) -> Grant:
+        """Add scopes to a grant; its tokens carry them from the next request on.
+
+        Args:
+            grantId: The grant's public handle.
+            scopes: The scopes to add. Those it already has change nothing.
+
+        Returns:
+            The grant as it now stands.
+
+        Raises:
+            PairingUnknownError: When there is no such grant.
+
+        Example:
+            >>> try:
+            ...     PairingStore().grant_widen("missing", frozenset({"files:read"}))
+            ... except PairingUnknownError as error:
+            ...     print(error)
+            Grant not found.
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            if grantId not in self.grants:
+                raise PairingUnknownError("Grant not found.")
+            grant: Grant = self.grants[grantId]
+            grant.scopes = sorted(set(grant.scopes) | set(scopes))
+            self._grants_save()
+            return grant
+
     def grants_revokeByClient(self, clientId: str) -> int:
         """Revoke every grant given to one registered client.
 

@@ -26,6 +26,7 @@
 
 import {
     COMMANDS,
+    FILES_SCOPE,
     MAIN_ROOM,
     MANAGE_SCOPE,
     NAME_PATTERN,
@@ -42,8 +43,14 @@ import {
     mention_checkHas,
     names_listRecent,
     nickHue_choose,
+    bytes_format,
+    crumbs_build,
+    filePath_encode,
+    file_classify,
+    path_clean,
     pills_choose,
     scope_checkManages,
+    scope_checkReadsFiles,
     time_format,
     timer_describe,
     timer_parse,
@@ -64,6 +71,7 @@ const RENEW_LOCK = 'musings-spark-renew';
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const SCOPES = 'messages:read messages:post';
 const MANAGE_KEY = 'musings.spark.manage';
+const FILES_KEY = 'musings.spark.files';
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -100,6 +108,7 @@ const SLOW_DOWN_MS = 5000;
  * @property {string} userCode - The code the administrator approves.
  * @property {string} name - The name asked for.
  * @property {boolean} manages - Whether managing rooms was asked for as well.
+ * @property {boolean} files - Whether reading files was asked for as well.
  * @property {number} startedAt - When it was asked for.
  * @property {number} expiresAt - When the code lapses.
  * @property {number} intervalMs - Least time between two polls.
@@ -158,6 +167,12 @@ const state = {
     notice: '',
     /** Whether the sign-in form asks for managing rooms as well. */
     joinManages: false,
+    /** Whether the sign-in form asks for reading files as well. */
+    joinFiles: false,
+    /** @type {Browser} The file browser, and what it has learned of the tree. */
+    browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree' },
+    /** @type {Viewed | null} The file on show beside the tree. */
+    viewing: null,
     /** @type {string | null} The command whose result is open in the panel. */
     bay: 'who',
     /** @type {BayNote | null} What the panel says about the last thing asked of it. */
@@ -371,7 +386,7 @@ async function grant_renew() {
  * Make a request to the server with the grant, renewing it when it is due or refused.
  *
  * @param {string} path - The route under the API prefix.
- * @param {{method?: string, json?: unknown}} [options] - The method, and a body to send as JSON.
+ * @param {{method?: string, json?: unknown, raw?: boolean}} [options] - The method, a body to send as JSON, and `raw` to be given the answer itself and not its JSON.
  * @returns {Promise<unknown>} The JSON body of the answer.
  * @throws {GrantLost} If the grant can no longer be used.
  * @throws {ServerRefusal} If the server answers with an error.
@@ -415,6 +430,9 @@ async function api_call(path, options = {}) {
                 // The status alone is the detail.
             }
             throw new ServerRefusal(response.status, detail);
+        }
+        if (options.raw === true) {
+            return response;
         }
         return response.status === 204 ? null : response.json();
     }
@@ -468,31 +486,38 @@ function join_show(reason = '') {
         nameInput.value = remembered;
     }
     state.joinManages = stored_read(localStorage, MANAGE_KEY) === true;
+    state.joinFiles = stored_read(localStorage, FILES_KEY) === true;
     joinMay_draw();
     joinActions_draw();
     link_draw();
 }
 
 /**
- * Draw the choice of what this browser asks to be allowed. Both answers can be pressed; the one set is the bright one.
+ * Draw what this browser asks to be allowed beyond reading and saying lines. Each is a press that sets it or
+ * unsets it; the ones set are bright and the others dim, so none is ever a dead control.
  */
 function joinMay_draw() {
     const choices = [
-        { manages: false, label: 'read and say' },
-        { manages: true, label: 'also manage rooms' },
+        { key: MANAGE_KEY, label: 'manage rooms', isSet: state.joinManages, set: (/** @type {boolean} */ on) => { state.joinManages = on; } },
+        { key: FILES_KEY, label: 'browse files', isSet: state.joinFiles, set: (/** @type {boolean} */ on) => { state.joinFiles = on; } },
     ].map((choice) => {
         const pill = pill_make(choice.label, () => {
-            state.joinManages = choice.manages;
-            stored_write(localStorage, MANAGE_KEY, choice.manages);
+            choice.set(!choice.isSet);
+            stored_write(localStorage, choice.key, !choice.isSet);
             joinMay_draw();
         });
-        pill.setAttribute('aria-pressed', String(state.joinManages === choice.manages));
+        pill.setAttribute('aria-pressed', String(choice.isSet));
         return pill;
     });
     element_get('joinMay').replaceChildren(...choices);
-    element_get('joinMayHelp').textContent = state.joinManages
-        ? 'Managing rooms is making a new room, and saving, clearing and restoring one. Ask for it on a browser that is yours alone; the administrator must also grant it, with --manage.'
-        : 'Reading and saying lines, in any room. This is what an agent is given.';
+    const asked = [
+        state.joinManages ? 'Managing rooms is making a new room, and saving, clearing and restoring one, and setting its timer.' : '',
+        state.joinFiles ? 'Browsing files is looking through what agents have saved on the server and opening it; nothing can be changed.' : '',
+    ].filter((each) => each !== '');
+    element_get('joinMayHelp').textContent =
+        asked.length === 0
+            ? 'Reading and saying lines, in any room, needs neither. Press one to ask for more.'
+            : `${asked.join(' ')} Ask on a browser that is yours alone; the administrator must also grant it, as the command will show.`;
 }
 
 /**
@@ -520,9 +545,10 @@ async function pairing_begin(name) {
     actions.replaceChildren(element_make('span', 'need', 'Asking the server…'));
     try {
         const manages = state.joinManages;
+        const files = state.joinFiles;
         const { status, body } = await form_post('/oauth/device_authorization', {
             client_id: name,
-            scope: manages ? `${SCOPES} ${MANAGE_SCOPE}` : SCOPES,
+            scope: [SCOPES, manages ? MANAGE_SCOPE : '', files ? FILES_SCOPE : ''].filter((each) => each !== '').join(' '),
         });
         if (status === 404) {
             actions.replaceChildren(
@@ -543,6 +569,7 @@ async function pairing_begin(name) {
             userCode: body.user_code,
             name,
             manages,
+            files,
             startedAt,
             expiresAt: startedAt + lasts * 1000,
             intervalMs: interval * 1000,
@@ -571,7 +598,7 @@ function pairing_show() {
     element_get('joinLead').textContent = '';
     element_get('pairName').textContent = pairing.name;
     element_get('pairCommand').textContent =
-        `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post${pairing.manages ? ' --manage' : ''}`;
+        `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post${pairing.manages ? ' --manage' : ''}${pairing.files ? ' --files' : ''}`;
     element_get('pairCopy').firstElementChild.textContent = 'copy';
     element_get('pairActivity').dataset.alive = 'breathing';
     clocks_tick();
@@ -858,6 +885,7 @@ function lines_append(lines) {
  * @param {string} room - The room to show.
  */
 function room_show(room) {
+    browser_close();
     state.room = room;
     state.windowLimit = WINDOW_LINES;
     state.dividerSeq = state.seen[room] ?? 0;
@@ -1205,6 +1233,9 @@ function bay_open(name, text = '', tone = '') {
         element_get('viewRoom').dataset.side = 'open';
         foot_draw();
     }
+    if (name === 'files') {
+        browser_open();
+    }
     deck_draw();
     element_get('bay').querySelector('input')?.focus();
 }
@@ -1215,6 +1246,14 @@ function bay_open(name, text = '', tone = '') {
  * @param {string} name - The command pressed.
  */
 function bay_press(name) {
+    if (name === 'files' && state.browser.open) {
+        // The files command stands for the browser in the middle: pressing it again closes both.
+        browser_close();
+        state.bay = state.bay === 'files' ? 'who' : state.bay;
+        state.bayNote = null;
+        deck_draw();
+        return;
+    }
     if (state.bay === name) {
         state.bay = null;
         state.bayNote = null;
@@ -1235,10 +1274,11 @@ function bay_press(name) {
  */
 function deck_draw() {
     const manages = scope_checkManages(state.grant?.scope ?? '');
-    const pills = pills_choose(manages).map((info) => {
+    const reads = scope_checkReadsFiles(state.grant?.scope ?? '');
+    const pills = pills_choose(manages, reads).map((info) => {
         const pill = pill_make(`/${info.name}`, () => bay_press(info.name), 'more');
         pill.classList.add('said');
-        pill.setAttribute('aria-expanded', String(state.bay === info.name));
+        pill.setAttribute('aria-expanded', String(state.bay === info.name || (info.name === 'files' && state.browser.open)));
         pill.title = info.help;
         return pill;
     });
@@ -1309,6 +1349,8 @@ function bay_build(name, manages) {
             );
         case 'timer':
             return timer_build(manages);
+        case 'files':
+            return files_build();
         case 'help':
             return [help_build(manages)];
         default:
@@ -1409,9 +1451,9 @@ function rooms_build() {
 function help_build(manages) {
     const list = element_make('dl', 'bay-help');
     for (const info of COMMANDS) {
-        const barred = info.manages && !manages;
+        const barred = (info.manages && !manages) || (info.files && !scope_checkReadsFiles(state.grant?.scope ?? ''));
         const usage = element_make('dt', 'said', `/${info.name}${info.argument === '' ? '' : ` ${info.argument}`}`);
-        const what = element_make('dd', '', barred ? `${info.help}. Not for this browser: its grant may not manage rooms.` : info.help);
+        const what = element_make('dd', '', barred ? `${info.help}. Not for this browser: its grant may not ${info.files ? 'read files' : 'manage rooms'}.` : info.help);
         usage.dataset.barred = String(barred);
         list.append(usage, what);
     }
@@ -1711,6 +1753,10 @@ async function command_run(command) {
         bay_open('help', `/${info.name} is not for this browser: its grant may not manage rooms. Sign out and join again asking to manage rooms.`, 'bad');
         return;
     }
+    if (info.files && !scope_checkReadsFiles(state.grant?.scope ?? '')) {
+        bay_open('help', `/${info.name} is not for this browser: its grant may not read files. Sign out and join again asking to browse files.`, 'bad');
+        return;
+    }
     const named = ROOM_NAME_PATTERN.test(argument);
     const badName = 'A name is letters, digits, dot, dash or underscore, up to 64, starting with a letter or digit.';
     switch (info.name) {
@@ -1750,9 +1796,519 @@ async function command_run(command) {
         case 'timer':
             await timerCommand_run(argument, manages);
             return;
+        case 'files':
+            if (argument === '') {
+                bay_open('files');
+            } else {
+                await path_open(path_clean(argument));
+            }
+            return;
         default:
             bay_open(info.name);
     }
+}
+
+/**
+ * What is known of one directory's contents.
+ *
+ * @typedef {object} Listing
+ * @property {'fetching' | 'ready' | 'failed'} status - Whether its entries are on their way, here, or did not come.
+ * @property {Record<string, unknown>[]} entries - What it holds, folders first; empty until ready.
+ * @property {string} why - For a failure, the reason; else empty.
+ */
+
+/**
+ * The file browser in the middle of the page.
+ *
+ * @typedef {object} Browser
+ * @property {boolean} open - Whether it is on show, in place of the room's lines.
+ * @property {Set<string>} expanded - The folders whose branches are open in the tree.
+ * @property {Map<string, Listing>} listings - What is known of each folder looked into, by path.
+ * @property {string} selected - The folder or file on show beside the tree; empty for the top.
+ * @property {'dir' | 'file'} selectedKind - Which of the two the selection is.
+ * @property {'tree' | 'item'} narrowPane - On a narrow page, which of the tree and the selection is on show.
+ */
+
+/**
+ * A file on show beside the tree.
+ *
+ * @typedef {object} Viewed
+ * @property {string} path - The file, relative to the base.
+ * @property {number} bytes - Its size.
+ * @property {'fetching' | 'image' | 'text' | 'other' | 'failed'} kind - How it is shown.
+ * @property {string} url - For an image, the address of the bytes held by this page; else empty.
+ * @property {string} text - For text, the text; for a failure, the reason; else empty.
+ */
+
+/**
+ * Build what the files command says in the panel. The files themselves are in the middle, where there is room.
+ *
+ * @returns {Node[]} A line saying where the browser is and how to leave it.
+ */
+function files_build() {
+    const where = state.browser.selected === '' ? 'the top' : state.browser.selected;
+    return [
+        element_make('p', 'bay-text', `The files are open in the middle, at ${where}.`),
+        element_make('p', 'field-help', `Press /files again, or Esc, to go back to ${state.room}. A path can be typed, as /files harbor/out.`),
+    ];
+}
+
+/**
+ * Open the file browser in the middle of the page, at the place it was last left.
+ */
+function browser_open() {
+    state.browser.open = true;
+    if (state.sideOpen && state.bayNote === null && window.matchMedia('(max-width: 960px)').matches) {
+        // On a narrow page the commands and the files share one column, and the files are what was asked for.
+        state.sideOpen = false;
+        element_get('viewRoom').dataset.side = 'closed';
+        foot_draw();
+    }
+    listing_fetch('');
+    if (state.browser.selectedKind === 'dir') {
+        listing_fetch(state.browser.selected);
+    }
+    browser_draw();
+}
+
+/**
+ * Close the file browser and put the room's lines back. Does nothing if it is not open.
+ */
+function browser_close() {
+    if (!state.browser.open) {
+        return;
+    }
+    state.browser.open = false;
+    viewed_drop();
+    if (state.browser.selectedKind === 'file') {
+        // A file is fetched afresh when it is next asked for, so the place kept is its folder.
+        state.browser.selected = crumbs_build(state.browser.selected).at(-2)?.path ?? '';
+        state.browser.selectedKind = 'dir';
+    }
+    browser_draw();
+    element_get('lines').scrollTop = element_get('lines').scrollHeight;
+}
+
+/**
+ * Let go of the file on show, and of the bytes this page holds for it.
+ */
+function viewed_drop() {
+    if (state.viewing !== null && state.viewing.url !== '') {
+        URL.revokeObjectURL(state.viewing.url);
+    }
+    state.viewing = null;
+}
+
+/**
+ * Fetch a folder's contents, unless they are here or on their way, and draw the browser when they arrive.
+ *
+ * @param {string} path - The folder, relative to the base; empty for the top.
+ * @param {boolean} [afresh] - Fetch even if its contents are already here.
+ */
+function listing_fetch(path, afresh = false) {
+    const known = state.browser.listings.get(path);
+    if (known !== undefined && (known.status === 'fetching' || (known.status === 'ready' && !afresh))) {
+        return;
+    }
+    state.browser.listings.set(path, { status: 'fetching', entries: known?.entries ?? [], why: '' });
+    void (async () => {
+        try {
+            const listing = /** @type {Record<string, unknown>} */ (await api_call(filePath_encode(path)));
+            state.browser.listings.set(path, { status: 'ready', entries: entries_sort(listing.entries), why: '' });
+        } catch (error) {
+            if (error instanceof GrantLost) {
+                signOut_do('The grant has lapsed or was revoked; pair again');
+                return;
+            }
+            const why = error instanceof ServerRefusal ? error.message : 'The server could not be reached.';
+            state.browser.listings.set(path, { status: 'failed', entries: [], why });
+        }
+        browser_draw();
+    })();
+}
+
+/**
+ * Put a listing's entries in the order they are shown: folders first, each kind by name.
+ *
+ * @param {unknown} entries - The entries as the server gave them.
+ * @returns {Record<string, unknown>[]} The entries, ordered; empty if they are not a list.
+ */
+function entries_sort(entries) {
+    const listed = (Array.isArray(entries) ? entries : []).filter((each) => typeof each === 'object' && each !== null);
+    return [...listed.filter((each) => each.kind === 'dir'), ...listed.filter((each) => each.kind !== 'dir')];
+}
+
+/**
+ * Open or close a folder's branch in the tree.
+ *
+ * @param {string} path - The folder.
+ */
+function branch_toggle(path) {
+    if (state.browser.expanded.has(path)) {
+        state.browser.expanded.delete(path);
+    } else {
+        state.browser.expanded.add(path);
+        listing_fetch(path);
+    }
+    browser_draw();
+}
+
+/**
+ * Select a folder or a file: a folder's contents are listed beside the tree, and a file is shown there.
+ *
+ * @param {string} path - What was chosen, relative to the base; empty for the top.
+ * @param {'dir' | 'file'} kind - Which it is.
+ * @param {number} [bytes] - For a file, its size as its folder's listing gave it.
+ */
+function item_select(path, kind, bytes = 0) {
+    viewed_drop();
+    state.browser.selected = path;
+    state.browser.selectedKind = kind;
+    for (const crumb of crumbs_build(path).slice(0, kind === 'dir' ? undefined : -1)) {
+        state.browser.expanded.add(crumb.path);
+        listing_fetch(crumb.path);
+    }
+    if (kind === 'dir') {
+        listing_fetch(path);
+        browser_draw();
+    } else {
+        state.browser.narrowPane = 'item';
+        void file_load(path, bytes);
+    }
+    if (state.bay === 'files') {
+        deck_draw();
+    }
+}
+
+/**
+ * Go to a typed path among the files: select it as a folder or as a file, whichever the server says it is.
+ *
+ * The server says which in a header of its answer, since a listing and a JSON file are otherwise alike.
+ *
+ * @param {string} path - The path, relative to the base; empty for the top.
+ */
+async function path_open(path) {
+    /** @type {Response} */
+    let response;
+    try {
+        response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
+    } catch (error) {
+        refusal_show('files', error, 'Not fetched');
+        return;
+    }
+    const isFolder = response.headers.get('X-Musings-Entry') === 'directory';
+    const bytes = Number(response.headers.get('Content-Length') ?? 0);
+    if (isFolder) {
+        const listing = await response.json();
+        state.browser.listings.set(path, { status: 'ready', entries: entries_sort(listing.entries), why: '' });
+    } else {
+        await response.body?.cancel();
+    }
+    bay_open('files');
+    state.browser.narrowPane = isFolder ? 'tree' : 'item';
+    item_select(path, isFolder ? 'dir' : 'file', bytes);
+}
+
+/**
+ * Fetch a file and show it beside the tree.
+ *
+ * A picture is shown as a picture and text as text. Anything else is not fetched at all until it is asked
+ * for as a download, so that choosing a large film by mistake costs nothing.
+ *
+ * @param {string} path - The file, relative to the base.
+ * @param {number} bytes - Its size, as the listing gave it.
+ */
+async function file_load(path, bytes) {
+    const kind = file_classify(path, bytes);
+    state.viewing = { path, bytes, kind: kind === 'other' ? 'other' : 'fetching', url: '', text: '' };
+    browser_draw();
+    if (kind === 'other') {
+        return;
+    }
+    /** @type {Viewed} */
+    let viewed;
+    try {
+        const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
+        const blob = await response.blob();
+        if (kind === 'image') {
+            viewed = { path, bytes: blob.size, kind: 'image', url: URL.createObjectURL(blob), text: '' };
+        } else {
+            // Text is whatever decodes as UTF-8 and holds no NUL; anything else is offered for download.
+            const text = await text_decode(blob);
+            viewed = text === null ? { path, bytes: blob.size, kind: 'other', url: '', text: '' } : { path, bytes: blob.size, kind: 'text', url: '', text };
+        }
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            signOut_do('The grant has lapsed or was revoked; pair again');
+            return;
+        }
+        const why = error instanceof ServerRefusal ? error.message : 'The server could not be reached.';
+        viewed = { path, bytes, kind: 'failed', url: '', text: why };
+    }
+    if (state.viewing?.path !== path || !state.browser.open) {
+        // Something else was chosen, or the browser closed, while this was on its way.
+        if (viewed.url !== '') {
+            URL.revokeObjectURL(viewed.url);
+        }
+        return;
+    }
+    state.viewing = viewed;
+    browser_draw();
+}
+
+/**
+ * Read bytes as text, if text is what they are.
+ *
+ * @param {Blob} blob - The bytes.
+ * @returns {Promise<string | null>} The text, or null if the bytes are not UTF-8 or hold a NUL.
+ */
+async function text_decode(blob) {
+    try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(await blob.arrayBuffer());
+        return text.includes('\u0000') ? null : text;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Fetch a file and hand it to the browser to save under its own name.
+ *
+ * @param {string} path - The file, relative to the base.
+ * @param {HTMLElement} status - Where to say that it is on its way, or why it did not come.
+ */
+async function file_download(path, status) {
+    status.textContent = 'Fetching…';
+    try {
+        const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = path.split('/').at(-1) ?? 'file';
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        status.textContent = 'Handed to the browser to save.';
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            signOut_do('The grant has lapsed or was revoked; pair again');
+            return;
+        }
+        status.textContent = `Not fetched: ${error instanceof ServerRefusal ? error.message : 'the server could not be reached.'}`;
+    }
+}
+
+/**
+ * Build one folder's branch of the tree: its folders, each with a twist that opens its own branch, then its files.
+ *
+ * @param {string} path - The folder whose contents these are; empty for the top.
+ * @returns {Node} The branch, or a line saying its contents are on their way or did not come.
+ */
+function branch_build(path) {
+    const listing = state.browser.listings.get(path);
+    if (listing === undefined || (listing.status === 'fetching' && listing.entries.length === 0)) {
+        return element_make('p', 'tree-note', 'Fetching…');
+    }
+    if (listing.status === 'failed') {
+        const failed = element_make('p', 'tree-note bad', listing.why);
+        failed.append(' ', pill_make('ask again', () => listing_fetch(path, true), 'more'));
+        return failed;
+    }
+    if (listing.entries.length === 0) {
+        return element_make('p', 'tree-note', 'empty');
+    }
+    const branch = element_make('ul', 'tree-branch');
+    branch.setAttribute('role', 'group');
+    for (const each of listing.entries) {
+        const name = String(each.name ?? '');
+        const child = path === '' ? name : `${path}/${name}`;
+        const isFolder = each.kind === 'dir';
+        const isOpen = isFolder && state.browser.expanded.has(child);
+        const item = element_make('li', 'tree-item');
+        item.setAttribute('role', 'treeitem');
+        const row = element_make('div', 'tree-row');
+        row.dataset.path = child;
+        row.dataset.kind = isFolder ? 'dir' : 'file';
+        if (state.browser.selected === child) {
+            row.setAttribute('aria-current', 'true');
+        }
+        const twist = document.createElement('button');
+        twist.type = 'button';
+        twist.className = 'tree-twist';
+        if (isFolder) {
+            item.setAttribute('aria-expanded', String(isOpen));
+            twist.textContent = isOpen ? '▾' : '▸';
+            twist.setAttribute('aria-label', `${isOpen ? 'close' : 'open'} ${name}`);
+            twist.addEventListener('click', () => branch_toggle(child));
+        } else {
+            twist.hidden = true;
+        }
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'tree-name said';
+        label.textContent = isFolder ? `${name}/` : name;
+        label.addEventListener('click', () => item_select(child, isFolder ? 'dir' : 'file', typeof each.bytes === 'number' ? each.bytes : 0));
+        row.append(twist, label);
+        item.append(row);
+        if (isOpen) {
+            item.append(branch_build(child));
+        }
+        branch.append(item);
+    }
+    return branch;
+}
+
+/**
+ * Build what stands beside the tree for a folder: its contents as a table of name, size and date.
+ *
+ * @param {string} path - The folder; empty for the top.
+ * @returns {Node} The table, or a line saying its contents are on their way, did not come, or are none.
+ */
+function folder_build(path) {
+    const listing = state.browser.listings.get(path);
+    if (listing === undefined || (listing.status === 'fetching' && listing.entries.length === 0)) {
+        return element_make('p', 'bay-text', 'Fetching…');
+    }
+    if (listing.status === 'failed') {
+        const why = element_make('p', 'bay-note', `Not fetched: ${listing.why}`);
+        why.dataset.tone = 'bad';
+        return why;
+    }
+    if (listing.entries.length === 0) {
+        return element_make('p', 'bay-text', 'Nothing is saved here.');
+    }
+    const table = element_make('table', 'pane-table');
+    const head = element_make('tr', '');
+    for (const title of ['name', 'size', 'changed']) {
+        head.append(element_make('th', 'chrome', title));
+    }
+    table.append(head);
+    for (const each of listing.entries) {
+        const name = String(each.name ?? '');
+        const child = path === '' ? name : `${path}/${name}`;
+        const isFolder = each.kind === 'dir';
+        const bytes = typeof each.bytes === 'number' ? each.bytes : 0;
+        const row = element_make('tr', 'pane-row');
+        row.dataset.kind = isFolder ? 'dir' : 'file';
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'tree-name said';
+        label.textContent = isFolder ? `${name}/` : name;
+        label.addEventListener('click', () => item_select(child, isFolder ? 'dir' : 'file', bytes));
+        const cell = element_make('td', 'pane-name');
+        cell.append(label);
+        row.append(
+            cell,
+            element_make('td', 'pane-meta', isFolder ? 'folder' : bytes_format(bytes)),
+            element_make('td', 'pane-meta', String(each.modifiedAt ?? '').slice(0, 16).replace('T', ' ')),
+        );
+        table.append(row);
+    }
+    return table;
+}
+
+/**
+ * Build what stands beside the tree for a file: the picture, the text, or why neither is shown.
+ *
+ * @param {Viewed} viewed - The file on show.
+ * @returns {Node} The picture, the text, or a line of explanation.
+ */
+function file_build(viewed) {
+    if (viewed.kind === 'image') {
+        const image = document.createElement('img');
+        image.className = 'viewer-image';
+        image.src = viewed.url;
+        image.alt = viewed.path;
+        return image;
+    }
+    if (viewed.kind === 'text') {
+        return element_make('pre', 'viewer-text', viewed.text === '' ? '(the file is empty)' : viewed.text);
+    }
+    if (viewed.kind === 'fetching') {
+        return element_make('p', 'bay-text', 'Fetching…');
+    }
+    if (viewed.kind === 'failed') {
+        const why = element_make('p', 'bay-note', `Not fetched: ${viewed.text}`);
+        why.dataset.tone = 'bad';
+        return why;
+    }
+    return element_make('p', 'bay-text', 'This is not a picture or text that can be shown here. It has not been fetched; download fetches it.');
+}
+
+/**
+ * Draw the file browser in the middle of the page, or put the room's lines back if it is closed.
+ *
+ * It has a head, the trail down to the selection and the ways out, and under it two columns: the tree, whose
+ * branches open and close, and the selection, a folder's contents or a file. On a narrow page the two take turns.
+ */
+function browser_draw() {
+    const pane = element_get('viewer');
+    const main = element_get('roomMain');
+    const browser = state.browser;
+    if (!browser.open) {
+        pane.hidden = true;
+        pane.replaceChildren();
+        delete main.dataset.viewing;
+        return;
+    }
+    const treeScroll = pane.querySelector('.files-tree')?.scrollTop ?? 0;
+    main.dataset.viewing = 'true';
+    pane.hidden = false;
+    pane.dataset.narrow = browser.narrowPane;
+    const viewed = browser.selectedKind === 'file' ? state.viewing : null;
+
+    const status = element_make('span', 'need');
+    status.setAttribute('role', 'status');
+    const head = element_make('div', 'viewer-head');
+    const trail = element_make('div', 'bay-trail');
+    const steps = [{ name: 'files', path: '' }, ...crumbs_build(browser.selected)];
+    steps.forEach((step, index) => {
+        if (index === steps.length - 1) {
+            trail.append(element_make('span', 'bay-here said', step.name));
+        } else {
+            const up = pill_make(step.name, () => item_select(step.path, 'dir'), 'more');
+            up.classList.add('said');
+            trail.append(up, element_make('span', 'bay-meta', '/'));
+        }
+    });
+    head.append(trail);
+    if (viewed !== null) {
+        head.append(element_make('span', 'viewer-meta', bytes_format(viewed.bytes)), pill_make('download', () => void file_download(viewed.path, status), 'more'));
+    } else {
+        head.append(pill_make('reload', () => listing_fetch(browser.selected, true), 'more'));
+    }
+    const turn = pill_make(browser.narrowPane === 'tree' ? 'show the selection' : 'show the tree', () => {
+        browser.narrowPane = browser.narrowPane === 'tree' ? 'item' : 'tree';
+        browser_draw();
+    }, 'more');
+    turn.classList.add('files-turn');
+    head.append(turn, pill_make(`back to ${state.room}`, () => bay_press('files')), status);
+
+    const tree = element_make('nav', 'files-tree');
+    tree.setAttribute('aria-label', 'folders and files');
+    const top = element_make('div', 'tree-row');
+    top.dataset.path = '';
+    top.dataset.kind = 'dir';
+    if (browser.selected === '') {
+        top.setAttribute('aria-current', 'true');
+    }
+    const topName = document.createElement('button');
+    topName.type = 'button';
+    topName.className = 'tree-name said';
+    topName.textContent = 'files/';
+    topName.addEventListener('click', () => item_select('', 'dir'));
+    top.append(topName);
+    const root = element_make('div', 'tree-root');
+    root.setAttribute('role', 'tree');
+    root.append(branch_build(''));
+    tree.append(top, root);
+
+    const item = element_make('div', 'files-pane');
+    item.tabIndex = 0;
+    item.append(viewed !== null ? file_build(viewed) : folder_build(browser.selectedKind === 'dir' ? browser.selected : ''));
+    const columns = element_make('div', 'files-columns');
+    columns.append(tree, item);
+    pane.replaceChildren(head, columns);
+    tree.scrollTop = treeScroll;
 }
 
 /**
@@ -1836,6 +2392,8 @@ function signOut_do(reason) {
     state.pending = [];
     state.loaded = false;
     state.linkLost = false;
+    browser_close();
+    state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree' };
     element_get('lines').replaceChildren();
     join_show(reason);
 }
@@ -1940,7 +2498,9 @@ function controls_bind() {
         });
     });
     document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && element_get('frame').dataset.gutter === 'away') {
+        if (event.key === 'Escape' && state.browser.open) {
+            bay_press('files');
+        } else if (event.key === 'Escape' && element_get('frame').dataset.gutter === 'away') {
             gutter_set(false);
         }
     });

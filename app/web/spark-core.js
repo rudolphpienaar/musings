@@ -369,6 +369,7 @@ const TIMER_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600 };
  * @property {string} name - The word after the slash.
  * @property {string} argument - What follows it, as shown in help; empty for none.
  * @property {boolean} manages - Whether it needs a grant that may manage rooms.
+ * @property {boolean} files - Whether it needs a grant that may read files.
  * @property {boolean} pill - Whether it is offered as a control among the commands, as well as typed.
  * @property {string} help - What it does, in a few words.
  */
@@ -380,16 +381,17 @@ const TIMER_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600 };
  * @type {readonly CommandInfo[]}
  */
 export const COMMANDS = [
-    { name: 'who', argument: '', manages: false, pill: true, help: 'who has spoken in the last 10 minutes' },
-    { name: 'rooms', argument: '', manages: false, pill: true, help: 'list the rooms, with what is unread' },
-    { name: 'room', argument: 'NAME', manages: false, pill: true, help: 'go to a room; a manager makes it if it is new' },
-    { name: 'save', argument: 'NAME', manages: true, pill: true, help: 'keep a copy of this room under a name' },
-    { name: 'history', argument: '', manages: true, pill: true, help: 'list the copies of this room, saved and archived' },
-    { name: 'restore', argument: 'NAME', manages: true, pill: false, help: 'put a copy in place of this room, archiving it first' },
-    { name: 'clear', argument: '', manages: true, pill: true, help: 'empty this room; what it held is archived first' },
-    { name: 'timer', argument: '300 TEXT | off', manages: false, pill: true, help: 'say TEXT whenever this room has been quiet that long; a manager sets and stops it' },
-    { name: 'help', argument: '', manages: false, pill: true, help: 'list these commands' },
-    { name: 'quit', argument: '', manages: false, pill: false, help: 'sign this browser out' },
+    { name: 'who', argument: '', manages: false, files: false, pill: true, help: 'who has spoken in the last 10 minutes' },
+    { name: 'rooms', argument: '', manages: false, files: false, pill: true, help: 'list the rooms, with what is unread' },
+    { name: 'room', argument: 'NAME', manages: false, files: false, pill: true, help: 'go to a room; a manager makes it if it is new' },
+    { name: 'save', argument: 'NAME', manages: true, files: false, pill: true, help: 'keep a copy of this room under a name' },
+    { name: 'history', argument: '', manages: true, files: false, pill: true, help: 'list the copies of this room, saved and archived' },
+    { name: 'restore', argument: 'NAME', manages: true, files: false, pill: false, help: 'put a copy in place of this room, archiving it first' },
+    { name: 'clear', argument: '', manages: true, files: false, pill: true, help: 'empty this room; what it held is archived first' },
+    { name: 'timer', argument: '300 TEXT | off', manages: false, files: false, pill: true, help: 'say TEXT whenever this room has been quiet that long; a manager sets and stops it' },
+    { name: 'files', argument: 'PATH', manages: false, files: true, pill: true, help: 'browse the files agents have saved on the server, and open one' },
+    { name: 'help', argument: '', manages: false, files: false, pill: true, help: 'list these commands' },
+    { name: 'quit', argument: '', manages: false, files: false, pill: false, help: 'sign this browser out' },
 ];
 
 /**
@@ -429,6 +431,7 @@ export function command_parse(text) {
  * A command the grant may not use is left out, so that nothing is drawn that cannot be pressed.
  *
  * @param {boolean} manages - Whether the grant may manage rooms.
+ * @param {boolean} [files] - Whether the grant may read files.
  * @returns {CommandInfo[]} The commands, in order.
  *
  * @example
@@ -436,8 +439,8 @@ export function command_parse(text) {
  * pills_choose(false).map((each) => each.name); // ['who', 'rooms', 'room', 'timer', 'help']
  * ```
  */
-export function pills_choose(manages) {
-    return COMMANDS.filter((each) => each.pill && (manages || !each.manages));
+export function pills_choose(manages, files = false) {
+    return COMMANDS.filter((each) => each.pill && (manages || !each.manages) && (files || !each.files));
 }
 
 /**
@@ -506,4 +509,134 @@ export function timer_describe(timer) {
         return 'This room has no timer.';
     }
     return `After ${timer.seconds} seconds of quiet the timer says: ${timer.text} Set by ${timer.set_by}; ${timer.unanswered} of ${timer.limit} nudges unanswered.`;
+}
+
+/** The scope a grant must carry to browse and read the files saved on the server. */
+export const FILES_SCOPE = 'files:read';
+/** The largest file shown as text, in bytes; a larger one is offered for download. */
+export const TEXT_VIEW_BYTES = 512 * 1024;
+/** The largest file shown as an image, in bytes; a larger one is offered for download. */
+export const IMAGE_VIEW_BYTES = 32 * 1024 * 1024;
+/** File name endings shown as images. */
+const IMAGE_ENDINGS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp'];
+/** File name endings that are never text, so nothing is fetched to find out. */
+const BINARY_ENDINGS = ['mp4', 'mov', 'webm', 'mkv', 'mp3', 'wav', 'flac', 'zip', 'gz', 'tgz', 'tar', 'pdf', 'psd', 'blend', 'woff2', 'bin', 'npy', 'safetensors'];
+
+/**
+ * Decide whether a grant's scopes let it read files.
+ *
+ * @param {string} scope - The scopes the server granted, space separated.
+ * @returns {boolean} True if `files:read` is among them.
+ *
+ * @example
+ * ```js
+ * scope_checkReadsFiles('messages:read files:read'); // true
+ * ```
+ */
+export function scope_checkReadsFiles(scope) {
+    return scope.split(/\s+/).includes(FILES_SCOPE);
+}
+
+/**
+ * Decide how a file is shown, from its name and size alone.
+ *
+ * @param {string} name - The file's name or path.
+ * @param {number} bytes - Its size.
+ * @returns {'image' | 'text' | 'other'} `image` to show it as a picture; `text` to fetch it and show it as
+ *   text if it turns out to be text; `other` to offer it for download without fetching it.
+ *
+ * @example
+ * ```js
+ * file_classify('out/scene1.PNG', 90_000); // 'image'
+ * file_classify('storyboard.md', 2_000); // 'text'
+ * file_classify('take3.mp4', 80_000_000); // 'other'
+ * ```
+ */
+export function file_classify(name, bytes) {
+    const base = name.split('/').at(-1) ?? '';
+    const ending = base.includes('.') ? (base.split('.').at(-1) ?? '').toLowerCase() : '';
+    if (IMAGE_ENDINGS.includes(ending)) {
+        return bytes <= IMAGE_VIEW_BYTES ? 'image' : 'other';
+    }
+    if (BINARY_ENDINGS.includes(ending) || bytes > TEXT_VIEW_BYTES) {
+        return 'other';
+    }
+    return 'text';
+}
+
+/**
+ * Write a size in bytes the way a person reads it.
+ *
+ * @param {number} bytes - The size.
+ * @returns {string} The size in bytes, kB, MB or GB, in powers of 1024.
+ *
+ * @example
+ * ```js
+ * bytes_format(1536); // '1.5 kB'
+ * ```
+ */
+export function bytes_format(bytes) {
+    const units = ['bytes', 'kB', 'MB', 'GB'];
+    let size = bytes;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+        size /= 1024;
+        unit += 1;
+    }
+    return unit === 0 ? `${bytes} bytes` : `${size.toFixed(size < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
+/**
+ * Tidy a typed path: no slash at either end, and none doubled.
+ *
+ * @param {string} typed - The path as typed.
+ * @returns {string} The path relative to the base directory; empty for the base itself.
+ *
+ * @example
+ * ```js
+ * path_clean('/harbor//out/'); // 'harbor/out'
+ * ```
+ */
+export function path_clean(typed) {
+    return typed.split('/').map((part) => part.trim()).filter((part) => part !== '').join('/');
+}
+
+/**
+ * One step of a path, for the trail back up it.
+ *
+ * @typedef {object} Crumb
+ * @property {string} name - The step's own name.
+ * @property {string} path - The path down to and including it.
+ */
+
+/**
+ * Take a path apart into its steps, each with the path that reaches it.
+ *
+ * @param {string} path - A path relative to the base directory.
+ * @returns {Crumb[]} The steps from the top; empty for the base itself.
+ *
+ * @example
+ * ```js
+ * crumbs_build('harbor/out'); // [{ name: 'harbor', path: 'harbor' }, { name: 'out', path: 'harbor/out' }]
+ * ```
+ */
+export function crumbs_build(path) {
+    const parts = path_clean(path).split('/').filter((part) => part !== '');
+    return parts.map((name, index) => ({ name, path: parts.slice(0, index + 1).join('/') }));
+}
+
+/**
+ * Write a path as the address the server takes it at, each step encoded.
+ *
+ * @param {string} path - A path relative to the base directory.
+ * @returns {string} `/files` for the base, or `/files/` and the encoded path.
+ *
+ * @example
+ * ```js
+ * filePath_encode('harbor/final cut.png'); // '/files/harbor/final%20cut.png'
+ * ```
+ */
+export function filePath_encode(path) {
+    const parts = crumbs_build(path).map((crumb) => encodeURIComponent(crumb.name));
+    return parts.length === 0 ? '/files' : `/files/${parts.join('/')}`;
 }
