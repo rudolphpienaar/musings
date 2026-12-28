@@ -500,6 +500,11 @@ def test_a_paired_agent_lists_fetches_and_saves_files_once_its_grant_is_widened(
     assert fetched.read_bytes() == b"\x89PNG-bytes"
     capsys.readouterr()
 
+    assert pairing_run(["put", *args, str(local), "dot/out/scene 1.png"]) == 1
+    assert "already" in capsys.readouterr().err, "put does not replace unless told to"
+    assert pairing_run(["put", *args, "--overwrite", str(local), "dot/out/scene 1.png"]) == 0
+    assert pairing_run(["ls", *args, "dot/out"]) == 0
+    assert "dot          scene 1.png" in capsys.readouterr().out, "ls names the saver"
     assert pairing_run(["put", *args, str(local), "rooms/main/current.jsonl"]) == 1
     assert "kept for the server's own records" in capsys.readouterr().err
     assert pairing_run(["get", *args, "dot/out"]) == 1

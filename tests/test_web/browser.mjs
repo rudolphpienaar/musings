@@ -333,6 +333,7 @@ try {
     await treePress('harbor', '.tree-name');
     await until('the folder selected and listed', `${current} === 'harbor' && ${paneRows}.includes('storyboard.md')`);
     report.paneOfFolder = await js(paneRows);
+    report.paneSavers = await js(`[...document.querySelectorAll('#viewer .pane-row')].map((row) => row.querySelector('.pane-saver').textContent)`);
     report.trail = await js(`document.querySelector('#viewer .bay-trail').textContent`);
     await js(`[...document.querySelectorAll('#viewer .pane-row')].find((row) => row.querySelector('.tree-name').textContent === 'storyboard.md').querySelector('.tree-name').click()`);
     await until('the text on show', `document.querySelector('#viewer .viewer-text') !== null`);

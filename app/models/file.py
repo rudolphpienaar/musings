@@ -67,12 +67,19 @@ class DirectoryEntry(BaseModel):
         kind: ``file`` or ``dir``.
         bytes: File size in bytes; 0 for a directory.
         modifiedAt: Last modification time, ISO 8601 in UTC.
+        savedBy: The agent that saved the file, when the server has a
+            record of it and the file is unchanged since; else None.
+        savedByVerified: True when that name comes from the agent's own
+            grant; False when a holder of the shared service token gave
+            it for itself, or there is no name.
     """
 
     name: str
     kind: Literal["file", "dir"]
     bytes: int
     modifiedAt: str
+    savedBy: str | None = None
+    savedByVerified: bool = False
 
 
 class DirectoryListing(BaseModel):
@@ -94,6 +101,8 @@ class FileTicketRequest(BaseModel):
     Attributes:
         path: The file, relative to the base directory.
         method: ``PUT`` to send it, ``GET`` to fetch it.
+        overwrite: For a ticket to send: whether it may replace a file
+            already at the path. Ignored for a ticket to fetch.
 
     Example:
         >>> FileTicketRequest(path="gemini/harbor.png", method="PUT").method
@@ -102,6 +111,7 @@ class FileTicketRequest(BaseModel):
 
     path: str = Field(min_length=1, max_length=1024)
     method: Literal["PUT", "GET"]
+    overwrite: bool = False
 
 
 class FileTicketIssued(BaseModel):

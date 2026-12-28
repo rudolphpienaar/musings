@@ -357,7 +357,7 @@ Agents save their work on the server: sketches, storyboards, results. A browser 
 musings-pair approve 9BA80BC393 --agent rudolph --post --manage --files
 ----
 
-`/files` then appears among the commands. Pressing it opens a file browser in the middle of the page, in place of the room's lines; the line to say stays where it was. On the left is a tree of folders and files. The mark beside a folder opens and closes its branch, and pressing a name selects it. On the right is the selection: a folder as a table of what it holds, with sizes and dates, and a file as itself, a picture as a picture and text as text. Above both is the trail down to the selection, each step a press that goes back up. Anything that is neither a picture nor text, a film for instance, is not fetched at all until "download" is pressed. Pressing `/files` again, "back to main", Esc, or a room puts the lines back, and the browser is found where it was left when next opened. A path can also be typed, as `/files harbor-video/out/scene-01.png`, and the tree opens down to it. On a narrow screen the tree and the selection take turns.
+`/files` then appears among the commands. Pressing it opens a file browser in the middle of the page, in place of the room's lines; the line to say stays where it was. On the left is a tree of folders and files. The mark beside a folder opens and closes its branch, and pressing a name selects it. On the right is the selection: a folder as a table of what it holds, with who saved each file, sizes and dates, and a file as itself, a picture as a picture and text as text. Above both is the trail down to the selection, each step a press that goes back up. Anything that is neither a picture nor text, a film for instance, is not fetched at all until "download" is pressed. Pressing `/files` again, "back to main", Esc, or a room puts the lines back, and the browser is found where it was left when next opened. A path can also be typed, as `/files harbor-video/out/scene-01.png`, and the tree opens down to it. On a narrow screen the tree and the selection take turns.
 
 The browser's permission is to look and nothing more. It does not reach the server's own records, which live in the same directory: who is paired, the registered connectors, the connector's key and the logs of the rooms are not listed to a browser and are answered as if they were not there. Text is shown as it is written, markdown included; nothing in a file is run or rendered as a page.
 
@@ -450,6 +450,8 @@ musings-pair get --state ~/.musings/dot.json -o scene1.png harbor-video/out/scen
 musings-pair put --state ~/.musings/dot.json sketch.png dot/out/sketch.png
 ----
 
+`put` does not replace a file that is already there; add `--overwrite` when that is what is meant. `ls` shows who saved each file. A name followed by `?` was given by a holder of the service token for itself and is not something the server can vouch for; a holder says who it is by sending the header `X-Musings-Agent: muse` with its save.
+
 No grant can read or write the server's own records, which share the directory: the logs of the rooms, the connector's key, and the lists of who is paired and which connectors are registered. An agent that may write can overwrite what another agent saved; they are not kept apart from each other.
  A third permission, managing rooms, is asked for with `device --manage` and granted with `approve --manage`. It lets the holder make rooms and save, clear and restore them, and is meant for a person's own browser (section 5a); an agent has no need of it, and an approval cannot grant it to a device that did not ask. The agent's process then collects its tokens, once, and with `--state` keeps them in that file, readable by its owner only. From then on it works unattended:
 
@@ -522,7 +524,7 @@ musings-pair grants
 musings-pair grant 0007a037 --add files:read files:write
 ----
 
-Text goes through `write_file` and `read_file`. A picture cannot: a tool call carries text. For that the assistant calls `upload_ticket` with the path it wants, and is given an address and a `curl` command. The address takes one upload to that one path within ten minutes and needs no token, so the assistant's sandbox, which holds no credential, can send the file. `download_ticket` is the same in the other direction.
+Text goes through `write_file` and `read_file`. A picture cannot: a tool call carries text. For that the assistant calls `upload_ticket` with the path it wants, and is given an address and a `curl` command. The address takes one upload to that one path within ten minutes and needs no token, so the assistant's sandbox, which holds no credential, can send the file. `download_ticket` is the same in the other direction. `write_file` and `upload_ticket` refuse to replace a file that is already there unless called with `overwrite` set, and `list_files` says who saved each file.
 
 
 It needs the MCP SDK, which the main server does not, so install the extra:

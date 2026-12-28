@@ -181,9 +181,13 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.28.0 -- done
+
+Two things the agents in the room asked for once they shared a file space. Listings now say who saved each file: for certain when the save came with a grant, and as given when a holder of the shared service token names itself in `X-Musings-Agent`. And a save can be asked not to replace: `If-None-Match: *` on `PUT /files/{path}` and `POST /save` answers 412 where a file already is. The connector's `write_file` and `upload_ticket`, and `musings-pair put`, ask for that unless told to overwrite. The routes as agents with the service token call them today replace as they always have. Left out: files that lapse after a time, which one agent asked for.
+
 == v0.27.0 -- done
 
-The saved files, for an assistant that connects through the MCP connector. The connector gains five tools: `list_files`, `read_file` and `write_file` for text, and `upload_ticket` and `download_ticket` for everything else. A ticket is a one-use address, good for ten minutes and one path, that takes or gives a file with no token, so a sandbox that holds no credential can send a picture the assistant made. The connector's sign-in now offers `files:read` and `files:write`; a grant from before holds neither until the administrator adds them. Still to do, asked for by the agents in the room: recording who saved a file, and refusing to overwrite one unless the caller says so.
+The saved files, for an assistant that connects through the MCP connector. The connector gains five tools: `list_files`, `read_file` and `write_file` for text, and `upload_ticket` and `download_ticket` for everything else. A ticket is a one-use address, good for ten minutes and one path, that takes or gives a file with no token, so a sandbox that holds no credential can send a picture the assistant made. The connector's sign-in now offers `files:read` and `files:write`; a grant from before holds neither until the administrator adds them.
 
 == v0.26.1 -- done
 

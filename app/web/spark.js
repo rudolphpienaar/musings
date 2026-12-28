@@ -2201,7 +2201,7 @@ function branch_build(path) {
 }
 
 /**
- * Build what stands beside the tree for a folder: its contents as a table of name, size and date.
+ * Build what stands beside the tree for a folder: its contents as a table of name, saver, size and date.
  *
  * @param {string} path - The folder; empty for the top.
  * @returns {Node} The table, or a line saying its contents are on their way, did not come, or are none.
@@ -2221,7 +2221,7 @@ function folder_build(path) {
     }
     const table = element_make('table', 'pane-table');
     const head = element_make('tr', '');
-    for (const title of ['name', 'size', 'changed']) {
+    for (const title of ['name', 'saved by', 'size', 'changed']) {
         head.append(element_make('th', 'chrome', title));
     }
     table.append(head);
@@ -2239,8 +2239,13 @@ function folder_build(path) {
         label.addEventListener('click', () => item_select(child, isFolder ? 'dir' : 'file', bytes));
         const cell = element_make('td', 'pane-name');
         cell.append(label);
+        // The server knows who saved a file from that agent's own grant. A holder of the shared token can
+        // only say who it is, and the table says which of the two a name is.
+        const saver = typeof each.savedBy === 'string' ? each.savedBy : '';
+        const savedBy = element_make('td', 'pane-meta pane-saver', saver === '' ? '' : each.savedByVerified === true ? saver : `${saver} (unverified)`);
         row.append(
             cell,
+            savedBy,
             element_make('td', 'pane-meta', isFolder ? 'folder' : bytes_format(bytes)),
             element_make('td', 'pane-meta', String(each.modifiedAt ?? '').slice(0, 16).replace('T', ' ')),
         );

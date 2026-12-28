@@ -74,7 +74,13 @@ POST_SCOPE: str = "messages:post"
 MANAGE_SCOPE: str = "rooms:manage"
 FILES_SCOPE: str = "files:read"
 FILES_WRITE_SCOPE: str = "files:write"
-SCOPE_NAMES: tuple[str, ...] = (READ_SCOPE, POST_SCOPE, MANAGE_SCOPE, FILES_SCOPE, FILES_WRITE_SCOPE)
+SCOPE_NAMES: tuple[str, ...] = (
+    READ_SCOPE,
+    POST_SCOPE,
+    MANAGE_SCOPE,
+    FILES_SCOPE,
+    FILES_WRITE_SCOPE,
+)
 ADMIN_COMMANDS: frozenset[str] = frozenset(
     {"approve", "deny", "grants", "grant", "revoke", "client"}
 )
@@ -385,9 +391,7 @@ def device_pair(
     _reply_check(response, "Starting the pairing")
     pending: dict[str, object] = response.json()
     print(f"Verification code: {pending['user_code']}", flush=True)
-    print(
-        f"Approve as {agent}, scopes {','.join(scopes)}, on the trusted admin host.", flush=True
-    )
+    print(f"Approve as {agent}, scopes {','.join(scopes)}, on the trusted admin host.", flush=True)
     interval: int = max(POLL_FLOOR_SECONDS, int(str(pending["interval"])))
     deadline: float = time.monotonic() + int(str(pending["expires_in"]))
     while time.monotonic() < deadline:
@@ -486,13 +490,20 @@ class PairSession:
             response = self._messages_request(method, json)
         return response
 
-    def path_send(self, method: str, path: str, content: bytes | None = None) -> httpx.Response:
+    def path_send(
+        self,
+        method: str,
+        path: str,
+        content: bytes | None = None,
+        isCreateOnly: bool = False,
+    ) -> httpx.Response:
         """Send one request to a path of the service, renewing the access token once if it expired.
 
         Args:
             method: The HTTP method.
             path: The path under the base URL, already encoded.
             content: A raw body, for an upload.
+            isCreateOnly: Ask that an upload apply only if no file is there.
 
         Returns:
             The server's answer to the request, after any renewal.
@@ -509,7 +520,8 @@ class PairSession:
                 method,
                 path,
                 content=content,
-                headers={"Authorization": f"Bearer {self.state.accessToken}"},
+                headers={"Authorization": f"Bearer {self.state.accessToken}"}
+                | ({"If-None-Match": "*"} if isCreateOnly else {}),
             )
             if response.status_code != httpx.codes.UNAUTHORIZED or attempt == 2:
                 break
@@ -894,7 +906,7 @@ def files_run(session: PairSession, arguments: argparse.Namespace) -> None:
             body: bytes = arguments.file.read_bytes()
         except OSError as error:
             raise PairingFailure(f"Cannot read {arguments.file}: {error.strerror}.") from error
-        response = session.path_send("PUT", remote, body)
+        response = session.path_send("PUT", remote, body, isCreateOnly=not arguments.overwrite)
         _file_check(response, "Saving the file")
         stored = response.json()
         print(f"{stored['path']}  {stored['bytesWritten']} bytes  sha256 {stored['sha256']}")
@@ -909,7 +921,11 @@ def files_run(session: PairSession, arguments: argparse.Namespace) -> None:
             isDir: bool = entry["kind"] == "dir"
             size: str = "-" if isDir else str(entry["bytes"])
             when: str = entry["modifiedAt"][:16].replace("T", " ")
-            print(f"{entry['kind']:<4} {size:>12}  {when}  {entry['name']}{'/' if isDir else ''}")
+            saver: str = entry.get("savedBy") or "-"
+            if entry.get("savedBy") and not entry.get("savedByVerified"):
+                saver += "?"
+            name: str = f"{entry['name']}{'/' if isDir else ''}"
+            print(f"{entry['kind']:<4} {size:>12}  {when}  {saver:<12} {name}")
         return
     if isFolder:
         raise PairingFailure(f"{arguments.path} is a folder; use ls.")
@@ -1024,7 +1040,9 @@ def _clients_run(
         _reply_check(response, "Listing clients")
         for item in response.json():
             kind: str = "public" if item["public"] else "secret"
-            print(f"{item['client_id']}  {item['agent']:<16} {kind}  {' '.join(item['redirect_uris'])}")
+            print(
+                f"{item['client_id']}  {item['agent']:<16} {kind}  {' '.join(item['redirect_uris'])}"
+            )
 
 
 def _parser_build() -> argparse.ArgumentParser:
@@ -1133,10 +1151,15 @@ def _parser_build() -> argparse.ArgumentParser:
     listing.add_argument("path", nargs="?", default="", help="the folder; the top if left out")
     fetch = commands.add_parser("get", help="fetch a saved file, using a kept grant")
     fetch.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
-    fetch.add_argument("-o", "--output", type=Path, help="write it here; standard output if not given")
+    fetch.add_argument(
+        "-o", "--output", type=Path, help="write it here; standard output if not given"
+    )
     fetch.add_argument("path", help="the file, as ls shows it")
     store = commands.add_parser("put", help="save a file on the server, using a kept grant")
     store.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
+    store.add_argument(
+        "--overwrite", action="store_true", help="replace a file already at the path"
+    )
     store.add_argument("file", type=Path, help="the local file to send")
     store.add_argument("path", help="where to save it, as in harbor/out/scene1.png")
     revoke = commands.add_parser("revoke", help="admin: revoke one grant")

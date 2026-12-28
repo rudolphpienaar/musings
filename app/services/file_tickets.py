@@ -58,6 +58,8 @@ class FileTicket:
         method: ``PUT`` to send it, ``GET`` to fetch it.
         agent: The agent whose grant asked for the ticket.
         expiresAt: Epoch seconds after which the ticket is dead.
+        mayReplace: For a ticket to send: whether it may replace a file
+            already at the path.
 
     Example:
         >>> FileTicket("gemini/a.png", "PUT", "gemini", 1.0).method
@@ -68,6 +70,7 @@ class FileTicket:
     method: TicketMethod
     agent: str
     expiresAt: float
+    mayReplace: bool = False
 
 
 class FileTickets:
@@ -90,7 +93,12 @@ class FileTickets:
         self._lock = threading.Lock()
 
     def ticket_issue(
-        self, path: str, method: TicketMethod, agent: str, now: float | None = None
+        self,
+        path: str,
+        method: TicketMethod,
+        agent: str,
+        now: float | None = None,
+        mayReplace: bool = False,
     ) -> str:
         """Issue a ticket for one request to one path.
 
@@ -100,6 +108,7 @@ class FileTickets:
             method: ``PUT`` to send it, ``GET`` to fetch it.
             agent: The agent whose grant is asking.
             now: Current epoch seconds; the clock when left out.
+            mayReplace: Whether a ticket to send may replace a file.
 
         Returns:
             The secret to present. It is not kept and cannot be shown again.
@@ -118,7 +127,11 @@ class FileTickets:
                 raise TicketsFullError("Too many file tickets are outstanding; try again shortly.")
             secret: str = secrets.token_urlsafe(TICKET_BYTES)
             self.tickets[_secret_digest(secret)] = FileTicket(
-                path=path, method=method, agent=agent, expiresAt=moment + TICKET_SECONDS
+                path=path,
+                method=method,
+                agent=agent,
+                expiresAt=moment + TICKET_SECONDS,
+                mayReplace=mayReplace,
             )
             return secret
 

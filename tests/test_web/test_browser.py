@@ -61,7 +61,12 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     )
 
     (tmp_path / "harbor" / "out").mkdir(parents=True)
-    (tmp_path / "harbor" / "storyboard.md").write_text(STORYBOARD, encoding="utf-8")
+    saved = admin.put(
+        "/files/harbor/storyboard.md",
+        content=STORYBOARD.encode("utf-8"),
+        headers={"X-Musings-Agent": "muse"},
+    )
+    assert saved.status_code == 201
     (tmp_path / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
     (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
@@ -170,6 +175,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     ], "an open branch shows its folders, then its files"
     assert report["twistOpensWithoutSelecting"] is True and report["treeBranchShut"] is True
     assert report["paneOfFolder"] == ["out/", "storyboard.md"]
+    assert report["paneSavers"] == ["", "muse (unverified)"], "the token's holder only says who it is"
     assert report["trail"] == "files/harbor"
     assert report["textShown"] == STORYBOARD and report["fileIsCurrentInTree"] == "harbor/storyboard.md"
     assert report["markupIsNotRun"] is True
