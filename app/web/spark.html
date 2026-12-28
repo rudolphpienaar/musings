@@ -94,8 +94,9 @@
     <form class="say" id="say" hidden autocomplete="off">
       <label class="say-field">
         <span class="say-name said" id="sayName"></span>
-        <input class="field-control" id="sayText" name="text" type="text" enterkeyhint="send"
-               autocapitalize="sentences" maxlength="4000" aria-label="say a line">
+        <textarea class="field-control say-text" id="sayText" name="text" rows="1" enterkeyhint="send"
+                  autocapitalize="sentences" autocomplete="off" maxlength="4000"
+                  aria-label="say a line"></textarea>
       </label>
       <div class="say-actions" id="sayActions"></div>
     </form>

@@ -163,6 +163,20 @@ try {
     await until('the sent line confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'typed in the browser')`);
     report.inputAfterSend = await js(`document.getElementById('sayText').value`);
 
+    // The field is a text area: Shift+Enter starts a new line and the field grows; Enter sends the lot.
+    report.sayIsTextArea = await js(`document.getElementById('sayText').tagName`);
+    const sayHeight = `document.getElementById('sayText').getBoundingClientRect().height`;
+    report.heightEmpty = await js(sayHeight);
+    await type('#sayText', 'first of two');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', modifiers: 8 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8 });
+    await type('#sayText', 'second of two');
+    report.twoLinesTyped = await js(`document.getElementById('sayText').value`);
+    report.heightTwoLines = await js(sayHeight);
+    await enter();
+    await until('the two-line message confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'first of two\\nsecond of two')`);
+    report.heightAfterSend = await js(sayHeight);
+
     await admin('/rooms/main/messages', { author: 'muse', content: '[spark] @rudolph look at this' });
     await until('the line that names the reader', `document.querySelector('.line[data-mention="true"]') !== null`);
     report.mention = await js(`document.querySelector('.line[data-mention="true"] .line-text').textContent`);
