@@ -369,6 +369,19 @@ try {
     report.stateIsNotInTheTree = await js(`!${tree}.some((path) => ['rooms', 'connector', 'pairing-grants.json'].includes(path)) && ${tree}.includes('harbor')`);
     await js(`${pillNamed('#deckPills', '/files')}.click()`);
     report.filesPillClosesIt = await js(`!(${viewing})`);
+
+    // A file saved while the page is open is there the next time the browser is opened, with no reload asked for.
+    await admin('/save', { dir: 'harbor', file: 'saved-later.md', content: 'new' });
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    await until('the browser open again', viewing);
+    await treePress('harbor', '.tree-name');
+    await until('the file saved meanwhile', `${paneRows}.includes('saved-later.md')`);
+    report.seesWhatWasSavedMeanwhile = true;
+    await admin('/save', { dir: '', file: 'top-later.md', content: 'new' });
+    await js(`[...document.querySelectorAll('#viewer .viewer-head .pill')].find((each) => each.textContent === 'reload').click()`);
+    await until('reload asks for the tree too', `${tree}.includes('top-later.md') && ${tree}.includes('harbor/saved-later.md')`);
+    report.reloadRefreshesTheTree = true;
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {

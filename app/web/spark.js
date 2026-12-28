@@ -1907,11 +1907,24 @@ function browser_open() {
         element_get('viewRoom').dataset.side = 'closed';
         foot_draw();
     }
-    listing_fetch('');
-    if (state.browser.selectedKind === 'dir') {
-        listing_fetch(state.browser.selected);
-    }
+    listings_refresh();
     browser_draw();
+}
+
+/**
+ * Ask the server again for every folder on show: the top, each open branch, and the selected folder.
+ *
+ * Agents save files while the page is open, so what was listed a while ago is not what is there now.
+ * What was listed stays on show until the new answer comes.
+ */
+function listings_refresh() {
+    const shown = new Set(['', ...state.browser.expanded]);
+    if (state.browser.selectedKind === 'dir') {
+        shown.add(state.browser.selected);
+    }
+    for (const path of shown) {
+        listing_fetch(path, true);
+    }
 }
 
 /**
@@ -1991,7 +2004,7 @@ function branch_toggle(path) {
         state.browser.expanded.delete(path);
     } else {
         state.browser.expanded.add(path);
-        listing_fetch(path);
+        listing_fetch(path, true);
     }
     browser_draw();
 }
@@ -2012,7 +2025,7 @@ function item_select(path, kind, bytes = 0) {
         listing_fetch(crumb.path);
     }
     if (kind === 'dir') {
-        listing_fetch(path);
+        listing_fetch(path, true);
         browser_draw();
     } else {
         state.browser.narrowPane = 'item';
@@ -2322,7 +2335,7 @@ function browser_draw() {
     if (viewed !== null) {
         head.append(element_make('span', 'viewer-meta', bytes_format(viewed.bytes)), pill_make('download', () => void file_download(viewed.path, status), 'more'));
     } else {
-        head.append(pill_make('reload', () => listing_fetch(browser.selected, true), 'more'));
+        head.append(pill_make('reload', listings_refresh, 'more'));
     }
     const turn = pill_make(browser.narrowPane === 'tree' ? 'show the selection' : 'show the tree', () => {
         browser.narrowPane = browser.narrowPane === 'tree' ? 'item' : 'tree';

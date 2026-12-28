@@ -186,4 +186,5 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["overflowWithFile"] == 0
     assert report["narrowShowsOneColumn"] is True and report["narrowTurnsToTree"] is True
     assert report["stateIsNotInTheTree"] is True and report["filesPillClosesIt"] is True
+    assert report["seesWhatWasSavedMeanwhile"] is True and report["reloadRefreshesTheTree"] is True
     assert report["refusedFiles"] == ["pairing-grants.json", "rooms"]
