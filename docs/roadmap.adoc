@@ -181,6 +181,12 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.33.0 -- done
+
+The web client's room is easier to scan for a speaker. Speakers' colors are spread across the wheel in place of eight shades of sea blue, and no two speakers share one while there are colors to go round; the browser keeps what it gave, so a speaker looks the same in every room and on every visit. A speaker's lines in a row read as one block, with the name once, space above, and the rule beside the text in the speaker's color. A name called out with an at sign takes the color of the speaker it names. The text of a line stays in one color. Grouping consecutive lines under one name is the convention of Slack, Discord and Element; coloring names and not text is that of the IRC clients.
+
+`/who` times the answers to the reader's last line in the room: a running clock beside each speaker still awaited, the time each answer took, "no answer" after ten minutes, and each speaker's usual time as the median of up to nine earlier answers. It is worked out in the browser from the lines it holds, and asks nothing new of the server.
+
 == v0.32.0 -- done
 
 Both spark clients say which version of musings the server runs. The web client shows it beside the server's name in its header, and the terminal client after the address in its title bar and in the banner it prints on joining. Both ask `GET /version`, which needs no token, at the start and every five minutes after, so a server restarted on a new release is shown as it is. A server from before that route is shown by its address alone. `spark` is 0.10.0.

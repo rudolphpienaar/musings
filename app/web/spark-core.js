@@ -10,7 +10,10 @@
  * Key components:
  * - line_parse: turn a message from the server into a line of the room.
  * - mention_checkHas: whether a line calls on a participant.
+ * - mentions_split: a line's text, split at the names it calls out.
+ * - hue_assign: a color for a speaker that no other speaker holds.
  * - names_listRecent: who has spoken lately, and when.
+ * - answers_derive: who has answered the reader's last line, how fast, and who is still awaited.
  * - alive_derive: what a thing under way shows: breathing or stale, and its clock.
  * - lines_merge: add lines from the server to those already held.
  * - window_take: the newest lines to draw, and how many are held back.
@@ -53,6 +56,18 @@ export function home_parse(pathname) {
 }
 /** How long after speaking a participant still counts as here, in milliseconds. */
 export const WHO_WINDOW_MS = 10 * 60 * 1000;
+
+/** How long, in milliseconds, an answer is awaited before it is called none; an answer later than this is not an answer to that line. */
+export const ANSWER_WAIT_MS = 10 * 60 * 1000;
+
+/** How far back, in milliseconds, someone must have spoken in the room to be expected to answer in it. */
+export const ANSWER_KNOWN_MS = 24 * 60 * 60 * 1000;
+
+/** The most past answers a speaker's usual time is taken from. */
+export const ANSWER_SAMPLES = 9;
+
+/** The fewest past answers that make a usual time worth stating. */
+export const ANSWER_SAMPLES_FEWEST = 3;
 /** How long a thing under way may say nothing before it reads as stale, in milliseconds. */
 export const STALE_AFTER_MS = 180_000;
 /** How many lines are drawn at first, and how many more each press of "show earlier" adds. */
@@ -214,6 +229,112 @@ export function names_listRecent(lines, now) {
     return [...latest.entries()]
         .map(([name, lastAt]) => ({ name, lastAt }))
         .sort((first, second) => first.name.localeCompare(second.name));
+}
+
+/**
+ * How one speaker stands against the reader's last line.
+ *
+ * @typedef {object} Answer
+ * @property {string} name - The speaker.
+ * @property {'waiting' | 'answered' | 'none'} state - Still awaited, answered, or the wait ran out.
+ * @property {number} tookMs - How long the answer took, or how long the wait has run, in milliseconds.
+ * @property {number | null} usualMs - The median of the speaker's recent answers to the reader; null with too few to say.
+ */
+
+/**
+ * Find whom a line asks: those it names, or everyone when it names nobody or names all.
+ *
+ * @param {string} text - The line.
+ * @returns {Set<string> | null} The names called, in lower case; null when the line is for everyone.
+ */
+function asked_find(text) {
+    const called = mentions_split(text)
+        .map((part) => part.called)
+        .filter((name) => name !== '');
+    return called.length === 0 || called.includes('all') ? null : new Set(called);
+}
+
+/**
+ * Work out who has answered the reader's last line in a room, how fast, and who is still awaited.
+ *
+ * Only the reader's own lines start a wait, so speakers answering one
+ * another never do. A line that names speakers awaits only those; one that
+ * names nobody, or all, awaits everyone who spoke in the room in the last
+ * day. The first line a speaker says after it, within `ANSWER_WAIT_MS`, is
+ * the answer. A speaker's usual time is the median over the reader's
+ * earlier lines, each wait ended by the reader's next line.
+ *
+ * @param {readonly Line[]} lines - The lines held for one room, oldest first.
+ * @param {string} reader - The name of the one signed in.
+ * @param {number} now - The present time, in milliseconds since the epoch.
+ * @returns {Answer[]} One entry per speaker awaited, by name. Empty when the reader has said nothing held.
+ *
+ * @example
+ * ```js
+ * answers_derive([{ author: 'rudolph', text: 'roll call', at: now - 9000 }, { author: 'dot', text: 'here', at: now - 1000 }], 'rudolph', now);
+ * // [{ name: 'dot', state: 'answered', tookMs: 8000, usualMs: null }]
+ * ```
+ */
+export function answers_derive(lines, reader, now) {
+    const asks = lines.filter((line) => line.author === reader);
+    const last = asks.at(-1);
+    if (last === undefined) {
+        return [];
+    }
+    /** @type {Map<string, number[]>} */
+    const past = new Map();
+    /** @type {Map<string, number>} */
+    const latest = new Map();
+    asks.forEach((ask, index) => {
+        const asked = asked_find(ask.text);
+        const until = Math.min(asks[index + 1]?.at ?? Infinity, ask.at + ANSWER_WAIT_MS);
+        /** @type {Set<string>} */
+        const heard = new Set();
+        for (const line of lines) {
+            const isAnswer = line.at >= ask.at && line.at <= until && line.seq > ask.seq && line.author !== reader;
+            if (!isAnswer || heard.has(line.author) || (asked !== null && !asked.has(line.author.toLowerCase()))) {
+                continue;
+            }
+            heard.add(line.author);
+            if (ask === last) {
+                latest.set(line.author, line.at - ask.at);
+            } else {
+                past.set(line.author, [...(past.get(line.author) ?? []), line.at - ask.at]);
+            }
+        }
+    });
+    const asked = asked_find(last.text);
+    const known = new Set(
+        lines.filter((line) => line.author !== reader && now - line.at <= ANSWER_KNOWN_MS).map((line) => line.author),
+    );
+    const awaited = [...known].filter((name) => asked === null || asked.has(name.toLowerCase()));
+    return awaited.sort((first, second) => first.localeCompare(second)).map((name) => {
+        const samples = (past.get(name) ?? []).slice(-ANSWER_SAMPLES).sort((first, second) => first - second);
+        const usualMs = samples.length < ANSWER_SAMPLES_FEWEST ? null : (samples[Math.floor(samples.length / 2)] ?? null);
+        const took = latest.get(name);
+        if (took !== undefined) {
+            return { name, state: /** @type {const} */ ('answered'), tookMs: took, usualMs };
+        }
+        const waited = now - last.at;
+        return { name, state: /** @type {const} */ (waited > ANSWER_WAIT_MS ? 'none' : 'waiting'), tookMs: waited, usualMs };
+    });
+}
+
+/**
+ * Write how long an answer took, in the fewest words.
+ *
+ * @param {number} milliseconds - The length of time; a negative one reads as zero.
+ * @returns {string} `8 s` under a minute, then `1:12`.
+ *
+ * @example
+ * ```js
+ * took_format(8400); // '8 s'
+ * took_format(72_000); // '1:12'
+ * ```
+ */
+export function took_format(milliseconds) {
+    const seconds = Math.max(0, Math.round(milliseconds / 1000));
+    return seconds < 60 ? `${seconds} s` : clock_format(seconds * 1000);
 }
 
 /**
@@ -670,4 +791,78 @@ export function crumbs_build(path) {
 export function filePath_encode(path) {
     const parts = crumbs_build(path).map((crumb) => encodeURIComponent(crumb.name));
     return parts.length === 0 ? '/files' : `/files/${parts.join('/')}`;
+}
+
+/**
+ * A stretch of a line's text: either plain, or a name called out with an at sign.
+ *
+ * @typedef {object} TextPart
+ * @property {string} text - The stretch, exactly as written.
+ * @property {string} called - The name called, in lower case; empty for plain text.
+ */
+
+/**
+ * Split a line's text at the names it calls out, so each can be drawn in its speaker's color.
+ *
+ * A name counts as called under the rule of `mention_checkHas`: an at sign
+ * that does not follow part of a word, so an address of mail is left alone.
+ * Punctuation closing a sentence is not part of the name.
+ *
+ * @param {string} text - The line as written.
+ * @returns {TextPart[]} The stretches in order; joined, their text is the line. Empty for an empty line.
+ *
+ * @example
+ * ```js
+ * mentions_split('Thanks @Dot.'); // [{text:'Thanks ',called:''},{text:'@Dot',called:'dot'},{text:'.',called:''}]
+ * ```
+ */
+export function mentions_split(text) {
+    /** @type {TextPart[]} */
+    const parts = [];
+    let from = 0;
+    for (const match of text.matchAll(/(^|[^A-Za-z0-9._-])@([A-Za-z0-9][A-Za-z0-9._-]*)/g)) {
+        const name = (match[2] ?? '').replace(/[._-]+$/, '');
+        const start = match.index + (match[1] ?? '').length;
+        if (start > from) {
+            parts.push({ text: text.slice(from, start), called: '' });
+        }
+        from = start + 1 + name.length;
+        parts.push({ text: text.slice(start, from), called: name.toLowerCase() });
+    }
+    if (from < text.length) {
+        parts.push({ text: text.slice(from), called: '' });
+    }
+    return parts;
+}
+
+/**
+ * Give a speaker a color that no other speaker holds, while there are colors to go round.
+ *
+ * A name keeps the color it holds already. A new name takes the color
+ * `nickHue_choose` gives it, or the next one free when that is held; once
+ * every color is held, names share.
+ *
+ * @param {string} name - The speaker.
+ * @param {Readonly<Record<string, number>>} held - The colors given so far, by name.
+ * @returns {number} An index from 0 to `NICK_HUES - 1`.
+ *
+ * @example
+ * ```js
+ * hue_assign('muse', { dot: nickHue_choose('muse') }) !== nickHue_choose('muse'); // true
+ * ```
+ */
+export function hue_assign(name, held) {
+    const kept = Object.hasOwn(held, name) ? held[name] : undefined;
+    if (typeof kept === 'number' && Number.isInteger(kept) && kept >= 0 && kept < NICK_HUES) {
+        return kept;
+    }
+    const taken = new Set(Object.values(held));
+    const wanted = nickHue_choose(name);
+    for (let step = 0; step < NICK_HUES; step += 1) {
+        const hue = (wanted + step) % NICK_HUES;
+        if (!taken.has(hue)) {
+            return hue;
+        }
+    }
+    return wanted;
 }

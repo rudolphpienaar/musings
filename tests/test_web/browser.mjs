@@ -200,6 +200,33 @@ try {
     await until('the line that names the reader', `document.querySelector('.line[data-mention="true"]') !== null`);
     report.mention = await js(`document.querySelector('.line[data-mention="true"] .line-text').textContent`);
 
+    // A speaker's run is one block; each speaker has a color of its own, and a name called out takes that speaker's.
+    await admin('/rooms/main/messages', { author: 'muse', content: '[spark] and a second from muse' });
+    await admin('/rooms/main/messages', { author: 'dot', content: '[spark] thanks @muse. and @nobody, and @all' });
+    await until('the line from dot', `[...document.querySelectorAll('.line')].some((each) => each.dataset.author === 'dot')`);
+    report.blocks = await js(`(() => {
+        const rows = [...document.querySelectorAll('.line:not([data-alive])')].slice(-3);
+        const shade = (element) => getComputedStyle(element).color;
+        const called = [...rows[2].querySelectorAll('.called')];
+        return {
+            authors: rows.map((row) => row.dataset.author),
+            runs: rows.map((row) => row.dataset.run),
+            nameShown: rows.map((row) => getComputedStyle(row.querySelector('.line-nick')).visibility),
+            gapAbove: rows.map((row) => getComputedStyle(row).marginTop !== '0px'),
+            edgeIsNameShade: rows.map((row) => getComputedStyle(row.querySelector('.line-text')).boxShadow.startsWith(shade(row.querySelector('.line-nick')))),
+            speakersDiffer: shade(rows[0].querySelector('.line-nick')) !== shade(rows[2].querySelector('.line-nick')),
+            called: called.map((each) => each.textContent),
+            calledIsMuseShade: called.length === 1 && shade(called[0]) === shade(rows[0].querySelector('.line-nick')),
+            text: rows[2].querySelector('.line-text').textContent,
+            kept: JSON.parse(localStorage.getItem('musings.spark.hues')),
+        };
+    })()`);
+
+    // The list of who is here stands open from the start. The reader's last line in this room was answered by muse and
+    // by dot; in a room where the reader said nothing, nobody is awaited.
+    await until('the list of who is here', `document.querySelectorAll('#who .who-row').length >= 3`);
+    report.whoAnswers = await js(`[...document.querySelectorAll('#who .who-row')].map((row) => row.querySelector('.who-name').textContent + ':' + (row.querySelector('.who-answer')?.dataset.state ?? '-') + ':' + (row.querySelector('.who-answer')?.textContent ?? ''))`);
+
     await admin('/rooms/sketches/messages', { author: 'muse', content: '[spark] a second sketch' });
     await until('an unread count on the other room', `document.querySelector('.seat-count') !== null`);
     report.unreadLater = await js(`[...document.querySelectorAll('.seat')].map((seat) => seat.querySelector('.seat-name').textContent + ':' + (seat.querySelector('.seat-count')?.textContent ?? '0'))`);
@@ -220,6 +247,7 @@ try {
     report.linesAreOnlySpeech = await js(`document.querySelectorAll('.line').length === document.querySelectorAll('.line-text').length && ![...document.querySelectorAll('.line-text')].some((each) => each.textContent.startsWith('/'))`);
     await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/who').click()`);
     report.whoOpen = await js(`document.querySelector('#bay .bay-title').textContent + ':' + document.querySelectorAll('#who .who-row').length`);
+    report.whoAnswersElsewhere = await js(`[...document.querySelectorAll('#who .who-row')].map((row) => row.querySelector('.who-name').textContent + ':' + (row.querySelector('.who-answer')?.dataset.state ?? '-') + ':' + (row.querySelector('.who-answer')?.textContent ?? ''))`);
     await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/who').click()`);
     report.whoClosedByItsOwnPill = await js(`document.getElementById('bay').hidden`);
 
