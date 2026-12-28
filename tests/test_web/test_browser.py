@@ -159,6 +159,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         "rudolph",
     )
 
+    assert report["stalledWhileUnseen"] is True, "with its timers stopped the page cannot have moved on"
     assert "harbor" in report["treeAtTop"] and "harbor/" in report["paneAtTop"]
     assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(report["treeAtTop"])
     assert report["linesHiddenWhileBrowsing"] is True and report["filesPillIsOpen"] == "true"

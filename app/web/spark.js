@@ -137,6 +137,9 @@ class ServerRefusal extends Error {
 }
 
 /** The grant can no longer be used and the reader must pair again. */
+/** How long a request to a sign-in route may take before it is given up, in milliseconds. */
+const FORM_TIMEOUT_MS = 15_000;
+
 class GrantLost extends Error {}
 
 const state = {
@@ -162,6 +165,9 @@ const state = {
     roomsAt: 0,
     /** @type {number | undefined} */ pollTimer: undefined,
     /** @type {number | undefined} */ pairTimer: undefined,
+    /** Whether a question about the pairing is on its way, and when the last one was put. */
+    pairAsking: false,
+    pairAskedAt: 0,
     sideOpen: false,
     askingSignOut: false,
     notice: '',
@@ -330,6 +336,8 @@ async function form_post(path, fields) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams(fields).toString(),
         cache: 'no-store',
+        // A request that hangs would otherwise stop whatever waits on it, for good.
+        signal: AbortSignal.timeout(FORM_TIMEOUT_MS),
     });
     /** @type {Record<string, unknown>} */
     let body = {};
@@ -614,10 +622,16 @@ async function pairing_poll() {
     if (pairing === null) {
         return;
     }
+    if (state.pairAsking) {
+        return;
+    }
     if (Date.now() >= pairing.expiresAt) {
         join_show('The code lapsed before it was approved');
         return;
     }
+    window.clearTimeout(state.pairTimer);
+    state.pairAsking = true;
+    state.pairAskedAt = Date.now();
     try {
         const { status, body } = await form_post('/oauth/token', { grant_type: DEVICE_GRANT, device_code: pairing.deviceCode });
         if (state.pairing !== pairing) {
@@ -637,7 +651,17 @@ async function pairing_poll() {
             return;
         }
         if (body.error === 'expired_token') {
-            join_show('The code lapsed before it was approved');
+            // A code is collected once. If this page was reloaded as the answer came, the page before it
+            // may have been the one to collect it, and left the grant where this one can find it.
+            const kept = grant_read();
+            if (kept !== null) {
+                stored_write(sessionStorage, PAIRING_KEY, null);
+                state.grant = kept;
+                state.pairing = null;
+                room_start();
+                return;
+            }
+            join_show('The code lapsed, or was already collected; ask again');
             return;
         }
         if (body.error === 'slow_down') {
@@ -645,8 +669,27 @@ async function pairing_poll() {
         }
     } catch {
         // The server is away; the clock goes stale by itself and the next poll tries again.
+    } finally {
+        state.pairAsking = false;
     }
     state.pairTimer = window.setTimeout(() => void pairing_poll(), pairing.intervalMs);
+}
+
+/**
+ * Ask about the pairing at once when the page is looked at again.
+ *
+ * A browser slows or stops the timers of a page that is not on show, so the approval is often given while
+ * this page is not asking. Asking sooner than the server's interval would be answered with a longer one, so
+ * a page that asked a moment ago is left to its timer.
+ */
+function pairing_wake() {
+    const pairing = state.pairing;
+    if (pairing === null || document.visibilityState !== 'visible') {
+        return;
+    }
+    if (Date.now() - state.pairAskedAt >= pairing.intervalMs) {
+        void pairing_poll();
+    }
 }
 
 /**
@@ -2589,6 +2632,10 @@ function page_start() {
         return;
     }
     join_show('');
+}
+
+for (const woken of ['visibilitychange', 'pageshow', 'focus', 'online']) {
+    (woken === 'visibilitychange' ? document : window).addEventListener(woken, pairing_wake);
 }
 
 page_start();

@@ -174,6 +174,8 @@ def test_the_code_a_person_sees_is_not_a_credential(
     assert approve(test_client, pending["user_code"], auth_headers, READ_ONLY).status_code == 409
     monkeypatch.setattr(ps, "INTERVAL_SECONDS", 0)
     assert token(test_client, code).status_code == 200
+    monkeypatch.setattr(ps, "RECOLLECT_SECONDS", 0.0)
+    paired_store._collected.clear()
     assert token(test_client, code).json()["error"] == "expired_token"
 
 
@@ -337,3 +339,51 @@ def test_token_endpoint_refuses_what_is_not_a_proper_form(test_client, paired_st
     password = test_client.post(f"{OAUTH}/token", data={"grant_type": "password"})
     assert password.json()["error"] == "unsupported_grant_type"
     assert set(password.json()) == {"error", "error_description"}
+
+
+def test_a_collected_code_gives_the_same_tokens_again_for_a_minute_and_not_after(
+    test_client, auth_headers, monkeypatch
+) -> None:
+    """An answer lost on its way can be asked for again; a renewed or old one cannot."""
+    from app.core.config import settings_get
+    from app.services import pairing_store as ps
+
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    monkeypatch.setattr(ps, "INTERVAL_SECONDS", 0)
+
+    def code_start() -> str:
+        """Start a pairing, approve it, and return its device code."""
+        started = test_client.post(
+            "/api/v1/oauth/device_authorization", data={"client_id": "dot", "scope": "messages:read"}
+        ).json()
+        approval = {"user_code": started["user_code"], "agent": "dot", "scopes": ["messages:read"]}
+        assert test_client.post("/api/v1/pairing/approve", json=approval, headers=auth_headers).status_code == 200
+        return started["device_code"]
+
+    def code_collect(deviceCode: str):
+        """Ask for the tokens of a device code."""
+        form = {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": deviceCode}
+        return test_client.post("/api/v1/oauth/token", data=form)
+
+    first = code_start()
+    tokens = code_collect(first).json()
+    again = code_collect(first)
+    assert again.status_code == 200 and again.json() == tokens
+    assert len(test_client.get("/api/v1/pairing/grants", headers=auth_headers).json()) == 1
+
+    renewal = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+    assert test_client.post("/api/v1/oauth/token", data=renewal).status_code == 200
+    assert code_collect(first).json()["error"] == "expired_token", "renewed tokens are not handed out again"
+
+    second = code_start()
+    assert code_collect(second).status_code == 200
+    monkeypatch.setattr(ps, "RECOLLECT_SECONDS", 0.0)
+    third = code_start()
+    assert code_collect(third).status_code == 200
+    assert code_collect(third).json()["error"] == "expired_token", "past the window the code is spent"
+
+    revoked = code_start()
+    monkeypatch.setattr(ps, "RECOLLECT_SECONDS", 60.0)
+    granted = code_collect(revoked).json()
+    assert test_client.delete(f"/api/v1/pairing/grants/{granted['grant_id']}", headers=auth_headers).status_code == 200
+    assert code_collect(revoked).json()["error"] == "expired_token", "a revoked grant is not handed out again"
