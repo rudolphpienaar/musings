@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from urllib.parse import parse_qs, unquote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -63,6 +64,7 @@ from app.core.config import USERS_DIR_NAME, settings_get
 from app.core.security import token_verify
 from app.models.pairing import (
     REDIRECT_MAX_LENGTH,
+    USER_PATTERN,
     ClientCreate,
     ClientCreated,
     ClientInfo,
@@ -77,6 +79,7 @@ from app.models.pairing import (
     PairStarted,
     PairStatus,
     PairTokens,
+    UserKnown,
 )
 from app.services import pairing_store
 from app.services.file_store import FileStore, file_store_get
@@ -298,6 +301,60 @@ USER_NAMES_RESERVED: frozenset[str] = frozenset({MAIN_ROOM_NAME, "feed"})
 router = APIRouter(dependencies=[Depends(pairing_checkIsEnabled)])
 
 
+def userName_checkIsValid(name: str) -> bool:
+    """Decide whether a name can be a user's.
+
+    Args:
+        name: The name asked for.
+
+    Returns:
+        True if it is an agent's name with no dot in it, can be a room's
+        name, and is not one of the reserved ones.
+
+    Example:
+        >>> userName_checkIsValid("reza"), userName_checkIsValid("main"), userName_checkIsValid("a.b")
+        (True, False, False)
+    """
+    if name in USER_NAMES_RESERVED or re.fullmatch(USER_PATTERN, name) is None:
+        return False
+    try:
+        name_check(name)
+    except RoomNameError:
+        return False
+    return True
+
+
+@router.get("/users/{name}", response_model=UserKnown)
+def user_find(
+    name: str,
+    response: Response,
+    files: FileStore = Depends(file_store_get),
+) -> UserKnown:
+    """Say whether there is a user of a name. Needs no token.
+
+    The web client asks this before anyone has signed in, to tell a new
+    user from one coming back. It gives away that a name is in use and
+    nothing more; the name is in the address the user was given.
+
+    Args:
+        name: The name, from the path.
+        response: The response, to forbid caching.
+        files: The file store, whose ``users`` folder is the record.
+
+    Returns:
+        The name, and whether a user of it has been made. A name that
+        could not be a user's is answered as not existing.
+
+    Example:
+        >>> from pathlib import Path
+        >>> user_find("reza", Response(), FileStore(Path("/nonexistent"))).exists
+        False
+    """
+    _response_seal(response)
+    isKnown: bool = userName_checkIsValid(name) and bool(files.roomFolder_find(name))
+    return UserKnown(name=name, exists=isKnown)
+
+
 @router.post(
     "/oauth/device_authorization",
     response_model=PairStarted,
@@ -314,7 +371,9 @@ async def device_authorize(
     or more of ``messages:read``, ``messages:post``, ``rooms:manage``,
     ``files:read`` and ``files:write``
     separated by a
-    space.
+    space. With ``home=true`` the device asks to be a user: confined to
+    a room and folder of its own name. It can then be approved in no
+    other way, so a slip in the approval cannot give it more.
 
     Args:
         request: The form-encoded request, also the caller's address.
@@ -344,9 +403,14 @@ async def device_authorize(
                 "files:read and files:write.",
             )
         return _error_render("invalid_request", "client_id must be an agent name.")
+    wantsHome: bool = form.get("home", "") == "true"
+    if wantsHome and not userName_checkIsValid(asked.agent):
+        return _error_render("invalid_request", f"No user can be named {asked.agent!r}.")
     address: str = request.client.host if request.client else UNKNOWN_ADDRESS
     try:
-        started: PairStart = store.pairing_start(asked.agent, asked.scopes, address)
+        started: PairStart = store.pairing_start(
+            asked.agent, asked.scopes, address, wantsHome=wantsHome
+        )
     except PairingBusyError as error:
         return _error_render(
             "temporarily_unavailable", str(error), status.HTTP_429_TOO_MANY_REQUESTS
@@ -569,13 +633,10 @@ def pairing_approve(
             the agent's name cannot be a user's.
     """
     _response_seal(response)
-    if payload.home:
-        try:
-            if payload.agent in USER_NAMES_RESERVED:
-                raise RoomNameError(f"No user can be named {payload.agent!r}.")
-            name_check(payload.agent)
-        except RoomNameError as error:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    if payload.home and not userName_checkIsValid(payload.agent):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"No user can be named {payload.agent!r}."
+        )
     try:
         store.pairing_approve(payload.userCode, payload.agent, payload.scopes, payload.home)
     except PairingUnknownError as error:

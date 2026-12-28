@@ -41,6 +41,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 Scope = Literal["messages:read", "messages:post", "rooms:manage", "files:read", "files:write"]
 
 AGENT_PATTERN: str = r"^[a-z0-9][a-z0-9._-]{0,62}$"
+# A user's name is an agent's name with no dot in it, so that it can follow
+# ``/spark/`` in the address of the web client without being taken for one of
+# the page's files.
+USER_PATTERN: str = r"^[a-z0-9][a-z0-9_-]{0,62}$"
 USER_CODE_PATTERN: str = r"^[0-9A-F]{10}$"
 SECRET_PATTERN: str = r"^[A-Za-z0-9_-]+$"
 SECRET_MAX_LENGTH: int = 128
@@ -285,6 +289,22 @@ class GrantWidening(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     add: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES))
+
+
+class UserKnown(BaseModel):
+    """Whether there is a user of a name; all that is said without a token.
+
+    Attributes:
+        name: The name asked about.
+        exists: True if a user of that name has been made.
+
+    Example:
+        >>> UserKnown(name="reza", exists=False).exists
+        False
+    """
+
+    name: str
+    exists: bool
 
 
 class PairStatus(BaseModel):

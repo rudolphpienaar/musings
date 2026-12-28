@@ -24,14 +24,18 @@ Dependencies:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import Response
 
+from app.models.pairing import USER_PATTERN
+
 WEB_DIR: Path = Path(__file__).resolve().parent / "web"
 PAGE_NAME: str = "spark.html"
 PAGE_PATH: str = "/spark"
+PAGE_TYPE: str = "text/html; charset=utf-8"
 FONT_TYPE: str = "font/woff2"
 TEXT_TYPE: str = "text/plain; charset=utf-8"
 ASSETS: dict[str, str] = {
@@ -95,30 +99,45 @@ async def page_serve() -> Response:
         >>> asyncio.run(page_serve()).media_type
         'text/html; charset=utf-8'
     """
-    return _file_respond(PAGE_NAME, "text/html; charset=utf-8")
+    return _file_respond(PAGE_NAME, PAGE_TYPE)
 
 
 async def asset_serve(name: str) -> Response:
-    """Serve one of the files the page loads.
+    """Serve one of the files the page loads, or the page itself for a user.
+
+    ``/spark/reza`` is the web client for the user ``reza``: the same
+    page, which reads the name from its own address. A user's name has
+    no dot in it and every file of the page has one, so the two are
+    never confused. The page is served whether or not there is such a
+    user; it asks the server that itself.
 
     Args:
-        name: The file asked for, as the page names it.
+        name: What follows ``/spark/``: a file as the page names it, or
+            a user's name.
 
     Returns:
-        The file, served as the type ``ASSETS`` gives it.
+        The file, served as the type ``ASSETS`` gives it; or the page,
+        with the addresses of its files made to fit where it is served.
 
     Raises:
-        HTTPException: 404 for any name that is not in ``ASSETS``.
+        HTTPException: 404 for a name that is neither.
 
     Example:
         >>> import asyncio
         >>> asyncio.run(asset_serve("spark.css")).media_type
         'text/css; charset=utf-8'
+        >>> asyncio.run(asset_serve("reza")).media_type
+        'text/html; charset=utf-8'
     """
     mediaType: str | None = ASSETS.get(name)
-    if mediaType is None:
+    if mediaType is not None:
+        return _file_respond(name, mediaType)
+    if re.fullmatch(USER_PATTERN, name) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
-    return _file_respond(name, mediaType)
+    page: Response = _file_respond(PAGE_NAME, PAGE_TYPE)
+    # The page names its files relative to /spark; one step deeper, the same files are beside it.
+    body: bytes = bytes(page.body).replace(b'"spark/spark.', b'"spark.')
+    return Response(content=body, media_type=PAGE_TYPE, headers=PAGE_HEADERS)
 
 
 def web_register(app: FastAPI) -> None:

@@ -233,9 +233,9 @@ def test_a_generic_client_discovers_the_room_tools_and_the_file_tools(stack: Sta
     assert tools["list_files"].annotations.read_only_hint is True
     assert tools["read_file"].annotations.read_only_hint is True
     assert tools["write_file"].annotations.read_only_hint is False
-    assert sorted(tools["write_file"].input_schema["properties"]) == ["content", "overwrite", "path"]
+    assert sorted(tools["write_file"].input_schema["properties"]) == ["content", "overwrite", "path", "room"]
     assert tools["write_file"].input_schema["required"] == ["path", "content"]
-    assert sorted(tools["upload_ticket"].input_schema["properties"]) == ["overwrite", "path"]
+    assert sorted(tools["upload_ticket"].input_schema["properties"]) == ["overwrite", "path", "room"]
     reading, posting = tools["list_messages"], tools["post_message"]
     assert reading.annotations.read_only_hint is True
     assert sorted(reading.input_schema["properties"]) == ["after_id", "limit", "room"]
@@ -913,3 +913,43 @@ def test_an_assistant_does_not_replace_a_file_unless_it_says_so(stack: Stack, tm
         "a.md": ("gemini", True),
         "b.png": (None, False),
     }
+
+
+def test_an_assistant_names_the_room_and_the_file_lands_in_that_rooms_folder(
+    stack: Stack, tmp_path: Path
+) -> None:
+    """With room given, every file tool works inside the room's folder: a user's own, or the shared tree."""
+    tokens = stack.tokens_obtain(FILES)
+    (tmp_path / "users" / "reza").mkdir(parents=True)
+    for name in ("reza", "sketches"):
+        assert stack.web.post("/api/v1/rooms", json={"name": name}, headers=ADMIN).status_code in (200, 201)
+
+    async def work(client: Client):
+        rooms = await client.call_tool("list_rooms", {})
+        wrote = await client.call_tool("write_file", {"path": "art/plan.md", "content": "for reza", "room": "reza"})
+        shared = await client.call_tool("write_file", {"path": "gemini/shared.md", "content": "s", "room": "sketches"})
+        listed = await client.call_tool("list_files", {"room": "reza"})
+        read = await client.call_tool("read_file", {"path": "art/plan.md", "room": "reza"})
+        up = await client.call_tool("upload_ticket", {"path": "art/pic.png", "room": "reza"})
+        down = await client.call_tool("download_ticket", {"path": "art/plan.md", "room": "reza"})
+        refused = [
+            await client.call_tool("write_file", {"path": "x.md", "content": "x", "room": "nowhere"}),
+            await client.call_tool("write_file", {"path": "../../escape.md", "content": "x", "room": "reza"}),
+            await client.call_tool("list_files", {"room": "nowhere"}),
+        ]
+        return rooms, wrote, shared, listed, read, up, down, refused
+
+    rooms, wrote, shared, listed, read, up, down, refused = mcp_run(stack, tokens["access_token"], work)
+    homes = {room["name"]: room["files_home"] for room in rooms.structured_content["rooms"]}
+    assert homes == {"main": "", "reza": "users/reza", "sketches": ""}
+    assert wrote.structured_content["path"] == "users/reza/art/plan.md"
+    assert (tmp_path / "users" / "reza" / "art" / "plan.md").read_text(encoding="utf-8") == "for reza"
+    assert (tmp_path / "gemini" / "shared.md").read_text(encoding="utf-8") == "s"
+    assert listed.structured_content["path"] == "users/reza"
+    assert [entry["name"] for entry in listed.structured_content["entries"]] == ["art"]
+    assert read.structured_content["content"] == "for reza"
+    assert up.structured_content["path"] == "users/reza/art/pic.png"
+    assert down.structured_content["path"] == "users/reza/art/plan.md"
+    assert all(result.is_error for result in refused), [result.is_error for result in refused]
+    assert "no room named 'nowhere'" in str(refused[0].content)
+    assert not (tmp_path / "escape.md").exists() and not (tmp_path / "users" / "escape.md").exists()

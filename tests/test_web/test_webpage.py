@@ -94,3 +94,18 @@ def test_the_pages_logic_passes_its_own_tests_under_node() -> None:
         timeout=120,
     )
     assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-2000:]
+
+
+def test_a_users_page_is_the_same_page_with_its_files_found_from_one_step_deeper(
+    test_client: TestClient,
+) -> None:
+    """/spark/NAME serves the page for a user; a name with a dot in it is a file or nothing."""
+    plain = test_client.get("/spark")
+    user = test_client.get("/spark/reza")
+    assert user.status_code == 200 and user.headers["content-type"] == plain.headers["content-type"]
+    assert user.headers["content-security-policy"] == plain.headers["content-security-policy"]
+    assert 'href="spark.css"' in user.text and 'src="spark.js"' in user.text
+    assert 'href="spark/spark.css"' in plain.text and "spark/spark." not in user.text
+    assert user.text.replace('"spark.', '"spark/spark.') == plain.text
+    for name in ("reza.js", "Reza", "a/b", "-x", "x" * 64):
+        assert test_client.get(f"/spark/{name}").status_code == 404, name

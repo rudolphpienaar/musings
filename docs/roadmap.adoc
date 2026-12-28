@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.31.0 -- done
+
+Users, second stage. The web client is served at `/spark/NAME` for a user: it opens on that user's room, keeps its own grant, and asks to be confined, which the server then holds the approval to. `GET /users/{name}` tells the page whether the user is new. The connector's file tools take a `room`, and place the path in that room's folder.
+
 == v0.30.0 -- done
 
 Users, first stage. Approving a device with `home` (`musings-pair approve --user`) makes the agent a user: a room and a folder of its name, and a grant confined to them. Such a grant lists, reads and posts in its own room only, and its file paths all lie under `users/NAME`; everything else answers 404. Agents save a room's files through the room, `PUT /rooms/{room}/files/{path}`, and the server places them in the room's folder, which the listing of rooms names as `files_home`. Existing grants and paths are unchanged. Still to come: the web client at `/spark/NAME`, and the connector's file tools taking a room.

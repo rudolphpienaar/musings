@@ -176,6 +176,8 @@ class PendingPair:
         isDenied: Whether the administrator refused the request.
         isHome: Whether the approval confines the grant to the agent's
             own room and folder.
+        wantsHome: Whether the device itself asked to be so confined, in
+            which case it cannot be approved any other way.
     """
 
     userCode: str
@@ -188,6 +190,7 @@ class PendingPair:
     signIn: SignIn | None = None
     isDenied: bool = False
     isHome: bool = False
+    wantsHome: bool = False
 
 
 @dataclass
@@ -479,6 +482,7 @@ class PairingStore:
         scopes: frozenset[Scope],
         address: str,
         signIn: SignIn | None = None,
+        wantsHome: bool = False,
     ) -> PairStart:
         """Open a request to be paired.
 
@@ -492,6 +496,8 @@ class PairingStore:
             signIn: For a connector's browser sign-in, what it asked for.
                 The secret returned is then the browser's, to poll
                 ``signin_poll`` with, and ``pairing_redeem`` refuses it.
+            wantsHome: The device asks to be a user, confined to a room
+                and folder of its own name.
 
         Returns:
             The device code and the verification code.
@@ -529,6 +535,7 @@ class PairingStore:
                 address=address,
                 expires=now + PAIR_SECONDS,
                 signIn=signIn,
+                wantsHome=wantsHome,
             )
             return PairStart(deviceCode=deviceCode, userCode=userCode)
 
@@ -567,6 +574,10 @@ class PairingStore:
                 raise PairingMismatchError("Agent/scopes do not match the pending request.")
             if isHome and pair.signIn is not None:
                 raise PairingMismatchError("A connector's sign-in cannot be confined to a user.")
+            if pair.wantsHome and not isHome:
+                raise PairingMismatchError(
+                    "This device asked to be a user; approve it as one (--user), or deny it."
+                )
             pair.approvedScopes = scopes
             pair.isHome = isHome
 
