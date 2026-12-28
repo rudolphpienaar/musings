@@ -97,7 +97,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["sendPillWhenEmpty"] == 0 and report["sendPillWhenTyped"] == 1
     assert report["inputAfterSend"] == ""
     said = [each for each in Room(admin, "x").lines_list() if each.author == "rudolph"]
-    assert [each.text for each in said] == ["typed in the browser"]
+    assert [each.text for each in said] == ["typed in the browser", "first of two\nsecond of two"]
 
     assert report["mention"] == "@rudolph look at this"
     assert report["unreadLater"] == ["main:0", "sketches:1"]
@@ -164,6 +164,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         "rudolph",
     )
 
+    assert report["sayIsTextArea"] == "TEXTAREA"
+    assert report["twoLinesTyped"] == "first of two\nsecond of two"
+    assert report["heightTwoLines"] > report["heightEmpty"] == report["heightAfterSend"]
     assert report["stalledWhileUnseen"] is True, "with its timers stopped the page cannot have moved on"
     assert "harbor" in report["treeAtTop"] and "harbor/" in report["paneAtTop"]
     assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(report["treeAtTop"])

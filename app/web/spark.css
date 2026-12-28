@@ -985,6 +985,19 @@ button {
   min-width: 0;
 }
 
+/* The line to say is a text area, one line tall until more is typed. A
+ * browser offers to fill a one-line field with saved passwords and cards;
+ * it treats a text area as free text. */
+.say-text {
+  display: block;
+  max-height: 9em;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+
 .say-name {
   flex: none;
   max-width: 40%;

@@ -1163,13 +1163,17 @@ function notice_draw() {
  * Draw what the input offers: the pill that sends, or what Enter does.
  */
 function sayActions_draw() {
-    const text = /** @type {HTMLInputElement} */ (element_get('sayText')).value.trim();
+    const input = /** @type {HTMLTextAreaElement} */ (element_get('sayText'));
+    const text = input.value.trim();
+    // The field is as tall as what is typed, up to the limit its style sets, and one line when empty.
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
     const actions = element_get('sayActions');
     const hasPill = actions.firstElementChild instanceof HTMLButtonElement;
     if (text !== '' && !hasPill) {
         actions.replaceChildren(pill_make('send', () => void line_say(), 'act'));
     } else if (text === '' && (hasPill || actions.childElementCount === 0)) {
-        actions.replaceChildren(element_make('span', 'need', 'Type a line; Enter sends it.'));
+        actions.replaceChildren(element_make('span', 'need', 'Type a line; Enter sends it, Shift+Enter starts a new line.'));
     }
 }
 
@@ -1181,7 +1185,7 @@ function sayActions_draw() {
  * the line is put back in the input and the page says what stands.
  */
 async function line_say() {
-    const input = /** @type {HTMLInputElement} */ (element_get('sayText'));
+    const input = /** @type {HTMLTextAreaElement} */ (element_get('sayText'));
     const text = input.value.trim();
     const grant = state.grant;
     if (text === '' || grant === null) {
@@ -2525,6 +2529,14 @@ function controls_bind() {
         void line_say();
     });
     element_get('sayText').addEventListener('input', sayActions_draw);
+    element_get('sayText').addEventListener('keydown', (event) => {
+        // A text area takes Enter as a new line. Here Enter sends, as it did when the field was one line,
+        // and Shift+Enter is the new line. An Enter that ends a composition of characters is left alone.
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            void line_say();
+        }
+    });
     element_get('rail').addEventListener('click', () => gutter_set(false));
     element_get('earlierMore').addEventListener('click', () => {
         const field = element_get('lines');
