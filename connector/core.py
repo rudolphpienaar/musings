@@ -143,8 +143,9 @@ class CoreClient:
         path: str,
         token: str,
         params: dict[str, str] | None = None,
-        body: dict[str, str] | None = None,
+        body: dict[str, str | bool] | None = None,
         content: bytes | None = None,
+        isCreateOnly: bool = False,
     ) -> httpx.Response:
         """Send one call to the main server and refuse on its refusal.
 
@@ -155,6 +156,7 @@ class CoreClient:
             params: Query parameters, if any.
             body: JSON body, if any.
             content: Raw body, if any, in place of a JSON one.
+            isCreateOnly: Ask that a write apply only if nothing is there.
 
         Returns:
             The successful answer.
@@ -168,6 +170,8 @@ class CoreClient:
             "Authorization": f"Bearer {token}",
             CONNECTOR_KEY_HEADER: self._key_read(),
         }
+        if isCreateOnly:
+            headers["If-None-Match"] = "*"
         try:
             response: httpx.Response = await self._client.request(
                 method,
@@ -376,13 +380,16 @@ class CoreClient:
         except httpx.HTTPError as error:
             raise CoreUnreachable("The room is not answering.") from error
 
-    async def file_write(self, token: str, path: str, content: bytes) -> FileStoredResponse:
-        """Save bytes as a file, replacing what was there.
+    async def file_write(
+        self, token: str, path: str, content: bytes, mayReplace: bool = False
+    ) -> FileStoredResponse:
+        """Save bytes as a file, replacing what was there only if told it may.
 
         Args:
             token: The assistant's bearer token.
             path: Where to save, relative to the base.
             content: The file's bytes.
+            mayReplace: Whether a file already at the path is replaced.
 
         Returns:
             The stored path, byte count and SHA-256 digest.
@@ -390,24 +397,28 @@ class CoreClient:
         Raises:
             CoreRefusal: 401 for a bad token, 403 without ``files:write``
                 or for a place that is the server's own, 400 for a path
-                that escapes the base, 409 when the target is a directory.
+                that escapes the base, 409 when the target is a directory,
+                412 when a file is there and ``mayReplace`` is false.
             CoreUnreachable: When the main server cannot be asked.
 
         Example:
             >>> stored = await core.file_write(token, "gemini/a.md", b"hello")  # doctest: +SKIP
         """
         response: httpx.Response = await self._request_send(
-            "PUT", _filesPath_build(path), token, content=content
+            "PUT", _filesPath_build(path), token, content=content, isCreateOnly=not mayReplace
         )
         return _answer_parse(FileStoredResponse, response)
 
-    async def ticket_create(self, token: str, path: str, method: str) -> FileTicketIssued:
+    async def ticket_create(
+        self, token: str, path: str, method: str, mayReplace: bool = False
+    ) -> FileTicketIssued:
         """Ask for a one-use ticket to send or fetch one file without a token.
 
         Args:
             token: The assistant's bearer token.
             path: The file, relative to the base.
             method: ``PUT`` to send it, ``GET`` to fetch it.
+            mayReplace: For sending: whether a file already there is replaced.
 
         Returns:
             The ticket's secret and how long it lasts.
@@ -415,14 +426,18 @@ class CoreClient:
         Raises:
             CoreRefusal: 401 for a bad token, 403 without the scope the
                 direction needs or for a place that is the server's own,
-                404 for a ticket to fetch what is not there.
+                404 for a ticket to fetch what is not there, 412 for one
+                to send where a file is and ``mayReplace`` is false.
             CoreUnreachable: When the main server cannot be asked.
 
         Example:
             >>> ticket = await core.ticket_create(token, "gemini/a.png", "PUT")  # doctest: +SKIP
         """
         response: httpx.Response = await self._request_send(
-            "POST", "/tickets", token, body={"path": path, "method": method}
+            "POST",
+            "/tickets",
+            token,
+            body={"path": path, "method": method, "overwrite": mayReplace},
         )
         return _answer_parse(FileTicketIssued, response)
 

@@ -18,10 +18,11 @@ Typical usage:
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path, PurePath
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.config import CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME
@@ -33,6 +34,8 @@ from app.models.file import (
     FileStoredResponse,
 )
 from app.services.file_store import (
+    FileOccupiedError,
+    Saver,
     FileStore,
     FileTargetError,
     PathTraversalError,
@@ -60,6 +63,15 @@ router = APIRouter()
 # A ticket lets a sandbox with no credential send one file. The cap keeps a
 # leaked or misused ticket from filling the disk.
 TICKET_UPLOAD_MAX_BYTES: int = 256 * 1024 * 1024
+
+# A holder of the service token may say who it is when it saves. The server
+# cannot check the name, and listings mark it as given, not known.
+AGENT_HEADER: str = "X-Musings-Agent"
+AGENT_NAME_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# RFC 9110, section 13.1.2: "If-None-Match: *" asks that the method apply
+# only if nothing is there yet.
+CREATE_ONLY: str = "*"
+OCCUPIED_HINT: str = "Nothing was changed; ask to overwrite if it is to be replaced."
 
 PRIVATE_NAMES: tuple[str, ...] = (
     ROOMS_DIR_NAME,
@@ -142,8 +154,32 @@ def entry_answer(store: FileStore, filePath: str, isConfined: bool) -> FileRespo
     return JSONResponse(listing.model_dump(mode="json"), headers={ENTRY_HEADER: "directory"})
 
 
+def saver_resolve(grant: Grant | None, declared: str | None) -> Saver | None:
+    """Work out whose name a save is recorded under.
+
+    Args:
+        grant: The grant of a paired agent, or None for the service token.
+        declared: What the ``X-Musings-Agent`` header said, if sent.
+
+    Returns:
+        The grant's agent, which the server knows; or, for the service
+        token, the name its holder gave for itself, marked as such; or
+        None when the token's holder gave no usable name.
+    """
+    if grant is not None:
+        return Saver(grant.agent, True)
+    if declared is not None and AGENT_NAME_PATTERN.fullmatch(declared):
+        return Saver(declared, False)
+    return None
+
+
 async def upload_store(
-    store: FileStore, filePath: str, chunks: AsyncIterator[bytes], isConfined: bool
+    store: FileStore,
+    filePath: str,
+    chunks: AsyncIterator[bytes],
+    isConfined: bool,
+    saver: Saver | None = None,
+    isCreateOnly: bool = False,
 ) -> FileStoredResponse:
     """Store a stream of bytes as a file, replacing what was there.
 
@@ -153,6 +189,8 @@ async def upload_store(
         chunks: The file's bytes as they arrive.
         isConfined: Whether the writer is kept from the server's own
             state, as every writer but the service token's holder is.
+        saver: Who is saving, to be shown in listings.
+        isCreateOnly: Refuse if a file is already there.
 
     Returns:
         The stored path, byte count, and SHA-256 digest.
@@ -161,12 +199,17 @@ async def upload_store(
         HTTPException: 400 when the target would escape the base; 403
             when a confined writer names a place that is the server's
             own; 409 when the target is a directory or sits under a
-            file; 413 when a capped stream runs over its cap.
+            file; 412 when ``isCreateOnly`` and a file is there; 413
+            when a capped stream runs over its cap.
     """
     try:
         if isConfined:
             target_checkIsWritable(store, relativePath_resolve(store.baseDir, filePath))
-        return await store.file_write(filePath, chunks)
+        return await store.file_write(filePath, chunks, saver, isCreateOnly)
+    except FileOccupiedError as error:
+        raise HTTPException(
+            status.HTTP_412_PRECONDITION_FAILED, f"{error} {OCCUPIED_HINT}"
+        ) from error
     except PathTraversalError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except FileTargetError as error:
@@ -231,6 +274,8 @@ async def file_save(
     payload: FileSaveRequest,
     store: FileStore = Depends(file_store_get),
     grant: Grant | None = Depends(message_verify("files:write")),
+    ifNoneMatch: str | None = Header(default=None, alias="If-None-Match"),
+    declared: str | None = Header(default=None, alias=AGENT_HEADER),
 ) -> FileSaveResponse:
     """Save posted content to a file under the base directory.
 
@@ -239,18 +284,31 @@ async def file_save(
         store: File store.
         grant: None for the service token; the grant of a paired agent,
             which may not write where the server keeps its own state.
+        ifNoneMatch: ``*`` to refuse if a file is already there.
+        declared: The name a holder of the service token gives itself.
 
     Returns:
         The save outcome.
 
     Raises:
         HTTPException: 400 when the target would escape the base; 403
-            when a paired agent names a place that is the server's own.
+            when a paired agent names a place that is the server's own;
+            412 when asked not to replace and a file is there.
     """
     try:
         if grant is not None:
             target_checkIsWritable(store, path_resolve(store.baseDir, payload.dir, payload.file))
-        return store.file_save(payload.dir, payload.file, payload.content)
+        return store.file_save(
+            payload.dir,
+            payload.file,
+            payload.content,
+            saver_resolve(grant, declared),
+            ifNoneMatch == CREATE_ONLY,
+        )
+    except FileOccupiedError as error:
+        raise HTTPException(
+            status.HTTP_412_PRECONDITION_FAILED, f"{error} {OCCUPIED_HINT}"
+        ) from error
     except PathTraversalError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
 
@@ -265,6 +323,8 @@ async def file_put(
     request: Request,
     store: FileStore = Depends(file_store_get),
     grant: Grant | None = Depends(message_verify("files:write")),
+    ifNoneMatch: str | None = Header(default=None, alias="If-None-Match"),
+    declared: str | None = Header(default=None, alias=AGENT_HEADER),
 ) -> FileStoredResponse:
     """Store the raw request body as a file under the base directory.
 
@@ -277,6 +337,8 @@ async def file_put(
         store: File store.
         grant: None for the service token; the grant of a paired agent,
             which may not write where the server keeps its own state.
+        ifNoneMatch: ``*`` to refuse if a file is already there.
+        declared: The name a holder of the service token gives itself.
 
     Returns:
         The stored path, byte count, and SHA-256 digest.
@@ -284,9 +346,17 @@ async def file_put(
     Raises:
         HTTPException: 400 when the target would escape the base; 403
             when a paired agent names a place that is the server's own;
-            409 when the target is a directory or sits under a file.
+            409 when the target is a directory or sits under a file;
+            412 when asked not to replace and a file is there.
     """
-    return await upload_store(store, filePath, request.stream(), grant is not None)
+    return await upload_store(
+        store,
+        filePath,
+        request.stream(),
+        grant is not None,
+        saver_resolve(grant, declared),
+        ifNoneMatch == CREATE_ONLY,
+    )
 
 
 @router.get("/files", response_model=None)
@@ -349,15 +419,18 @@ async def ticket_put(
 
     Raises:
         HTTPException: 404 when the ticket is unknown, used, lapsed or
-            for fetching; otherwise as an upload by a grant, and 413
-            when the body is larger than ``TICKET_UPLOAD_MAX_BYTES``.
+            for fetching; otherwise as an upload by a grant: 412 when a
+            file is there and the ticket was not issued to replace it,
+            413 when the body is larger than ``TICKET_UPLOAD_MAX_BYTES``.
     """
     try:
         held: FileTicket = tickets.ticket_redeem(ticket, "PUT")
     except TicketUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     capped: AsyncIterator[bytes] = chunks_cap(request.stream(), TICKET_UPLOAD_MAX_BYTES)
-    return await upload_store(store, held.path, capped, True)
+    return await upload_store(
+        store, held.path, capped, True, Saver(held.agent, True), not held.mayReplace
+    )
 
 
 @router.get("/tickets/{ticket}", response_model=None)

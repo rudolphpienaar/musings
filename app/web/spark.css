@@ -1573,6 +1573,10 @@ button {
   white-space: nowrap;
 }
 
+.pane-saver {
+  color: var(--ink);
+}
+
 .viewer-image {
   display: block;
   max-width: 100%;
@@ -1607,8 +1611,8 @@ button {
     box-shadow: none;
   }
 
-  .pane-table th:nth-child(3),
-  .pane-table td:nth-child(3) {
+  .pane-table th:nth-child(4),
+  .pane-table td:nth-child(4) {
     display: none;
   }
 }

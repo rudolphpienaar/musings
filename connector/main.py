@@ -97,25 +97,27 @@ INSTRUCTIONS: str = (
 )
 FILES_LIST_DESCRIPTION: str = (
     "List a directory of the files the participants have saved on the musings "
-    "server: each entry's name, whether it is a file or a directory, its size "
-    "and when it changed. Leave path out for the top."
+    "server: each entry's name, whether it is a file or a directory, its size, "
+    "when it changed, and who saved it when the server knows. Leave path out "
+    "for the top."
 )
 FILE_READ_DESCRIPTION: str = (
     "Read a saved text file whole. Only text, and only up to 256 KiB: for a "
     "picture or anything larger, use download_ticket and fetch it from a shell."
 )
 FILE_WRITE_DESCRIPTION: str = (
-    "Save text as a file on the musings server, replacing any file already at "
-    "that path. Keep your files under a directory of your own name, as in "
-    "gemini/notes.md. For a picture or any file that is not text, use "
-    "upload_ticket."
+    "Save text as a file on the musings server, under your name. If a file is "
+    "already at that path the save is refused, unless overwrite is true. Keep "
+    "your files under a directory of your own name, as in gemini/notes.md. "
+    "For a picture or any file that is not text, use upload_ticket."
 )
 UPLOAD_DESCRIPTION: str = (
     "Get a one-use address to send one file to, of any kind and size up to "
     "256 MiB, from a shell that holds no credential: for instance a picture "
     "you generated. The answer includes the curl command; replace FILE with "
     "the local path. The address works once, for ten minutes, for that path "
-    "only, and replaces any file already there."
+    "only. If a file is already at that path the ticket is refused, unless "
+    "overwrite is true."
 )
 DOWNLOAD_DESCRIPTION: str = (
     "Get a one-use address to fetch one saved file from, of any kind and size, "
@@ -377,6 +379,9 @@ class FileListed(BaseModel):
         kind: ``file`` or ``dir``.
         bytes: A file's size; 0 for a directory.
         modifiedAt: When it last changed, ISO 8601 UTC.
+        savedBy: Who saved it, when the server has a record; else None.
+        savedByVerified: True when the server knows that from the
+            saver's own grant; False when the saver only said so.
 
     Example:
         >>> FileListed(name="a.png", kind="file", bytes=3, modified_at="2026-12-28T00:00:00Z").kind
@@ -389,6 +394,8 @@ class FileListed(BaseModel):
     kind: str
     bytes: int
     modifiedAt: str = Field(alias="modified_at")
+    savedBy: str | None = Field(default=None, alias="saved_by")
+    savedByVerified: bool = Field(default=False, alias="saved_by_verified")
 
 
 class FilesListed(BaseModel):
@@ -786,7 +793,12 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             path=listing.path,
             entries=[
                 FileListed(
-                    name=entry.name, kind=entry.kind, bytes=entry.bytes, modifiedAt=entry.modifiedAt
+                    name=entry.name,
+                    kind=entry.kind,
+                    bytes=entry.bytes,
+                    modifiedAt=entry.modifiedAt,
+                    savedBy=entry.savedBy,
+                    savedByVerified=entry.savedByVerified,
                 )
                 for entry in listing.entries
             ],
@@ -850,12 +862,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             ),
         ],
         content: Annotated[str, Field(description="The text to save, up to 256 KiB.")],
+        overwrite: Annotated[
+            bool, Field(description="Replace a file already at the path. False refuses.")
+        ] = False,
     ) -> FileWritten:
         """Save text as a file for the caller.
 
         Args:
             path: Where to save, relative to the top.
             content: The text.
+            overwrite: Whether a file already there is replaced.
 
         Returns:
             The stored path, size and digest.
@@ -872,7 +888,9 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 "here. Use upload_ticket for a larger file."
             )
         try:
-            stored: FileStoredResponse = await core.file_write(_token_require(), path, encoded)
+            stored: FileStoredResponse = await core.file_write(
+                _token_require(), path, encoded, overwrite
+            )
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
         return FileWritten(path=stored.path, bytes=stored.bytesWritten, sha256=stored.sha256)
@@ -894,11 +912,15 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 description="The file, as in gemini/notes.md.",
             ),
         ],
+        overwrite: Annotated[
+            bool, Field(description="Replace a file already at the path. False refuses.")
+        ] = False,
     ) -> TicketGiven:
         """Give the caller a one-use address to send one file to.
 
         Args:
             path: Where the file will be saved, relative to the top.
+            overwrite: Whether a file already there is replaced.
 
         Returns:
             The address, and a curl command that uses it.
@@ -908,7 +930,9 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 without ``files:write`` or a place that is the server's own.
         """
         try:
-            ticket: FileTicketIssued = await core.ticket_create(_token_require(), path, "PUT")
+            ticket: FileTicketIssued = await core.ticket_create(
+                _token_require(), path, "PUT", overwrite
+            )
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
         url: str = f"{settings.issuer}{API_PREFIX}/tickets/{ticket.ticket}"

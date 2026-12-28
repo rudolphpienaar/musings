@@ -64,7 +64,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.v1.routes import rooms
 from app.api.v1.routes.authorize import issuer_resolve, resource_resolve
-from app.api.v1.routes.files import entry_answer, target_checkIsWritable, upload_store
+from app.api.v1.routes.files import (
+    CREATE_ONLY,
+    OCCUPIED_HINT,
+    entry_answer,
+    target_checkIsWritable,
+    upload_store,
+)
 from app.api.v1.routes.rooms import room_resolve
 from app.core.config import (
     CONNECTOR_KEY_DIR_NAME,
@@ -80,6 +86,7 @@ from app.models.pairing import Scope
 from app.services.doorbell import Doorbell, doorbell_get
 from app.services.file_store import (
     FileStore,
+    Saver,
     PathTraversalError,
     file_store_get,
     relativePath_resolve,
@@ -441,7 +448,8 @@ async def file_put(
     filePath: str,
     request: Request,
     store: FileStore = Depends(file_store_get),
-    _grant: Grant = Depends(grant_require("files:write")),
+    grant: Grant = Depends(grant_require("files:write")),
+    ifNoneMatch: str | None = Header(default=None, alias="If-None-Match"),
 ) -> FileStoredResponse:
     """Store the request body as a file, for an assistant.
 
@@ -449,12 +457,20 @@ async def file_put(
         filePath: Target path relative to the base directory.
         request: The incoming request, whose body is the file content.
         store: File store.
-        _grant: The assistant's grant, which must carry ``files:write``.
+        grant: The assistant's grant, which must carry ``files:write``.
+        ifNoneMatch: ``*`` to refuse if a file is already there.
 
     Returns:
         The stored path, byte count, and SHA-256 digest.
     """
-    return await upload_store(store, filePath, request.stream(), True)
+    return await upload_store(
+        store,
+        filePath,
+        request.stream(),
+        True,
+        Saver(grant.agent, True),
+        ifNoneMatch == CREATE_ONLY,
+    )
 
 
 @router.post("/tickets", response_model=FileTicketIssued, status_code=status.HTTP_201_CREATED)
@@ -485,6 +501,8 @@ def ticket_issue(
         HTTPException: 403 without the scope, or for a place that is the
             server's own; 400 for a path that escapes the base; 404 for
             a ticket to fetch what is not a file the grant may read;
+            412 for a ticket to send where a file already is, unless
+            the request says to overwrite;
             503 when too many tickets are outstanding.
     """
     needed: Scope = "files:write" if payload.method == "PUT" else "files:read"
@@ -498,10 +516,17 @@ def ticket_issue(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     if payload.method == "PUT":
         target_checkIsWritable(store, target)
+        if not payload.overwrite and target.is_file():
+            raise HTTPException(
+                status.HTTP_412_PRECONDITION_FAILED,
+                f"A file is already at {payload.path!r}. {OCCUPIED_HINT}",
+            )
     elif not isinstance(entry_answer(store, payload.path, True), FileResponse):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {payload.path!r}.")
     try:
-        secret: str = tickets.ticket_issue(payload.path, payload.method, grant.agent)
+        secret: str = tickets.ticket_issue(
+            payload.path, payload.method, grant.agent, mayReplace=payload.overwrite
+        )
     except TicketsFullError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
     return FileTicketIssued(

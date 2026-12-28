@@ -233,8 +233,9 @@ def test_a_generic_client_discovers_the_room_tools_and_the_file_tools(stack: Sta
     assert tools["list_files"].annotations.read_only_hint is True
     assert tools["read_file"].annotations.read_only_hint is True
     assert tools["write_file"].annotations.read_only_hint is False
-    assert sorted(tools["write_file"].input_schema["properties"]) == ["content", "path"]
-    assert sorted(tools["upload_ticket"].input_schema["properties"]) == ["path"]
+    assert sorted(tools["write_file"].input_schema["properties"]) == ["content", "overwrite", "path"]
+    assert tools["write_file"].input_schema["required"] == ["path", "content"]
+    assert sorted(tools["upload_ticket"].input_schema["properties"]) == ["overwrite", "path"]
     reading, posting = tools["list_messages"], tools["post_message"]
     assert reading.annotations.read_only_hint is True
     assert sorted(reading.input_schema["properties"]) == ["after_id", "limit", "room"]
@@ -870,3 +871,45 @@ def test_an_assistant_without_the_file_scopes_is_refused_each_file_tool(stack: S
     *refused, rooms = mcp_run(stack, tokens["access_token"], work)
     assert all(result.is_error and "scope" in str(result.content) for result in refused)
     assert not rooms.is_error, "the room tools work as they did"
+
+
+def test_an_assistant_does_not_replace_a_file_unless_it_says_so(stack: Stack, tmp_path: Path) -> None:
+    """write_file and upload_ticket refuse where a file is, and listings name who saved what."""
+    tokens = stack.tokens_obtain(FILES)
+
+    async def work(client: Client):
+        first = await client.call_tool("write_file", {"path": "gemini/a.md", "content": "one"})
+        second = await client.call_tool("write_file", {"path": "gemini/a.md", "content": "two"})
+        third = await client.call_tool(
+            "write_file", {"path": "gemini/a.md", "content": "three", "overwrite": True}
+        )
+        fresh = await client.call_tool("upload_ticket", {"path": "gemini/b.png"})
+        taken = await client.call_tool("upload_ticket", {"path": "gemini/a.md"})
+        replacing = await client.call_tool(
+            "upload_ticket", {"path": "gemini/a.md", "overwrite": True}
+        )
+        return first, second, third, fresh, taken, replacing
+
+    first, second, third, fresh, taken, replacing = mcp_run(stack, tokens["access_token"], work)
+    assert not first.is_error and not third.is_error
+    assert second.is_error and "already" in str(second.content) and "overwrite" in str(second.content)
+    assert taken.is_error and "already" in str(taken.content)
+    assert (tmp_path / "gemini" / "a.md").read_text() == "three"
+
+    bare = httpx.Client(verify=False)
+    racer = stack.web.put("/api/v1/files/gemini/b.png", content=b"raced", headers=ADMIN)
+    assert racer.status_code == 201
+    lost = bare.put(fresh.structured_content["url"], content=PNG)
+    assert lost.status_code == 412, "a file that arrived after the ticket was issued is not replaced"
+    assert (tmp_path / "gemini" / "b.png").read_bytes() == b"raced"
+    assert bare.put(replacing.structured_content["url"], content=PNG).status_code == 201
+    assert (tmp_path / "gemini" / "a.md").read_bytes() == PNG
+
+    async def listing(client: Client):
+        return await client.call_tool("list_files", {"path": "gemini"})
+
+    entries = mcp_run(stack, tokens["access_token"], listing).structured_content["entries"]
+    assert {e["name"]: (e["saved_by"], e["saved_by_verified"]) for e in entries} == {
+        "a.md": ("gemini", True),
+        "b.png": (None, False),
+    }

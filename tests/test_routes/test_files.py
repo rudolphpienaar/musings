@@ -344,3 +344,87 @@ def test_the_administrator_adds_scopes_to_a_grant_that_already_exists(
     assert test_client.post(path, json={"add": []}, headers=auth_headers).status_code == 422
     missing = "/api/v1/pairing/grants/nope/scopes"
     assert test_client.post(missing, json={"add": ["files:read"]}, headers=auth_headers).status_code == 404
+
+
+def test_listings_say_who_saved_a_file_and_whether_the_server_knows_it(
+    test_client, auth_headers, tmp_path, monkeypatch
+) -> None:
+    """A grant's saves carry its name for certain; the token's holder can only say who it is."""
+    from app.core.config import settings_get
+    from app.services.file_store import LEDGER_FILE_NAME, FileStore
+
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    dot = grant_pair(test_client, auth_headers, ["messages:read", "files:read", "files:write"])
+    asMuse = auth_headers | {"X-Musings-Agent": "muse"}
+
+    assert test_client.put("/api/v1/files/box/by-dot.txt", content=b"d", headers=dot).status_code == 201
+    assert test_client.put("/api/v1/files/box/by-muse.txt", content=b"m", headers=asMuse).status_code == 201
+    assert test_client.put("/api/v1/files/box/by-nobody.txt", content=b"n", headers=auth_headers).status_code == 201
+    saved = {"dir": "box", "file": "saved.md", "content": "s"}
+    assert test_client.post("/api/v1/save", json=saved, headers=asMuse).status_code == 201
+    forged = dot | {"X-Musings-Agent": "muse"}
+    assert test_client.put("/api/v1/files/box/forged.txt", content=b"f", headers=forged).status_code == 201
+    badName = auth_headers | {"X-Musings-Agent": "not a name!"}
+    assert test_client.put("/api/v1/files/box/bad.txt", content=b"b", headers=badName).status_code == 201
+    (tmp_path / "box" / "planted.txt").write_text("p")
+
+    def savers() -> dict:
+        """Read who the listing says saved each file."""
+        entries = test_client.get("/api/v1/files/box", headers=auth_headers).json()["entries"]
+        return {entry["name"]: (entry["savedBy"], entry["savedByVerified"]) for entry in entries}
+
+    expected = {
+        "by-dot.txt": ("rudolph", True),
+        "by-muse.txt": ("muse", False),
+        "by-nobody.txt": (None, False),
+        "saved.md": ("muse", False),
+        "forged.txt": ("rudolph", True),
+        "bad.txt": (None, False),
+        "planted.txt": (None, False),
+    }
+    assert savers() == expected, "a grant cannot save under another name, and an odd name is dropped"
+
+    fresh = FileStore(tmp_path)
+    kept = {e.name: (e.savedBy, e.savedByVerified) for e in fresh.directory_list(tmp_path / "box").entries}
+    assert kept == expected, "the record survives a restart"
+
+    import os
+
+    os.utime(tmp_path / "box" / "by-dot.txt", ns=(1, 1))
+    assert savers()["by-dot.txt"] == (None, False), "a file changed by other means has no known saver"
+    assert test_client.put("/api/v1/files/box/by-muse.txt", content=b"x", headers=auth_headers).status_code == 201
+    assert savers()["by-muse.txt"] == (None, False), "an unnamed save does not keep the old name"
+
+    assert test_client.get(f"/api/v1/files/{LEDGER_FILE_NAME}", headers=dot).status_code == 404
+    assert LEDGER_FILE_NAME not in [e["name"] for e in test_client.get("/api/v1/files", headers=dot).json()["entries"]]
+    assert test_client.put(f"/api/v1/files/{LEDGER_FILE_NAME}", content=b"x", headers=dot).status_code == 403
+
+
+def test_a_write_asked_not_to_replace_refuses_and_the_old_routes_replace_as_before(
+    test_client, auth_headers, tmp_path, monkeypatch
+) -> None:
+    """If-None-Match: * creates or refuses with 412; without it a write replaces, as it always has."""
+    from app.core.config import settings_get
+
+    monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    dot = grant_pair(test_client, auth_headers, ["messages:read", "files:write"])
+    once = {"If-None-Match": "*"}
+
+    for bearer in (auth_headers, dot):
+        name = "token" if bearer is auth_headers else "grant"
+        path = f"/api/v1/files/box/{name}.bin"
+        assert test_client.put(path, content=b"first", headers=bearer | once).status_code == 201
+        refused = test_client.put(path, content=b"second", headers=bearer | once)
+        assert refused.status_code == 412 and "already" in refused.json()["detail"]
+        assert (tmp_path / "box" / f"{name}.bin").read_bytes() == b"first"
+        assert list((tmp_path / "box").glob(".*.part")) == [], "a refused upload leaves nothing behind"
+        assert test_client.put(path, content=b"third", headers=bearer).status_code == 201
+        assert (tmp_path / "box" / f"{name}.bin").read_bytes() == b"third"
+
+        body = {"dir": "box", "file": f"{name}.md", "content": "one"}
+        assert test_client.post("/api/v1/save", json=body, headers=bearer | once).status_code == 201
+        again = test_client.post("/api/v1/save", json=body | {"content": "two"}, headers=bearer | once)
+        assert again.status_code == 412
+        assert (tmp_path / "box" / f"{name}.md").read_text() == "one"
+        assert test_client.post("/api/v1/save", json=body | {"content": "two"}, headers=bearer).status_code == 201
+        assert (tmp_path / "box" / f"{name}.md").read_text() == "two"

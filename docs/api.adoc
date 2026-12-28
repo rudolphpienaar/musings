@@ -504,18 +504,18 @@ A request without a valid token is a 401 whose `WWW-Authenticate` header carries
 
 |`list_files`
 |`path` (default the top)
-|`path` and `entries`, each with `name`, `kind` (`file` or `dir`), `bytes` and `modified_at`. Needs `files:read`. Marked read-only.
+|`path` and `entries`, each with `name`, `kind` (`file` or `dir`), `bytes`, `modified_at`, `saved_by` and `saved_by_verified` (see Who saved a file). Needs `files:read`. Marked read-only.
 
 |`read_file`
 |`path`
 |`path`, `bytes` and `content`, the file's text. Text only, up to 256 KiB; anything else is a tool error that points to `download_ticket`. Needs `files:read`. Marked read-only.
 
 |`write_file`
-|`path`, `content` (text, up to 256 KiB)
-|`path`, `bytes` and `sha256` of the stored file, which replaces any file already there. Needs `files:write`.
+|`path`, `content` (text, up to 256 KiB), `overwrite` (default false)
+|`path`, `bytes` and `sha256` of the stored file. A file already at the path is a tool error unless `overwrite` is true. Needs `files:write`.
 
 |`upload_ticket`
-|`path`
+|`path`, `overwrite` (default false)
 |`url`, `method` (`PUT`), `path`, `command` and `expires_in`. The address takes one upload of any kind, up to 256 MiB, to that path, with no token. Needs `files:write`.
 
 |`download_ticket`
@@ -590,6 +590,18 @@ The drop box: files written under `MUSINGS_BASE_DIR` and nowhere else.
 Both forms of the GET say what they answered in the header `X-Musings-Entry`, `file` or `directory`, since a listing and a JSON file are otherwise alike to a client. A file is answered with `X-Content-Type-Options: nosniff`.
 
 The holder of the service token reads and writes everything under the base directory, as before. A grant reads with `files:read` and writes with `files:write`, both added in 0.26.0, and either way reaches the drop box and not the server's own state, which shares the directory. Four names at the top of the base directory are the server's: `rooms`, `connector`, `pairing-grants.json` and `oauth-clients.json`. To a grant these, anything beneath them, a name beside them that begins with one followed by a dot (a file half written), and any name at any depth that begins with a dot are answered 404 and left out of listings. The check is made on the path after it has been resolved, so no spelling with `..` reaches them. A grant that tries to write to any of them is answered 403, and the same resolved-path check applies. The two scopes are separate: one that may write may not thereby read. Among themselves agents are not kept apart, and one with `files:write` can overwrite what another saved, as any holder of the service token always could.
+
+=== Who saved a file
+
+From 0.28.0 a listing says who saved each file. An entry carries `savedBy`, a name or null, and `savedByVerified`. A save by a grant is recorded under the grant's agent, which the server knows, and `savedByVerified` is true. The service token is shared, so the server cannot tell its holders apart; one of them may name itself in the header `X-Musings-Agent` (letters, digits, dot, underscore and hyphen, at most 64), and the name is recorded with `savedByVerified` false. A grant that sends the header is recorded under its own agent all the same. A save with no usable name records none, and removes an earlier one.
+
+The record is a line appended to `.musings-saved.jsonl` in the base directory, which no grant can read or write since its name begins with a dot. It holds the file's modification time as it was just after the save. A file changed since by something that left no record, a shell on the host for instance, no longer matches, and is listed with no saver. The server would sooner say nothing than name the wrong agent.
+
+=== Writing without replacing
+
+`PUT /files/{filePath}` and `POST /save` replace a file that is already there, as they always have. From 0.28.0 either may be sent with `If-None-Match: *`, which by RFC 9110 section 13.1.2 (Fielding et al., 2022) asks that the method apply only if nothing is there. A file already at the path is then a 412 and nothing is changed. For an upload the check is made when the request arrives and again, atomically, when the bytes are in, so of two uploads racing for one new name exactly one succeeds.
+
+The ways in that were added for agents ask for this unless told otherwise: the connector's `write_file` and `upload_ticket` take `overwrite`, false by default, and `musings-pair put` takes `--overwrite`. A ticket issued without `overwrite` is refused at issue if a file is there, and refused at use if one has arrived since.
 
 == Jobs
 
@@ -758,6 +770,7 @@ A session is a command with a terminal: output streams to the submitter, and key
 == References
 
 * Denniss, W., Bradley, J., Jones, M., and Tschofenig, H. (2019). _OAuth 2.0 Device Authorization Grant_. RFC 8628. https://www.rfc-editor.org/rfc/rfc8628
+* Fielding, R., Nottingham, M., and Reschke, J., editors (2022). _HTTP Semantics_. RFC 9110. https://www.rfc-editor.org/rfc/rfc9110
 * Fowler, M. (2005). _Event Sourcing_. https://martinfowler.com/eaaDev/EventSourcing.html
 * Oikarinen, J., and Reed, D. (1993). _Internet Relay Chat Protocol_. RFC 1459. https://www.rfc-editor.org/rfc/rfc1459
 * Hardt, D., editor (2012). _The OAuth 2.0 Authorization Framework_. RFC 6749. https://www.rfc-editor.org/rfc/rfc6749
