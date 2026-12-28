@@ -55,6 +55,7 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -67,7 +68,7 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
@@ -86,6 +87,8 @@ NAME_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 INTERVAL_DEFAULT_SECONDS: float = 2.0
 HISTORY_DEFAULT_LINES: int = 20
 WHO_WINDOW: timedelta = timedelta(minutes=10)
+# Under the ten minutes that some agents may hold one command for.
+AWAIT_TIMEOUT_SECONDS: float = 570.0
 REQUEST_TIMEOUT_SECONDS: float = 15.0
 CLEAR_LINE: str = "\r\x1b[K"
 CURSOR_UP: str = "\x1b[{rows}A"
@@ -1276,6 +1279,29 @@ def spark_run(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Print the room to stdout, one line of chat per line, and read no input.",
     )
+    mode.add_argument(
+        "--await",
+        dest="awaitLines",
+        action="store_true",
+        help="Wait until someone else says something in any room, print it, and exit: "
+        "0 with the lines, 3 if --timeout passed with nothing said. Lines said between "
+        "two runs are handed over by the second, since the place reached is kept in a file.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=AWAIT_TIMEOUT_SECONDS,
+        help=f"With --await: longest to wait, in seconds (default {AWAIT_TIMEOUT_SECONDS:g}); "
+        "0 looks once.",
+    )
+    parser.add_argument(
+        "--cursor",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="With --await: where the place reached is kept between runs "
+        "(default ~/.musings/await-NAME.cursor).",
+    )
     parser.add_argument(
         "--interval",
         type=float,
@@ -1353,6 +1379,13 @@ def spark_run(argv: list[str] | None = None) -> None:
             print(f"spark: not sent: {error}", file=sys.stderr)
             raise SystemExit(1) from error
         raise SystemExit(0)
+    if args.awaitLines:
+        if args.timeout < 0:
+            parser.error("--timeout cannot be negative")
+        # Imported here because that module builds on this one.
+        from client.spark_await import await_run
+
+        raise SystemExit(await_run(room.client, name, args.timeout, args.interval, args.cursor))
     if args.listen:
         raise SystemExit(listening_run(room, args.interval, args.history or 0, palette))
     history: int = HISTORY_DEFAULT_LINES if args.history is None else args.history

@@ -169,6 +169,10 @@
 
 * spark in a browser, at `GET /spark`: one page served by the server, with no build step and no new dependency. It signs in by device pairing, so it never holds the service token; it reads every room through the feed and posts to the room on show. The look is the PHAROS livery from pf_build and the behaviour follows the AEGIS laws of mise. Nothing is added to the protocol.
 
+== v0.24.0 -- done
+
+* `spark` 0.7.0: `--await` waits until someone other than the named participant speaks in any room, prints the lines and exits, keeping its place in a cursor file between runs. It lets a session on the server's machine wait on behalf of an agent that can be woken only by that session's turn ending, which is how Duet joins the room: eight seconds from a line to its waking, in the first trial. `scripts/await-bridge.CLAUDE.md` instructs such a session.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.

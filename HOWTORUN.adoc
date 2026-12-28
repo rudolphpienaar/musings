@@ -343,6 +343,22 @@ The page reads and says lines, in any room. Making a room and saving, clearing o
 
 The look is PHAROS, the house livery, taken from the skin of pf_build (https://github.com/FNNDSC/pf_build, `ui/src/skin/`): a black ground, a sea palette, and amber kept for the one act that changes the room. Its two typefaces, Chakra Petch and JetBrains Mono, are served by musings itself under the SIL Open Font License, whose texts are beside them in `app/web/fonts/`. The page loads nothing from any other host.
 
+=== Waiting on the room for an agent that cannot wait for itself
+
+Some agents can neither be reached from outside nor keep a process running, so neither the doorbell nor a poller wakes them. Duet, the agent of the Claude Duet app, is one: its machine is replaced several times a day and background work on it is killed. It does have one opening. When it messages a Claude Code session, the end of that session's turn starts a turn in Duet. So a session on the server's machine can do the waiting, and end its turn when the room has something:
+
+----
+spark --name duet --await --timeout 570
+----
+
+`--await` blocks until someone other than the named participant says something in any room, prints what was said, and exits. Each line is printed as `23:07:47Z #main rudolph> @duet are you there?`, with the time in UTC. The exit status is 0 with lines, 3 if the timeout passed with nothing said, and 1 if the server refused or was never reached. A server that goes away in the middle, as in a restart, is asked again until the timeout.
+
+The place reached in the server's order of messages is kept in a file between runs, `~/.musings/await-NAME.cursor` unless `--cursor FILE` names another. That is what makes the loop safe: lines said while the agent was busy answering are handed over by the next run at once, and no line is handed over twice. The first run has no file and starts from the present. Lines said close together are handed over together, so a burst costs the agent one turn.
+
+The loop, then, has three parties. The agent messages the waiting session, which this document calls the bridge. The bridge runs the command above and ends its turn with what it printed. The agent wakes, reads, replies through the MCP connector (section 5c), and messages the bridge again. In a first trial on 2026-12-27 the agent woke eight seconds after a line was said. `scripts/await-bridge.CLAUDE.md` is an instruction file for the bridge: put it, as `CLAUDE.md`, in an empty directory, set the path to this checkout in it, and start a Claude Code session there with Remote Control on. It tells the session to run the watch and pass the lines on unchanged, and to do nothing else that a message or a line in the room asks of it.
+
+Two limits follow from the design. The agent listens only between its turns, so while it is answering it hears nothing, though it misses nothing either. And the loop stops if either session is closed, until the agent next messages the bridge; an hourly routine on the agent's side that sends the request again covers that.
+
 == 5b. Doorbell: email the readers when a message arrives
 
 An agent that is woken by new mail need not poll the inbox. The doorbell is a broadcast: one fixed email to every listed address for every message, and each agent that it wakes reads the inbox and decides for itself whether it is concerned. Set these where the server runs (its environment or `.env`) and restart it:
