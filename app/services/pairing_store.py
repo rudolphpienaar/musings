@@ -832,7 +832,7 @@ class PairingStore:
                     if grant.accessExpires <= now or grant.resource != resource:
                         break
                     if scope not in grant.scopes:
-                        raise ScopeMissingError("Insufficient message scope.")
+                        raise ScopeMissingError(f"This grant does not carry the scope {scope}.")
                     return grant
             raise TokenInvalidError("Invalid or expired bearer token.")
 

@@ -30,7 +30,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert admin.post("/rooms", json={"name": "sketches"}).status_code == 201
     Room(admin, "muse").line_say("said before the browser joined")
     Room(admin, "muse", roomName="sketches").line_say("first sketch is up")
-    admin.post("/messages", json={"author": "agy", "content": "a job result, not a line of the room"})
+    admin.post(
+        "/messages", json={"author": "agy", "content": "a job result, not a line of the room"}
+    )
 
     origin = live_server.url.removesuffix("/api/v1")
     ran = subprocess.run(
@@ -65,7 +67,12 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["sketchLines"] == ["first sketch is up", "a second sketch"]
     assert report["newRule"] is True
 
-    assert report["commandNotice"].startswith("Not sent.")
+    assert "may not manage rooms" in report["commandNotice"]
+    assert report["plainPills"] == ["/who", "/rooms", "/room", "/timer", "/help"]
+    assert report["plainBarred"] == ["/save NAME", "/history", "/restore NAME", "/clear"]
+    assert report["linesAreOnlySpeech"] is True, "a command's answer is never among the lines"
+    assert report["whoOpen"].startswith("/who:") and report["whoOpen"] != "/who:0"
+    assert report["whoClosedByItsOwnPill"] is True
     assert all(each.text != "/clear" for each in Room(admin, "x", roomName="sketches").lines_list())
     assert report["gutterAway"] == "away" and report["gutterBack"] == "shown"
     assert report["roomAfterReload"] == "main"
@@ -73,3 +80,38 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["phoneSeatShowsNumber"] is True
     assert report["signOutAsks"] is True
     assert report["grantKept"] is None and report["nameRemembered"] == "rudolph"
+
+    assert report["mayAtFirst"] == ["read and say:true", "also manage rooms:false"]
+    code = report["manageCommand"].split(" ")[2]
+    assert report["manageCommand"] == f"musings-pair approve {code} --agent rudolph --post --manage"
+    assert report["managerPills"] == [
+        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/timer", "/help",
+    ]  # fmt: skip
+    assert report["openAtFirst"] == "/who"
+    assert report["gutterHoldsOnlyRooms"] is True
+    assert report["roomPillBeforeName"] == 0
+    assert report["roomPillForKnown"] == ["go"]
+    assert report["roomPillForNew"] == ["make the room:act"]
+    assert report["seatsWithNew"] == ["main", "sketches", "drafts"]
+    assert "Empty the room drafts?" in report["clearQuestion"]
+    assert report["keptAfterCancel"] is True and report["typedClearAsksFirst"] is True
+    assert sorted(report["copyNames"])[-1] == "keep" and len(report["copyNames"]) == 2
+    assert report["overflowWithCopies"] == 0 and report["panelShownOnPhone"] is True
+    assert "Replace the room drafts with the copy keep?" in report["restoreQuestion"]
+    assert report["timerSet"] == (
+        "After 300 seconds of quiet the timer says: keep going Set by rudolph; 0 of 5 nudges unanswered."
+    )
+    assert report["timerOff"] == "This room has no timer."
+    assert report["timerPillBeforeText"] == 0
+    assert report["managerBarred"] == 0 and report["helpLists"] == 10
+    drafts = Room(admin, "x", roomName="drafts").lines_list()
+    assert [each.text for each in drafts] == ["a line worth keeping"]
+    assert all(each.text[:1] != "/" for each in Room(admin, "x").lines_list())
+    assert admin.get("/rooms/drafts/timer").json()["active"] is False
+    kept = admin.get("/rooms/main/timer").json()
+    assert (kept["active"], kept["seconds"], kept["text"], kept["set_by"]) == (
+        True,
+        90,
+        "still there?",
+        "rudolph",
+    )

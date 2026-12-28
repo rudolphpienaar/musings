@@ -71,6 +71,7 @@ REQUEST_TIMEOUT_SECONDS: float = 15.0
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 READ_SCOPE: str = "messages:read"
 POST_SCOPE: str = "messages:post"
+MANAGE_SCOPE: str = "rooms:manage"
 ADMIN_COMMANDS: frozenset[str] = frozenset({"approve", "deny", "grants", "revoke", "client"})
 
 
@@ -305,13 +306,42 @@ def state_load(path: Path) -> PairState:
         raise PairingFailure(f"The pairing state at {path} is unreadable.") from error
 
 
-def device_pair(client: httpx.Client, agent: str, withPost: bool) -> PairState:
+def scopes_list(withPost: bool, withManage: bool) -> list[str]:
+    """Name the scopes a pairing asks for, or an approval grants.
+
+    Args:
+        withPost: Include posting.
+        withManage: Include making rooms and saving, clearing and
+            restoring them.
+
+    Returns:
+        Reading always, then the others asked for.
+
+    Example:
+        >>> scopes_list(True, False)
+        ['messages:read', 'messages:post']
+        >>> scopes_list(False, True)
+        ['messages:read', 'rooms:manage']
+    """
+    scopes: list[str] = [READ_SCOPE]
+    if withPost:
+        scopes.append(POST_SCOPE)
+    if withManage:
+        scopes.append(MANAGE_SCOPE)
+    return scopes
+
+
+def device_pair(
+    client: httpx.Client, agent: str, withPost: bool, withManage: bool = False
+) -> PairState:
     """Start a pairing, show the verification code, and wait for approval.
 
     Args:
         client: An open pairing client.
         agent: Author name to ask for.
         withPost: Ask to post as well as read.
+        withManage: Ask also to make rooms and to save, clear and
+            restore them.
 
     Returns:
         The tokens, once the administrator has approved.
@@ -323,7 +353,7 @@ def device_pair(client: httpx.Client, agent: str, withPost: bool) -> PairState:
         >>> device_pair(client, "dot", withPost=True)  # doctest: +SKIP
         Verification code: 0A1B2C3D4E
     """
-    scopes: list[str] = [READ_SCOPE] + ([POST_SCOPE] if withPost else [])
+    scopes: list[str] = scopes_list(withPost, withManage)
     response = client.post(
         "oauth/device_authorization", data={"client_id": agent, "scope": " ".join(scopes)}
     )
@@ -754,7 +784,7 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         raise PairingFailure("Set MUSINGS_TOKEN; this command is for the trusted admin host.")
     headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
     if arguments.command == "approve":
-        scopes: list[str] = [READ_SCOPE] + ([POST_SCOPE] if arguments.post else [])
+        scopes: list[str] = scopes_list(arguments.post, arguments.manage)
         response = client.post(
             "pairing/approve",
             json={"user_code": arguments.code.upper(), "agent": arguments.agent, "scopes": scopes},
@@ -848,6 +878,11 @@ def _parser_build() -> argparse.ArgumentParser:
     device = commands.add_parser("device", help="pair this device; prints a verification code")
     device.add_argument("--agent", required=True, help="author name to pair as")
     device.add_argument("--post", action="store_true", help="ask to post as well as read")
+    device.add_argument(
+        "--manage",
+        action="store_true",
+        help="ask also to make rooms and to save, clear and restore them",
+    )
     device.add_argument("--state", type=Path, help="keep the tokens in this file (mode 600)")
     read = commands.add_parser("read", help="print the inbox, using a kept grant")
     read.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
@@ -878,6 +913,12 @@ def _parser_build() -> argparse.ArgumentParser:
     approve = commands.add_parser("approve", help="admin: approve a verification code")
     approve.add_argument("--agent", required=True, help="the agent being let in")
     approve.add_argument("--post", action="store_true", help="grant posting as well as reading")
+    approve.add_argument(
+        "--manage",
+        action="store_true",
+        help="grant making rooms and saving, clearing and restoring them; "
+        "the device must have asked for it",
+    )
     approve.add_argument("code", help="the verification code the device printed")
     deny = commands.add_parser("deny", help="admin: refuse a verification code")
     deny.add_argument("code", help="the verification code the device or sign-in page showed")
@@ -925,7 +966,9 @@ def pairing_run(argv: list[str] | None = None) -> int:
             if arguments.command in ADMIN_COMMANDS:
                 _admin_run(client, arguments)
             elif arguments.command == "device":
-                state: PairState = device_pair(client, arguments.agent, arguments.post)
+                state: PairState = device_pair(
+                    client, arguments.agent, arguments.post, arguments.manage
+                )
                 print(f"Paired as {state.agent}; grant {state.grantId}", flush=True)
                 if arguments.state is not None:
                     state_save(state, arguments.state)

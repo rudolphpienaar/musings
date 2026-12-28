@@ -44,6 +44,11 @@
                  placeholder="rudolph" aria-describedby="joinNameHelp">
         </label>
         <p class="field-help" id="joinNameHelp"></p>
+        <div class="field">
+          <span class="field-label chrome" id="joinMayLabel">may</span>
+          <div class="field-choice" id="joinMay" role="group" aria-labelledby="joinMayLabel"></div>
+        </div>
+        <p class="field-help" id="joinMayHelp"></p>
         <div class="row-actions" id="joinActions"></div>
       </form>
 
@@ -77,10 +82,11 @@
         </div>
       </div>
 
-      <aside class="room-side" id="side" aria-label="who is here">
-        <h2 class="panel-title chrome">here</h2>
-        <ul class="who" id="who"></ul>
-        <p class="field-help" id="whoHelp"></p>
+      <aside class="room-side" id="side" aria-label="commands">
+        <div class="deck">
+          <div class="deck-pills" id="deckPills" role="group" aria-label="commands"></div>
+          <section class="bay" id="bay" aria-live="polite" hidden></section>
+        </div>
       </aside>
     </section>
 

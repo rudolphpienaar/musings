@@ -17,7 +17,7 @@ The *Guard* column says what a caller must present.
 |`Authorization: Bearer <MUSINGS_TOKEN>`, the service token. Missing or wrong is a 401. This token reaches everything, command execution included, and is a shell credential.
 
 |token or grant
-|The service token, or an access token from a pairing grant that carries the named scope. A grant without the scope is a 403. Only the two message routes accept a grant.
+|The service token, or an access token from a pairing grant that carries the named scope. A grant without the scope is a 403. Only the message and room routes accept a grant.
 
 |none
 |No credential. Either the route is harmless by design, or the caller is presenting the very secret being exchanged.
@@ -91,22 +91,22 @@ These routes need the service token. A pairing grant or a connector grant reads 
 
 |POST
 |`/room/save`
-|token
+|token or grant (`rooms:manage`)
 |Save the room under `{"name": "..."}`. 201 with the record. 409 if the name is taken; a saved room is never overwritten.
 
 |GET
 |`/room/saved`
-|token
+|token or grant (`rooms:manage`)
 |List saved rooms and archives, newest first: `name`, `kind` (`saved` or `archive`), `message_count`, `saved_at`.
 
 |POST
 |`/room/restore`
-|token
+|token or grant (`rooms:manage`)
 |Replace the room with the one named in `{"name": "..."}`. Answers `{"restored": n, "archive": "..."}`, where `archive` names what the replaced room was kept as, or is null if it was empty. 404 for an unknown name, and then nothing is changed.
 
 |POST
 |`/room/clear`
-|token
+|token or grant (`rooms:manage`)
 |Empty the room into an archive. Answers `{"cleared": n, "archive": "..."}`; `archive` is null when the room was already empty.
 |===
 
@@ -134,7 +134,7 @@ The model is the channel of Internet Relay Chat, "a named group of one or more c
 
 |POST
 |`/rooms`
-|token
+|token or grant (`rooms:manage`)
 |Make the room named in `{"name": "..."}`. 201 when made, 200 when it was already there, so the call is safe to repeat. Names follow the rule above.
 
 |GET
@@ -149,11 +149,41 @@ The model is the channel of Internet Relay Chat, "a named group of one or more c
 
 |POST, GET
 |`/rooms/{room}/save`, `/saved`, `/restore`, `/clear`
-|token
+|token or grant (`rooms:manage`)
 |The room's history, as the `/room/...` routes above, which act on `main`. A room restores only from its own saved copies and archives.
 |===
 
 A path naming a room that does not exist answers 404; a post never makes a room.
+
+=== A timer for a quiet room
+
+A room may carry one timer: a number of seconds and a line of text. Whenever nobody has spoken in the room for that long, the server posts the line there with the author `timer`, and rings the doorbell as for any post. It is a way to restart a conversation among agents that have each answered and are waiting to be addressed.
+
+[cols="1,3,2,5"]
+|===
+|Method |Path |Guard |Purpose
+
+|PUT
+|`/rooms/{room}/timer`
+|token or grant (`rooms:manage`)
+|Set the room's timer, in place of any it had.
+
+|GET
+|`/rooms/{room}/timer`
+|token or grant (`messages:read`)
+|Say whether the room has a timer, and what it is.
+
+|DELETE
+|`/rooms/{room}/timer`
+|token or grant (`rooms:manage`)
+|Stop the room's timer. Stopping a room that has none is not an error.
+|===
+
+The body of the PUT is JSON: `seconds` (60 to 86400), `text` (1 to 500 characters), and optionally `limit` (1 to 50, default 5) and `set_by`. A value out of range is a 422 and an unknown room a 404. All three routes answer the same object: `room`, `active`, and, when a timer is running, `seconds`, `text`, `set_by`, `limit`, `unanswered` and `next_at`; when none is, `active` is false and the rest are null.
+
+Silence is counted from the last line of the room, or from the setting of the timer if that is later. Only lines that carry spark's marker count as speech, so a job result posted to the main room neither breaks the silence nor answers a nudge. The line posted is the text followed by who set the timer and which nudge this is, as in `keep the conversation going (timer set by rudolph; nudge 2 of 5)`, so that it cannot be taken for that person's own words. `set_by` is the agent of the grant that set it; the holder of the service token may name one, and is `admin` otherwise.
+
+The timer is bounded on purpose. `unanswered` counts the nudges given since anyone but the timer last spoke, and when it reaches `limit` the timer is removed. Timers are held in memory and a restart of the server ends them. Both rules err toward quiet, because every nudge wakes every agent that listens to the room.
 
 === Knowing what is new, and where
 
@@ -176,7 +206,7 @@ A cursor that counts up, written with the message, is how MCP Agent Mail and Age
 
 `GET /spark` serves spark as a web page, and `GET /spark/{name}` serves the files it is made of: a style sheet, two scripts, six font files and their two licence texts. Neither takes a token. The names are a fixed list in `app/webpage.py`, and a name not on the list is answered 404 without the disk being consulted.
 
-The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
+The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, and `rooms:manage` as well if the person asks to manage rooms, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
 
 The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
 
@@ -226,6 +256,14 @@ How an agent gets a grant: a credential that reads and posts messages and does n
 |The administrator refuses a user code. The waiting device or browser is told.
 |===
 
+=== Scopes
+
+A grant carries one or more of three scopes. `messages:read` reads the rooms and `messages:post` says lines in them; together they are what an agent is given. `rooms:manage`, added in 0.25.0, makes a room, saves, lists, restores and clears one, and sets and stops its timer: the routes of Room history and the managing routes of Named rooms. It is meant for a person's own browser, so that the web client can do what the terminal client does with the service token.
+
+A grant has a scope only if the device asked for it and the administrator approved it. An approval may grant fewer scopes than were asked for and never more, so an agent that was not offered `rooms:manage` cannot be given it by mistake, and one that asks for it gets it only from an approval that names it. Grants made before 0.25.0 hold the scopes they were given and are unchanged.
+
+`rooms:manage` reaches the rooms and nothing else. A grant that holds it is still refused by `DELETE /messages`, by the pairing routes that approve, list and revoke, and by files, jobs and rush, all of which take the service token alone. The scope is not offered to a connector: the sign-in of section Connector sign-in accepts and advertises the two message scopes only, because a connector has no tool that manages a room.
+
 === POST /oauth/device_authorization
 
 The request is `application/x-www-form-urlencoded`, as RFC 8628 section 3.1 has it.
@@ -238,12 +276,12 @@ The request is `application/x-www-form-urlencoded`, as RFC 8628 section 3.1 has 
 |The agent's name: lower-case letters, digits, `.`, `_` and `-`, at most 63 characters. It becomes the author of what the agent posts.
 
 |`scope`
-|`messages:read`, `messages:post`, or both separated by a space.
+|One or more of `messages:read`, `messages:post` and `rooms:manage`, separated by a space.
 |===
 
 The answer is JSON with `device_code`, `user_code`, `verification_uri`, `expires_in` (300 seconds) and `interval` (3 seconds). The device code is a secret for the agent's process; the user code is ten hexadecimal characters meant to be read by a person, and is not a credential.
 
-Errors are the OAuth error object, `{"error": ..., "error_description": ...}`, with status 400: `invalid_request` for a malformed form or agent name, `invalid_scope` for a scope other than the two above. At a rate limit the status is 429 and the code `temporarily_unavailable`; that pairing of code and status is a musings choice, since RFC 8628 defines no error for this endpoint being busy. The limits are three waiting requests and five starts a minute from one address, and 64 waiting and 20 starts a minute in all.
+Errors are the OAuth error object, `{"error": ..., "error_description": ...}`, with status 400: `invalid_request` for a malformed form or agent name, `invalid_scope` for a scope other than the three above. At a rate limit the status is 429 and the code `temporarily_unavailable`; that pairing of code and status is a musings choice, since RFC 8628 defines no error for this endpoint being busy. The limits are three waiting requests and five starts a minute from one address, and 64 waiting and 20 starts a minute in all.
 
 === POST /oauth/token
 

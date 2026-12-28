@@ -350,3 +350,160 @@ export function day_format(at) {
     const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][when.getMonth()];
     return `${weekday} ${when.getDate()} ${month} ${when.getFullYear()}`;
 }
+
+/** The names a server accepts for a room, and for a saved copy of one. */
+export const ROOM_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** The scope a grant must carry to make rooms and to save, clear and restore them. */
+export const MANAGE_SCOPE = 'rooms:manage';
+/** The shortest silence a timer may wait for, in seconds; the server's own floor. */
+export const TIMER_SECONDS_MINIMUM = 60;
+/** The longest silence a timer may wait for, in seconds; the server's own ceiling. */
+export const TIMER_SECONDS_MAXIMUM = 86_400;
+/** Seconds in each unit a timer's wait may be typed in. */
+const TIMER_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600 };
+
+/**
+ * One command a reader may type.
+ *
+ * @typedef {object} CommandInfo
+ * @property {string} name - The word after the slash.
+ * @property {string} argument - What follows it, as shown in help; empty for none.
+ * @property {boolean} manages - Whether it needs a grant that may manage rooms.
+ * @property {boolean} pill - Whether it is offered as a control among the commands, as well as typed.
+ * @property {string} help - What it does, in a few words.
+ */
+
+/**
+ * Every command the page takes, in the order they are offered. This table is
+ * the one source for what is accepted, what is offered and what help says.
+ *
+ * @type {readonly CommandInfo[]}
+ */
+export const COMMANDS = [
+    { name: 'who', argument: '', manages: false, pill: true, help: 'who has spoken in the last 10 minutes' },
+    { name: 'rooms', argument: '', manages: false, pill: true, help: 'list the rooms, with what is unread' },
+    { name: 'room', argument: 'NAME', manages: false, pill: true, help: 'go to a room; a manager makes it if it is new' },
+    { name: 'save', argument: 'NAME', manages: true, pill: true, help: 'keep a copy of this room under a name' },
+    { name: 'history', argument: '', manages: true, pill: true, help: 'list the copies of this room, saved and archived' },
+    { name: 'restore', argument: 'NAME', manages: true, pill: false, help: 'put a copy in place of this room, archiving it first' },
+    { name: 'clear', argument: '', manages: true, pill: true, help: 'empty this room; what it held is archived first' },
+    { name: 'timer', argument: '300 TEXT | off', manages: false, pill: true, help: 'say TEXT whenever this room has been quiet that long; a manager sets and stops it' },
+    { name: 'help', argument: '', manages: false, pill: true, help: 'list these commands' },
+    { name: 'quit', argument: '', manages: false, pill: false, help: 'sign this browser out' },
+];
+
+/**
+ * A typed command, taken apart.
+ *
+ * @typedef {object} Command
+ * @property {string} name - The word after the slash, in lower case.
+ * @property {string} argument - The rest of the line, trimmed; empty for none.
+ * @property {CommandInfo | null} info - Its entry in `COMMANDS`, or null if there is no such command.
+ */
+
+/**
+ * Take a typed line apart as a command.
+ *
+ * @param {string} text - What was typed.
+ * @returns {Command | null} The command, or null if the line does not start with a slash and so is a line to say.
+ *
+ * @example
+ * ```js
+ * command_parse('/save before-the-demo'); // { name: 'save', argument: 'before-the-demo', info: {...} }
+ * command_parse('hello'); // null
+ * ```
+ */
+export function command_parse(text) {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('/')) {
+        return null;
+    }
+    const found = /^\/(\S*)\s*([\s\S]*)$/.exec(trimmed);
+    const name = (found?.[1] ?? '').toLowerCase();
+    return { name, argument: (found?.[2] ?? '').trim(), info: COMMANDS.find((each) => each.name === name) ?? null };
+}
+
+/**
+ * Choose the commands to offer as controls: those marked for it that this grant may use.
+ *
+ * A command the grant may not use is left out, so that nothing is drawn that cannot be pressed.
+ *
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ * @returns {CommandInfo[]} The commands, in order.
+ *
+ * @example
+ * ```js
+ * pills_choose(false).map((each) => each.name); // ['who', 'rooms', 'room', 'timer', 'help']
+ * ```
+ */
+export function pills_choose(manages) {
+    return COMMANDS.filter((each) => each.pill && (manages || !each.manages));
+}
+
+/**
+ * Decide whether a grant's scopes let it manage rooms.
+ *
+ * @param {string} scope - The scopes the server granted, space separated.
+ * @returns {boolean} True if `rooms:manage` is among them.
+ *
+ * @example
+ * ```js
+ * scope_checkManages('messages:read rooms:manage'); // true
+ * ```
+ */
+export function scope_checkManages(scope) {
+    return scope.split(/\s+/).includes(MANAGE_SCOPE);
+}
+
+/**
+ * What a typed `/timer` asks for.
+ *
+ * @typedef {object} TimerRequest
+ * @property {number} seconds - Silence, in seconds, before the timer speaks.
+ * @property {string} text - The line it says.
+ */
+
+/**
+ * Read what follows `/timer` when it sets one: a whole number, with `s`, `m`
+ * or `h` after it if wanted, then the line to say, which may be in quotes.
+ *
+ * @param {string} argument - The rest of the typed line.
+ * @returns {TimerRequest | null} The request, or null if the argument is not of that form.
+ *
+ * @example
+ * ```js
+ * timer_parse('300s "keep the conversation going"'); // { seconds: 300, text: 'keep the conversation going' }
+ * timer_parse('soon'); // null
+ * ```
+ */
+export function timer_parse(argument) {
+    const found = /^(\d+)([smh]?)\s+([\s\S]+)$/.exec(argument.trim());
+    if (found === null) {
+        return null;
+    }
+    let text = (found[3] ?? '').trim();
+    const first = text.at(0) ?? '';
+    if (text.length >= 2 && first === text.at(-1) && `"'`.includes(first)) {
+        text = text.slice(1, -1).trim();
+    }
+    const unit = /** @type {keyof typeof TIMER_UNIT_SECONDS} */ (found[2] ?? '');
+    return text === '' ? null : { seconds: Number(found[1]) * TIMER_UNIT_SECONDS[unit], text };
+}
+
+/**
+ * Say in a sentence what a room's timer is, from the server's account of it.
+ *
+ * @param {unknown} timer - The answer of a timer route.
+ * @returns {string} The sentence.
+ *
+ * @example
+ * ```js
+ * timer_describe({ active: false }); // 'This room has no timer.'
+ * ```
+ */
+export function timer_describe(timer) {
+    if (typeof timer !== 'object' || timer === null || timer.active !== true) {
+        return 'This room has no timer.';
+    }
+    return `After ${timer.seconds} seconds of quiet the timer says: ${timer.text} Set by ${timer.set_by}; ${timer.unanswered} of ${timer.limit} nudges unanswered.`;
+}

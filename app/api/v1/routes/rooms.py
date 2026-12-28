@@ -37,10 +37,12 @@ Dependencies:
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.api.v1.routes import room as history
-from app.core.security import message_verify, token_verify
+from app.core.security import message_verify
 from app.models.message import Message, MessageCreate
 from app.models.room import (
     RoomCleared,
@@ -49,6 +51,8 @@ from app.models.room import (
     RoomName,
     RoomRecord,
     RoomRestored,
+    RoomTimerInfo,
+    RoomTimerSet,
 )
 from app.services.doorbell import Doorbell, doorbell_get
 from app.services.message_store import (
@@ -58,6 +62,7 @@ from app.services.message_store import (
     message_store_get,
 )
 from app.services.pairing_store import Grant
+from app.services.room_timers import RoomTimer, RoomTimers, room_timers_get
 from app.services.room_registry import (
     RoomRegistry,
     RoomReservedError,
@@ -217,7 +222,7 @@ async def feed_read(
     "",
     response_model=RoomInfo,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(token_verify)],
+    dependencies=[Depends(message_verify("rooms:manage"))],
 )
 async def room_create(
     payload: RoomName,
@@ -315,7 +320,7 @@ async def message_post(
     "/{room}/save",
     response_model=RoomRecord,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(token_verify)],
+    dependencies=[Depends(message_verify("rooms:manage"))],
 )
 async def room_save(payload: RoomName, store: MessageStore = Depends(room_resolve)) -> RoomRecord:
     """Save a room as it stands under a name. As ``POST /room/save``, for any room.
@@ -338,7 +343,7 @@ async def room_save(payload: RoomName, store: MessageStore = Depends(room_resolv
 
 
 @router.get(
-    "/{room}/saved", response_model=list[RoomRecord], dependencies=[Depends(token_verify)]
+    "/{room}/saved", response_model=list[RoomRecord], dependencies=[Depends(message_verify("rooms:manage"))]
 )
 async def saved_list(store: MessageStore = Depends(room_resolve)) -> list[RoomRecord]:
     """List a room's saved copies and archives. As ``GET /room/saved``, for any room.
@@ -359,7 +364,7 @@ async def saved_list(store: MessageStore = Depends(room_resolve)) -> list[RoomRe
 
 
 @router.post(
-    "/{room}/restore", response_model=RoomRestored, dependencies=[Depends(token_verify)]
+    "/{room}/restore", response_model=RoomRestored, dependencies=[Depends(message_verify("rooms:manage"))]
 )
 async def room_restore(
     payload: RoomName, store: MessageStore = Depends(room_resolve)
@@ -388,7 +393,7 @@ async def room_restore(
     return await history.room_restore(payload, store)
 
 
-@router.post("/{room}/clear", response_model=RoomCleared, dependencies=[Depends(token_verify)])
+@router.post("/{room}/clear", response_model=RoomCleared, dependencies=[Depends(message_verify("rooms:manage"))])
 async def room_clear(store: MessageStore = Depends(room_resolve)) -> RoomCleared:
     """Empty a room into its archive. As ``POST /room/clear``, for any room.
 
@@ -404,3 +409,127 @@ async def room_clear(store: MessageStore = Depends(room_resolve)) -> RoomCleared
         0
     """
     return await history.room_clear(store)
+
+
+TIMER_SETTER_DEFAULT: str = "admin"
+
+
+def timerInfo_build(room: str, timer: RoomTimer | None) -> RoomTimerInfo:
+    """Describe a room's timer for the wire.
+
+    Args:
+        room: The room.
+        timer: Its timer, or None if it has none.
+
+    Returns:
+        The description; ``active`` false and the rest empty for no timer.
+
+    Example:
+        >>> timerInfo_build("main", None).active
+        False
+    """
+    if timer is None:
+        return RoomTimerInfo(room=room, active=False)
+    return RoomTimerInfo(
+        room=room,
+        active=True,
+        seconds=timer.seconds,
+        text=timer.text,
+        setBy=timer.setBy,
+        limit=timer.limit,
+        unanswered=timer.unanswered,
+        nextAt=timer.quietSince + timedelta(seconds=timer.seconds),
+    )
+
+
+@router.put("/{room}/timer", response_model=RoomTimerInfo)
+async def timer_set(
+    room: str,
+    payload: RoomTimerSet,
+    _store: MessageStore = Depends(room_resolve),
+    timers: RoomTimers = Depends(room_timers_get),
+    grant: Grant | None = Depends(message_verify("rooms:manage")),
+) -> RoomTimerInfo:
+    """Set a room's timer, in place of any it had.
+
+    Whenever nobody has spoken in the room for ``seconds``, the server
+    says ``text`` there under the name ``timer``. It stops after ``limit``
+    nudges in a row that nobody answers, or when the server restarts.
+
+    Args:
+        room: The room's name, from the path.
+        payload: The silence, the line and the limit.
+        _store: The room's store; asked for so that an unknown room is a 404.
+        timers: The timers of every room.
+        grant: None for the service token; for a paired agent, its
+            grant, whose agent name is recorded as the setter.
+
+    Returns:
+        The timer now running.
+
+    Example:
+        >>> import asyncio
+        >>> body = RoomTimerSet(seconds=300, text="anyone?")
+        >>> asyncio.run(timer_set("main", body, MessageStore(), RoomTimers(), None)).setBy
+        'admin'
+    """
+    setter: str = grant.agent if grant is not None else payload.setBy or TIMER_SETTER_DEFAULT
+    timer: RoomTimer = timers.timer_set(room, payload.seconds, payload.text, setter, payload.limit)
+    return timerInfo_build(room, timer)
+
+
+@router.get(
+    "/{room}/timer",
+    response_model=RoomTimerInfo,
+    dependencies=[Depends(message_verify("messages:read"))],
+)
+async def timer_get(
+    room: str,
+    _store: MessageStore = Depends(room_resolve),
+    timers: RoomTimers = Depends(room_timers_get),
+) -> RoomTimerInfo:
+    """Say whether a room has a timer, and what it is.
+
+    Args:
+        room: The room's name, from the path.
+        _store: The room's store; asked for so that an unknown room is a 404.
+        timers: The timers of every room.
+
+    Returns:
+        The timer, or ``active`` false.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(timer_get("main", MessageStore(), RoomTimers())).active
+        False
+    """
+    return timerInfo_build(room, timers.timer_get(room))
+
+
+@router.delete(
+    "/{room}/timer",
+    response_model=RoomTimerInfo,
+    dependencies=[Depends(message_verify("rooms:manage"))],
+)
+async def timer_drop(
+    room: str,
+    _store: MessageStore = Depends(room_resolve),
+    timers: RoomTimers = Depends(room_timers_get),
+) -> RoomTimerInfo:
+    """Stop a room's timer. Stopping a room that has none is not an error.
+
+    Args:
+        room: The room's name, from the path.
+        _store: The room's store; asked for so that an unknown room is a 404.
+        timers: The timers of every room.
+
+    Returns:
+        The room with no timer.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(timer_drop("main", MessageStore(), RoomTimers())).active
+        False
+    """
+    timers.timer_drop(room)
+    return timerInfo_build(room, None)

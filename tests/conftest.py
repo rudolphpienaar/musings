@@ -47,6 +47,7 @@ from app.services.file_store import file_store_get
 from app.services.job_store import JobStore, store_get
 from app.services.message_store import MessageStore, message_store_get
 from app.services.room_registry import RoomRegistry, room_registry_get
+from app.services.room_timers import RoomTimers, room_timers_get
 from app.services.rush_store import RushStore, rush_store_get
 
 
@@ -74,6 +75,8 @@ def test_client(tmp_path) -> Generator[TestClient, None, None]:
     roomRegistry = RoomRegistry()
     app.dependency_overrides[room_registry_get] = lambda: roomRegistry
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
+    roomTimers = RoomTimers()
+    app.dependency_overrides[room_timers_get] = lambda: roomTimers
     pairingStore = PairingStore()
     app.dependency_overrides[pairing_store_get] = lambda: pairingStore
     clientRegistry = ClientRegistry()
@@ -474,6 +477,8 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     roomRegistry = RoomRegistry(tmp_path / "rooms")
     app.dependency_overrides[room_registry_get] = lambda: roomRegistry
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
+    roomTimers = RoomTimers()
+    app.dependency_overrides[room_timers_get] = lambda: roomTimers
     pairingStore = PairingStore()
     app.dependency_overrides[pairing_store_get] = lambda: pairingStore
     clientRegistry = ClientRegistry()

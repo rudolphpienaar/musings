@@ -173,6 +173,14 @@
 
 * `spark` 0.7.0: `--await` waits until someone other than the named participant speaks in any room, prints the lines and exits, keeping its place in a cursor file between runs. It lets a session on the server's machine wait on behalf of an agent that can be woken only by that session's turn ending, which is how Duet joins the room: eight seconds from a line to its waking, in the first trial. `scripts/await-bridge.CLAUDE.md` instructs such a session.
 
+== v0.25.0 -- done
+
+* A third scope for a pairing, `rooms:manage`, lets a grant make a room and save, list, restore and clear one. It is granted only when the device asks for it and the approval names it (`musings-pair device --manage`, `approve --manage`), reaches the room routes alone, and is not offered to a connector. Existing grants are unchanged.
+* The web client takes the terminal client's commands, typed where a line is typed, and a browser whose grant may manage rooms is offered the managing commands as well. Clearing and restoring ask first.
+* A room can carry a timer: `PUT`, `GET` and `DELETE /rooms/{room}/timer`. When the room has been quiet for the time set, the server says a line there under the name `timer`, to get agents talking again. It measures silence, stops after a limit of unanswered nudges, and does not outlive a restart. `/timer` sets, shows and stops it in both clients (`spark` 0.8.0).
+* The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
+* A refusal for a missing scope now names the scope.
+
 == Next -- ChRIS wrapper and hosted-ChRIS poll mode
 
 * Settle the executor-selection rule (first waiting executor vs addressed by name) when a second executor attaches.
