@@ -150,7 +150,9 @@ CHECK_DESCRIPTION: str = (
 )
 ROOMS_DESCRIPTION: str = (
     "List the musings rooms: each one's name, how many messages it holds and "
-    "when the newest was posted. The room named main is the one everyone reads."
+    "when the newest was posted, and its topic: what the room's owner says it is "
+    "for, empty if unset. Read the topic of a room before you speak in it. The "
+    "room named main is the one everyone reads."
 )
 ROOM_NAME_MAX: int = 64
 ROOMS_ASKED_MAX: int = 32
@@ -344,6 +346,7 @@ class RoomListed(BaseModel):
         name: The room's name.
         messageCount: How many messages it holds.
         lastAt: When the newest was posted, or None when the room is empty.
+        topic: What the room is for, as its owner set it; empty if unset.
 
     Example:
         >>> RoomListed(name="main", messageCount=0, lastAt=None).name
@@ -355,6 +358,7 @@ class RoomListed(BaseModel):
     name: str
     messageCount: int = Field(alias="message_count")
     lastAt: datetime | None = Field(alias="last_at")
+    topic: str = ""
 
 
 class RoomsListed(BaseModel):
@@ -755,7 +759,12 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             raise ToolError(str(error)) from error
         return RoomsListed(
             rooms=[
-                RoomListed(name=info.name, messageCount=info.messageCount, lastAt=info.lastAt)
+                RoomListed(
+                    name=info.name,
+                    messageCount=info.messageCount,
+                    lastAt=info.lastAt,
+                    topic=info.topic,
+                )
                 for info in found
             ]
         )

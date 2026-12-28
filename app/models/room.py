@@ -84,10 +84,11 @@ class RoomInfo(BaseModel):
         name: The room's name; ``main`` is the room behind ``/messages``.
         messageCount: How many messages it holds now.
         lastAt: When its newest message was posted, or None when empty.
+        topic: What the room is for, as its owner set it; empty if unset.
 
     Example:
         >>> RoomInfo(name="main", messageCount=0, lastAt=None).model_dump(by_alias=True)
-        {'name': 'main', 'message_count': 0, 'last_at': None}
+        {'name': 'main', 'message_count': 0, 'last_at': None, 'topic': ''}
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -95,6 +96,42 @@ class RoomInfo(BaseModel):
     name: str
     messageCount: int = Field(alias="message_count")
     lastAt: datetime | None = Field(alias="last_at")
+    topic: str = ""
+
+
+class RoomTopicSet(BaseModel):
+    """A request to set what a room is for.
+
+    Attributes:
+        text: The topic, 1 to 300 characters.
+        setBy: Who is setting it, for the holder of the service token to
+            say; a paired agent's own name is used whatever is sent.
+
+    Example:
+        >>> RoomTopicSet(text="plan the harbor demo").text
+        'plan the harbor demo'
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    text: str = Field(min_length=1, max_length=300)
+    setBy: str | None = Field(default=None, alias="set_by", pattern=AGENT_PATTERN)
+
+
+class RoomTopic(BaseModel):
+    """What a room is for.
+
+    Attributes:
+        room: The room's name.
+        topic: Its topic; empty if none is set.
+
+    Example:
+        >>> RoomTopic(room="main", topic="").topic
+        ''
+    """
+
+    room: str
+    topic: str
 
 
 class RoomFeed(BaseModel):
@@ -167,7 +204,8 @@ class RoomTimerSet(BaseModel):
 
     Attributes:
         seconds: Silence, in seconds, before the timer speaks: 60 to 86400.
-        text: The line it says, 1 to 500 characters.
+        text: The line it says, up to 500 characters. Left empty, the
+            timer speaks of the room's topic, which must then be set.
         limit: Nudges in a row that may go unanswered before it stops:
             1 to 50, and 5 if not given.
         setBy: Who is setting it, for the holder of the service token to
@@ -181,7 +219,7 @@ class RoomTimerSet(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     seconds: int = Field(ge=60, le=86_400)
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(default="", max_length=500)
     limit: int = Field(default=5, ge=1, le=50)
     setBy: str | None = Field(default=None, alias="set_by", pattern=AGENT_PATTERN)
 

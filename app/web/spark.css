@@ -419,6 +419,19 @@ button {
   overflow-wrap: anywhere;
 }
 
+.head-name {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+/* What the room is for, under its name: read on arrival, so it is lit less than the name and never clipped. */
+.head-topic {
+  max-width: 80ch;
+  margin: 4px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .head-readouts {
   display: flex;
   flex-wrap: wrap;

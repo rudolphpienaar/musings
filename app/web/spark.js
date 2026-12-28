@@ -56,6 +56,8 @@ import {
     timer_parse,
     TIMER_SECONDS_MAXIMUM,
     TIMER_SECONDS_MINIMUM,
+    TOPIC_AUTHOR,
+    TOPIC_MAXIMUM,
     unread_count,
     window_take,
 } from './spark-core.js';
@@ -146,6 +148,7 @@ const state = {
     /** @type {Grant | null} */ grant: null,
     /** @type {Pairing | null} */ pairing: null,
     /** @type {string[]} */ rooms: [MAIN_ROOM],
+    /** @type {Record<string, string>} */ topics: {},
     room: MAIN_ROOM,
     /** @type {Line[]} */ lines: [],
     /** @type {Record<string, number>} */ seen: {},
@@ -460,6 +463,7 @@ function view_show(view) {
     element_get('foot').hidden = view !== 'room';
     element_get('whoamiReadout').hidden = view !== 'room';
     element_get('title').textContent = view === 'room' ? state.room : 'join';
+    topic_draw();
     element_get('title').classList.toggle('chrome', view !== 'room');
     if (view === 'join') {
         document.title = 'spark';
@@ -749,6 +753,10 @@ async function feed_poll() {
             state.cursor = typeof feed.cursor === 'number' ? feed.cursor : state.cursor;
             more = feed.more === true;
             lines_take(/** @type {Line[]} */ (arrived));
+            if (arrived.some((line) => line?.author === TOPIC_AUTHOR)) {
+                // A topic was set or cleared: ask now, without waiting for the next look at the rooms.
+                state.roomsAt = 0;
+            }
         }
         if (!state.loaded) {
             state.loaded = true;
@@ -784,6 +792,15 @@ async function rooms_fetch() {
     state.roomsAt = Date.now();
     const rooms = (Array.isArray(listed) ? listed : []).filter((room) => typeof room === 'object' && room !== null);
     rooms_add(rooms.map((room) => room.name).filter((name) => typeof name === 'string'));
+    const before = topic_get();
+    state.topics = Object.fromEntries(
+        rooms.filter((room) => typeof room.name === 'string' && typeof room.topic === 'string').map((room) => [room.name, room.topic]),
+    );
+    topic_draw();
+    // A form being filled in is not redrawn under the hand unless the topic it shows has changed.
+    if (topic_get() !== before && (state.bay === 'topic' || state.bay === 'timer')) {
+        deck_draw();
+    }
     // A room that holds fewer messages than this page holds lines of it was cleared, or replaced, somewhere else.
     for (const room of rooms) {
         const held = state.lines.filter((line) => line.room === room.name).length;
@@ -934,6 +951,7 @@ function room_show(room) {
     state.dividerSeq = state.seen[room] ?? 0;
     state.notice = '';
     element_get('title').textContent = room;
+    topic_draw();
     state.bayAsk = null;
     state.bayNote = null;
     state.timer = null;
@@ -1394,6 +1412,8 @@ function bay_build(name, manages) {
                 'clear the room',
                 () => void manage_do('clear', ''),
             );
+        case 'topic':
+            return topic_build(manages);
         case 'timer':
             return timer_build(manages);
         case 'files':
@@ -1626,7 +1646,9 @@ function timer_build(manages) {
     const draw = () => {
         const request = timer_parse(`${seconds.value.trim()} ${text.value}`);
         if (request === null) {
-            actions.replaceChildren(element_make('span', 'need', 'Give the seconds of quiet, and the line to say.'));
+            actions.replaceChildren(element_make('span', 'need', 'Give the seconds of quiet.'));
+        } else if (request.text === '' && topic_get() === '') {
+            actions.replaceChildren(element_make('span', 'need', 'Give the line to say, or set a topic for the timer to speak of.'));
         } else if (request.seconds < TIMER_SECONDS_MINIMUM || request.seconds > TIMER_SECONDS_MAXIMUM) {
             actions.replaceChildren(element_make('span', 'need', 'The wait is 60 seconds at least and a day at most.'));
         } else {
@@ -1646,6 +1668,7 @@ function timer_build(manages) {
     const wait = element_make('label', 'bay-field');
     wait.append(element_make('span', 'field-label chrome', 'quiet for, seconds'), seconds);
     const line = element_make('label', 'bay-field');
+    text.placeholder = topic_get() === '' ? '' : 'left empty, it speaks of the topic';
     line.append(element_make('span', 'field-label chrome', 'then say'), text);
     parts.push(
         wait,
@@ -1839,6 +1862,9 @@ async function command_run(command) {
                 state.bayAsk = argument;
                 deck_draw();
             }
+            return;
+        case 'topic':
+            await topicCommand_run(argument, manages);
             return;
         case 'timer':
             await timerCommand_run(argument, manages);
@@ -2377,6 +2403,118 @@ function browser_draw() {
 }
 
 /**
+ * Return the topic of the room on show.
+ *
+ * @returns {string} The topic; empty if the room has none, or none is known yet.
+ */
+function topic_get() {
+    return state.topics[state.room] ?? '';
+}
+
+/**
+ * Draw the topic of the room on show under its name, or nothing where there is none.
+ */
+function topic_draw() {
+    const shown = element_get('frame').dataset.view === 'room' ? topic_get() : '';
+    const topic = element_get('topic');
+    topic.textContent = shown;
+    topic.hidden = shown === '';
+}
+
+/**
+ * Build the result of `/topic`: the topic of the room on show, and for one who manages rooms, the means to change it.
+ *
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ * @returns {Node[]} What goes under the command's name.
+ */
+function topic_build(manages) {
+    const known = topic_get();
+    /** @type {Node[]} */
+    const parts = [element_make('p', 'bay-text', known === '' ? 'This room has no topic.' : known)];
+    if (!manages) {
+        parts.push(element_make('p', 'field-help', 'A topic says what the room is for, to whoever arrives. Setting one needs a grant that may manage rooms.'));
+        return parts;
+    }
+    const text = document.createElement('textarea');
+    text.className = 'field-control say-text';
+    text.rows = 2;
+    text.maxLength = TOPIC_MAXIMUM;
+    text.value = known;
+    text.setAttribute('aria-label', 'the topic');
+    const actions = element_make('div', 'bay-actions');
+    const draw = () => {
+        const typed = text.value.trim().split(/\s+/).join(' ');
+        /** @type {Node[]} */
+        const offered = [];
+        if (typed === '') {
+            offered.push(element_make('span', 'need', 'Say in a line what this room is for.'));
+        } else if (typed !== known) {
+            offered.push(pill_make('set the topic', () => void topic_do(typed), 'act'));
+        }
+        if (known !== '') {
+            offered.push(pill_make('clear the topic', () => void topic_do(null)));
+        }
+        actions.replaceChildren(...offered);
+    };
+    text.addEventListener('input', draw);
+    text.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.isComposing) {
+            event.preventDefault();
+            actions.querySelector('.pill[data-role="act"]')?.dispatchEvent(new MouseEvent('click'));
+        }
+    });
+    draw();
+    const field = element_make('label', 'bay-field');
+    field.append(element_make('span', 'field-label chrome', 'this room is for'), text);
+    parts.push(
+        field,
+        actions,
+        element_make('p', 'field-help', "The topic stands under the room's name and is told to every agent that lists the rooms. Changing it is said in the room, and wakes every agent that listens to it."),
+    );
+    return parts;
+}
+
+/**
+ * Set the topic of the room on show, or clear it, and show what became of that.
+ *
+ * @param {string | null} text - The topic, or null to clear it.
+ */
+async function topic_do(text) {
+    const room = state.room;
+    const path = `/rooms/${encodeURIComponent(room)}/topic`;
+    try {
+        const answer = /** @type {Record<string, unknown>} */ (
+            text === null ? await api_call(path, { method: 'DELETE' }) : await api_call(path, { method: 'PUT', json: { text } })
+        );
+        state.topics[room] = typeof answer.topic === 'string' ? answer.topic : '';
+        topic_draw();
+        bay_open('topic', text === null ? 'The topic is cleared.' : 'The topic is set.');
+    } catch (error) {
+        refusal_show('topic', error, 'Not done');
+    }
+}
+
+/**
+ * Run `/topic`: show the topic, or with an argument and the right to, set or clear it.
+ *
+ * @param {string} argument - What followed the command.
+ * @param {boolean} manages - Whether the grant may manage rooms.
+ */
+async function topicCommand_run(argument, manages) {
+    if (argument === '') {
+        bay_open('topic');
+    } else if (!manages) {
+        bay_open('topic', 'Setting or clearing a topic needs a grant that may manage rooms.', 'bad');
+    } else if (argument.toLowerCase() === 'off') {
+        await topic_do(null);
+    } else if (argument.length > TOPIC_MAXIMUM) {
+        bay_open('topic', `A topic is at most ${TOPIC_MAXIMUM} characters.`, 'bad');
+    } else {
+        await topic_do(argument.split(/\s+/).join(' '));
+    }
+}
+
+/**
  * Run a typed `/timer`: alone it shows the timer, `off` stops it, and a wait and a line set it.
  *
  * @param {string} argument - What followed `/timer`.
@@ -2399,6 +2537,8 @@ async function timerCommand_run(argument, manages) {
     const request = timer_parse(argument);
     if (request === null) {
         bay_open('timer', 'Type it as /timer 300 "a line to say", or /timer off.', 'bad');
+    } else if (request.text === '' && topic_get() === '') {
+        bay_open('timer', 'Give the line to say, as /timer 300 "a line to say", or set a topic for the timer to speak of.', 'bad');
     } else if (request.seconds < TIMER_SECONDS_MINIMUM || request.seconds > TIMER_SECONDS_MAXIMUM) {
         bay_open('timer', 'The wait is 60 seconds at least and a day at most.', 'bad');
     } else {

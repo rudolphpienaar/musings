@@ -46,6 +46,8 @@ SECONDS_MAXIMUM: int = 86_400
 LIMIT_DEFAULT: int = 5
 LIMIT_MAXIMUM: int = 50
 TEXT_MAXIMUM: int = 500
+# What a timer with no line of its own says in a room whose topic has since been cleared.
+QUIET_LINE: str = "The room has gone quiet."
 
 
 @dataclass
@@ -77,8 +79,13 @@ class RoomTimer:
     quietSince: datetime
     unanswered: int = 0
 
-    def nudge_render(self) -> str:
+    def nudge_render(self, topic: str = "") -> str:
         """Write the line the next nudge says.
+
+        Args:
+            topic: The room's topic now. A timer set with no line of its
+                own speaks of the topic, so the nudge follows the topic
+                when it changes.
 
         Returns:
             The text, then who set the timer and which nudge of the limit
@@ -88,10 +95,13 @@ class RoomTimer:
             >>> start = datetime(2026, 12, 27, tzinfo=timezone.utc)
             >>> RoomTimer("main", 300, "anyone?", "rudolph", 5, start).nudge_render()
             'anyone? (timer set by rudolph; nudge 1 of 5)'
+            >>> RoomTimer("main", 300, "", "rudolph", 5, start).nudge_render("the demo")
+            'The topic is: the demo. Where does it stand? (timer set by rudolph; nudge 1 of 5)'
         """
-        return (
-            f"{self.text} (timer set by {self.setBy}; nudge {self.unanswered + 1} of {self.limit})"
-        )
+        said: str = self.text
+        if not said:
+            said = f"The topic is: {topic}. Where does it stand?" if topic else QUIET_LINE
+        return f"{said} (timer set by {self.setBy}; nudge {self.unanswered + 1} of {self.limit})"
 
 
 class RoomTimers:
@@ -126,7 +136,7 @@ class RoomTimers:
         Args:
             room: The room to speak in.
             seconds: Silence, in seconds, before it speaks.
-            text: The line to say.
+            text: The line to say; empty to speak of the room's topic.
             setBy: Who is setting it.
             limit: Unanswered nudges before it stops.
             now: The present; the clock's if not given. Silence is
@@ -137,7 +147,7 @@ class RoomTimers:
 
         Raises:
             ValueError: If ``seconds`` or ``limit`` is out of range, or the
-                text is empty or too long.
+                text is too long.
 
         Example:
             >>> RoomTimers().timer_set("main", 60, "anyone?", "rudolph", 1).seconds
@@ -148,8 +158,8 @@ class RoomTimers:
         if not 1 <= limit <= LIMIT_MAXIMUM:
             raise ValueError(f"limit must be from 1 to {LIMIT_MAXIMUM}.")
         said: str = " ".join(text.split())
-        if not said or len(said) > TEXT_MAXIMUM:
-            raise ValueError(f"text must be 1 to {TEXT_MAXIMUM} characters.")
+        if len(said) > TEXT_MAXIMUM:
+            raise ValueError(f"text must be at most {TEXT_MAXIMUM} characters.")
         timer = RoomTimer(room, seconds, said, setBy, limit, now or datetime.now(timezone.utc))
         self.timers[room] = timer
         return timer
@@ -243,7 +253,9 @@ class RoomTimers:
         if (now - timer.quietSince).total_seconds() < timer.seconds:
             return None
         nudge: Message = await store.message_post(
-            MessageCreate(content=SPARK_MARKER + timer.nudge_render(), author=TIMER_AUTHOR)
+            MessageCreate(
+                content=SPARK_MARKER + timer.nudge_render(store.topic), author=TIMER_AUTHOR
+            )
         )
         timer.unanswered += 1
         timer.quietSince = max(now, nudge.createdAt)

@@ -68,7 +68,7 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
@@ -912,13 +912,18 @@ HELP_TEXT: str = (
     "/history        list saved rooms and archives\n"
     "/restore NAME   bring a saved or archived room back; the current one is archived\n"
     "/clear          empty the room into an archive\n"
+    "/topic          say what the room is for\n"
+    "/topic TEXT     set what the room is for; it is said in the room\n"
+    "/topic off      clear the room's topic\n"
     "/timer          say whether the room has a timer\n"
     "/timer 300 TEXT say TEXT whenever the room has been quiet for 300 seconds (also 5m, 1h)\n"
+    "/timer 300      the same, speaking of the room's topic\n"
     "/timer off      stop the room's timer\n"
     "/quit           leave (also /exit, Ctrl-D)"
 )
 HTTP_ERROR_FLOOR: int = 400
-TIMER_PATTERN: re.Pattern[str] = re.compile(r"^(\d+)([smh]?)\s+(.+)$", re.DOTALL)
+TIMER_PATTERN: re.Pattern[str] = re.compile(r"^(\d+)([smh]?)(?:\s+(.+))?$", re.DOTALL)
+TOPIC_MAXIMUM: int = 300
 TIMER_UNIT_SECONDS: dict[str, int] = {"": 1, "s": 1, "m": 60, "h": 3600}
 TIMER_QUOTES: str = "\"'"
 
@@ -1006,7 +1011,8 @@ class TimerRequest:
 
     Attributes:
         seconds: Silence, in seconds, before the timer speaks.
-        text: The line it says.
+        text: The line it says; empty for a timer that speaks of the
+            room's topic.
 
     Example:
         >>> TimerRequest(300, "keep going").seconds
@@ -1023,7 +1029,7 @@ def timerRequest_parse(argument: str) -> TimerRequest | None:
     Args:
         argument: The rest of the line: a whole number, with ``s``, ``m``
             or ``h`` after it if wanted, then the line to say, which may
-            be in quotes.
+            be in quotes. With no line, the timer speaks of the topic.
 
     Returns:
         The request, or None if the argument is not of that form.
@@ -1033,17 +1039,17 @@ def timerRequest_parse(argument: str) -> TimerRequest | None:
         TimerRequest(seconds=300, text='keep the conversation going')
         >>> timerRequest_parse("5m anyone?").seconds
         300
+        >>> timerRequest_parse("300")
+        TimerRequest(seconds=300, text='')
         >>> timerRequest_parse("soon") is None
         True
     """
     found: re.Match[str] | None = TIMER_PATTERN.match(argument.strip())
     if found is None:
         return None
-    text: str = found.group(3).strip()
+    text: str = (found.group(3) or "").strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in TIMER_QUOTES:
         text = text[1:-1].strip()
-    if not text:
-        return None
     return TimerRequest(int(found.group(1)) * TIMER_UNIT_SECONDS[found.group(2)], text)
 
 
@@ -1062,8 +1068,9 @@ def timer_describe(timer: dict[str, object]) -> str:
     """
     if not timer.get("active"):
         return "this room has no timer"
+    says: str = f"says: {timer['text']}" if timer["text"] else "speaks of the room's topic"
     return (
-        f"after {timer['seconds']} seconds of quiet the timer says: {timer['text']} "
+        f"after {timer['seconds']} seconds of quiet the timer {says} "
         f"(set by {timer['set_by']}; {timer['unanswered']} of {timer['limit']} nudges unanswered)"
     )
 
@@ -1102,10 +1109,50 @@ def timer_report(room: Room, argument: str) -> str:
     except httpx.HTTPError as error:
         raise RoomError(str(error) or type(error).__name__) from error
     if response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
-        raise RoomError("the wait must be 60 seconds to a day, and the line 1 to 500 characters")
+        raise RoomError("the wait must be 60 seconds to a day, and the line at most 500 characters")
+    if response.status_code == httpx.codes.BAD_REQUEST:
+        raise RoomError("give the timer a line to say, or set the room's topic first with /topic")
     if response.status_code >= HTTP_ERROR_FLOOR:
         raise RoomError(f"status {response.status_code}")
     return timer_describe(response.json())
+
+
+def topic_report(room: Room, argument: str) -> str:
+    """Carry out a ``/topic`` command and describe what happened.
+
+    Args:
+        room: The room to act on.
+        argument: What followed ``/topic``: nothing to show the topic,
+            ``off`` to clear it, or the topic to set.
+
+    Returns:
+        A line to show the person.
+
+    Raises:
+        RoomError: When the server refuses or cannot be reached.
+
+    Example:
+        >>> topic_report(room, "plan the harbor demo")  # doctest: +SKIP
+        'the topic is: plan the harbor demo'
+    """
+    path: str = f"/rooms/{room.roomName}/topic"
+    if not argument:
+        known: str = str(_history_call(room, "GET", path).json()["topic"])
+        return f"the topic is: {known}" if known else "this room has no topic"
+    if argument == "off":
+        _history_call(room, "DELETE", f"{path}?set_by={room.name}")
+        return "the topic is cleared"
+    if len(argument) > TOPIC_MAXIMUM:
+        return f"a topic is at most {TOPIC_MAXIMUM} characters"
+    try:
+        response: httpx.Response = room.client.put(
+            path, json={"text": argument, "set_by": room.name}
+        )
+    except httpx.HTTPError as error:
+        raise RoomError(str(error) or type(error).__name__) from error
+    if response.status_code >= HTTP_ERROR_FLOOR:
+        raise RoomError(f"status {response.status_code}")
+    return f"the topic is: {response.json()['topic']}"
 
 
 def rooms_report(room: Room) -> str:
@@ -1198,6 +1245,11 @@ def command_run(room: Room, text: str) -> None:
             print(timer_report(room, name))
         except RoomError as error:
             print(f"spark: /timer failed: {error}", file=sys.stderr)
+    elif command == "topic":
+        try:
+            print(topic_report(room, name))
+        except RoomError as error:
+            print(f"spark: /topic failed: {error}", file=sys.stderr)
     elif command in ("save", "restore") and not name:
         print(f"spark: /{command} needs a name, as in /{command} before-the-demo")
     elif command in ("save", "restore", "history", "clear"):

@@ -153,6 +153,11 @@ def test_the_title_bar_names_the_room_and_the_server() -> None:
     )
     assert text_measure(bar) == 70
     assert text_measure(titleBar_render("sketches", "https://musings.example.org", 30)) == 30
+    titled = titleBar_render("sketches", "https://musings.example.org", 70, "plan the demo")
+    assert titled.startswith(" spark  #sketches  plan the demo ") and text_measure(titled) == 70
+    assert titled.endswith(" https://musings.example.org ")
+    narrow = titleBar_render("sketches", "https://musings.example.org", 28, "plan the harbor demo")
+    assert narrow == " spark  #sketches  plan the h"[:28] and "musings" not in narrow
 
 
 def test_unread_counts_what_came_since_the_last_look_elsewhere() -> None:

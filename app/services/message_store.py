@@ -68,6 +68,8 @@ from pydantic import ValidationError
 from app.models.message import Message, MessageCreate
 
 CURRENT_NAME: str = "current.jsonl"
+TOPIC_NAME: str = "topic.txt"
+TOPIC_MAXIMUM: int = 300
 ARCHIVE_DIR_NAME: str = "archive"
 SAVED_DIR_NAME: str = "saved"
 LOG_SUFFIX: str = ".jsonl"
@@ -215,6 +217,28 @@ def name_check(name: str) -> str:
     return name
 
 
+def topic_clean(text: str) -> str:
+    """Put a topic in the form it is kept in: one line, single spaces.
+
+    Args:
+        text: The topic as given.
+
+    Returns:
+        The topic, trimmed, with runs of white space made single spaces.
+
+    Raises:
+        ValueError: When the result is longer than ``TOPIC_MAXIMUM``.
+
+    Example:
+        >>> topic_clean(" plan  the demo ")
+        'plan the demo'
+    """
+    topic: str = " ".join(text.split())
+    if len(topic) > TOPIC_MAXIMUM:
+        raise ValueError(f"A topic is at most {TOPIC_MAXIMUM} characters.")
+    return topic
+
+
 def records_replay(lines: list[str]) -> list[Message]:
     """Rebuild the visible room from the lines of a log.
 
@@ -308,6 +332,7 @@ class MessageStore:
                 one shared by the whole process.
         """
         self.messages: list[Message] = []
+        self.topic: str = ""
         self.lock = asyncio.Lock()
         self.directory: Path | None = None
         self.roomName: str = roomName
@@ -335,6 +360,10 @@ class MessageStore:
         for folder in (directory, directory / ARCHIVE_DIR_NAME, directory / SAVED_DIR_NAME):
             folder.mkdir(parents=True, exist_ok=True)
         self.directory = directory
+        try:
+            self.topic = topic_clean((directory / TOPIC_NAME).read_text("utf-8"))
+        except (OSError, ValueError):
+            self.topic = ""
         current: Path = directory / CURRENT_NAME
         for kept in directory.rglob("*" + LOG_SUFFIX):
             self.sequence.floor_raise(max((m.seq for m in _log_read(kept)), default=0))
@@ -449,6 +478,34 @@ class MessageStore:
             self._line_append(record_render(message))
             self.messages.append(message)
             return message
+
+    async def topic_set(self, text: str) -> str:
+        """Set what the room is for, or clear it with an empty text.
+
+        The topic belongs to the room and not to its history: clearing
+        the room, or restoring a saved copy of it, leaves the topic as
+        it is. It is kept beside the log and read again at start-up.
+
+        Args:
+            text: The topic; runs of white space become single spaces.
+
+        Returns:
+            The topic as kept; empty when cleared.
+
+        Raises:
+            ValueError: When the text is longer than ``TOPIC_MAXIMUM``.
+
+        Example:
+            >>> import asyncio
+            >>> asyncio.run(MessageStore().topic_set("  the   harbor demo "))
+            'the harbor demo'
+        """
+        topic: str = topic_clean(text)
+        async with self.lock:
+            self.topic = topic
+            if self.directory is not None:
+                (self.directory / TOPIC_NAME).write_text(topic, encoding="utf-8")
+        return topic
 
     async def message_list(self) -> list[Message]:
         """List messages in submission order.
