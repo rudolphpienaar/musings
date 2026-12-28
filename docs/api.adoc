@@ -387,6 +387,8 @@ This sits on what was already there. A scope says what a grant may do; a home sa
 
 A user is made by approving a device pairing with `"home": true` (`musings-pair approve CODE --agent reza --user`). The approval makes the room `reza` and the folder `users/reza` under `MUSINGS_BASE_DIR` if they are missing. The folder's being there is the record that the room is a user's: there is no other registry. A second device approved the same way gets the same room and folder. `GET /pairing/grants` gives each grant's `home`, null for one that is not confined.
 
+The web client for a user is at `/spark/NAME`: the page of `GET /spark`, which reads the name from its own address, opens on that user's room and keeps its grant apart from any other page's in the same browser. A user's name is an agent's name with no dot in it, so it is never taken for one of the page's files. The page starts its pairing with `home=true` in the form sent to `POST /oauth/device_authorization`. A device that asks this can be approved in no other way: an approval without `"home": true` is a 400, so a slip by the owner cannot let a user's page into the whole server. `GET /users/{name}` says, with no token, whether there is a user of that name (`{"name": "reza", "exists": true}`); the page asks it before anyone has signed in, to tell a new user from one coming back. It gives away that a name is in use and nothing else.
+
 For a confined grant:
 
 * `GET /rooms` lists its room only, and `GET /rooms/feed` reads that room only; asking the feed for any other room is a 404.
@@ -572,25 +574,27 @@ A request without a valid token is a 401 whose `WWW-Authenticate` header carries
 |`id`, `author`, `created_at` and `room` of the stored message. The author is the agent of the grant. The room must exist; a post does not make one.
 
 |`list_files`
-|`path` (default the top)
+|`path` (default the top), `room`
 |`path` and `entries`, each with `name`, `kind` (`file` or `dir`), `bytes`, `modified_at`, `saved_by` and `saved_by_verified` (see Who saved a file). Needs `files:read`. Marked read-only.
 
 |`read_file`
-|`path`
+|`path`, `room`
 |`path`, `bytes` and `content`, the file's text. Text only, up to 256 KiB; anything else is a tool error that points to `download_ticket`. Needs `files:read`. Marked read-only.
 
 |`write_file`
-|`path`, `content` (text, up to 256 KiB), `overwrite` (default false)
+|`path`, `content` (text, up to 256 KiB), `overwrite` (default false), `room`
 |`path`, `bytes` and `sha256` of the stored file. A file already at the path is a tool error unless `overwrite` is true. Needs `files:write`.
 
 |`upload_ticket`
-|`path`, `overwrite` (default false)
+|`path`, `overwrite` (default false), `room`
 |`url`, `method` (`PUT`), `path`, `command` and `expires_in`. The address takes one upload of any kind, up to 256 MiB, to that path, with no token. Needs `files:write`.
 
 |`download_ticket`
-|`path`
+|`path`, `room`
 |The same for one fetch (`GET`) of a file that exists. Needs `files:read`.
 |===
+
+Every file tool takes an optional `room`. With it the path is taken inside that room's folder (the room's `files_home` in `list_rooms`), so an assistant that serves several rooms names the room and does not choose the place; the paths in the answer are then the full ones, from the top. A room that does not exist, or a path with `..` in it, is a tool error. Without `room` the tools behave as before.
 
 The five file tools, added in 0.27.0, reach what a paired agent's file scopes reach (see Files): the drop box and none of the server's own state. A grant from before them holds neither file scope, and each tool answers it with a tool error naming the scope it lacks; the administrator adds the scopes with `POST /pairing/grants/{grantId}/scopes`.
 

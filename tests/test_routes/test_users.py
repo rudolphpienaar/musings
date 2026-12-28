@@ -342,3 +342,42 @@ def test_grants_from_before_users_are_read_and_written_as_they_were(tmp_path) ->
     assert "home" not in written["dot"] and written["reza"]["home"] == "reza"
     again = {grant.agent: grant.home for grant in PairingStore(path).grants_list()}
     assert again == {"dot": None, "reza": "reza"}
+
+
+def test_a_device_that_asks_to_be_a_user_can_be_approved_in_no_other_way(
+    test_client: TestClient, auth_headers, tmp_path, paired
+) -> None:
+    """home=true on the request is a promise the approval must keep; a slip cannot give the whole server."""
+    form = {"client_id": "reza", "scope": "messages:read messages:post", "home": "true"}
+    begun = test_client.post(f"{API}/oauth/device_authorization", data=form).json()
+    body = {"user_code": begun["user_code"], "agent": "reza", "scopes": ["messages:read", "messages:post"]}
+    slipped = test_client.post(f"{API}/pairing/approve", json=body, headers=auth_headers)
+    assert slipped.status_code == 400 and "--user" in slipped.json()["detail"]
+    assert not (tmp_path / "users").exists()
+    assert test_client.post(f"{API}/pairing/approve", json=body | {"home": True}, headers=auth_headers).status_code == 200
+    tokens = test_client.post(
+        f"{API}/oauth/token",
+        data={"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": begun["device_code"]},
+    ).json()
+    reza = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert [room["name"] for room in test_client.get(f"{API}/rooms", headers=reza).json()] == ["reza"]
+    assert test_client.get(f"{API}/rooms/main/messages", headers=reza).status_code == 404
+
+    for name in ("main", "feed", "a.b"):
+        asked = test_client.post(f"{API}/oauth/device_authorization", data=form | {"client_id": name})
+        assert asked.status_code == 400 and asked.json()["error"] == "invalid_request", name
+    plain = test_client.post(f"{API}/oauth/device_authorization", data=form | {"client_id": "a.b", "home": "false"})
+    assert plain.status_code == 200, "an agent that is no user may still have a dot in its name"
+
+
+def test_anyone_may_ask_whether_a_name_is_a_user_and_learns_nothing_else(
+    test_client: TestClient, auth_headers, tmp_path, paired
+) -> None:
+    """The web client asks before signing in: new user, or one coming back."""
+    assert test_client.get(f"{API}/users/reza").json() == {"name": "reza", "exists": False}
+    user_pair(test_client, auth_headers, "reza", ["messages:read"])
+    known = test_client.get(f"{API}/users/reza")
+    assert known.json() == {"name": "reza", "exists": True} and known.headers["cache-control"] == "no-store"
+    (tmp_path / "users" / "a.b").mkdir()
+    for name in ("ana", "main", "a.b", "..", "Reza"):
+        assert test_client.get(f"{API}/users/{name}").json().get("exists", False) is False, name

@@ -27,6 +27,7 @@
 import {
     COMMANDS,
     FILES_SCOPE,
+    home_parse,
     MAIN_ROOM,
     MANAGE_SCOPE,
     NAME_PATTERN,
@@ -65,15 +66,21 @@ import {
 /** @typedef {import('./spark-core.js').Line} Line */
 
 const API = '/api/v1';
-const GRANT_KEY = 'musings.spark.grant';
-const SEEN_KEY = 'musings.spark.seen';
+/** The user this page is for, from its address; empty on the server owner's page. */
+const HOME = home_parse(window.location.pathname);
+/** The room the page opens on: the user's own, or the main one. */
+const HOME_ROOM = HOME === '' ? MAIN_ROOM : HOME;
+// A user's page keeps its own grant, so that one browser can hold the owner's page and a user's side by side.
+const KEY_SUFFIX = HOME === '' ? '' : `.${HOME}`;
+const GRANT_KEY = `musings.spark.grant${KEY_SUFFIX}`;
+const SEEN_KEY = `musings.spark.seen${KEY_SUFFIX}`;
 const NAME_KEY = 'musings.spark.name';
-const PAIRING_KEY = 'musings.spark.pairing';
+const PAIRING_KEY = `musings.spark.pairing${KEY_SUFFIX}`;
 const RENEW_LOCK = 'musings-spark-renew';
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const SCOPES = 'messages:read messages:post';
-const MANAGE_KEY = 'musings.spark.manage';
-const FILES_KEY = 'musings.spark.files';
+const MANAGE_KEY = `musings.spark.manage${KEY_SUFFIX}`;
+const FILES_KEY = `musings.spark.files${KEY_SUFFIX}`;
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -111,6 +118,7 @@ const SLOW_DOWN_MS = 5000;
  * @property {string} name - The name asked for.
  * @property {boolean} manages - Whether managing rooms was asked for as well.
  * @property {boolean} files - Whether reading files was asked for as well.
+ * @property {boolean} [home] - Whether it asked to be a user, confined to a room and folder of its name.
  * @property {number} startedAt - When it was asked for.
  * @property {number} expiresAt - When the code lapses.
  * @property {number} intervalMs - Least time between two polls.
@@ -147,9 +155,9 @@ class GrantLost extends Error {}
 const state = {
     /** @type {Grant | null} */ grant: null,
     /** @type {Pairing | null} */ pairing: null,
-    /** @type {string[]} */ rooms: [MAIN_ROOM],
+    /** @type {string[]} */ rooms: [HOME_ROOM],
     /** @type {Record<string, string>} */ topics: {},
-    room: MAIN_ROOM,
+    room: HOME_ROOM,
     /** @type {Line[]} */ lines: [],
     /** @type {Record<string, number>} */ seen: {},
     cursor: 0,
@@ -494,14 +502,47 @@ function join_show(reason = '') {
         'Lower-case letters, digits, dot, dash or underscore, starting with a letter or digit; up to 63 characters.';
     const nameInput = /** @type {HTMLInputElement} */ (element_get('joinName'));
     const remembered = stored_read(localStorage, NAME_KEY);
-    if (nameInput.value === '' && typeof remembered === 'string') {
+    if (HOME !== '') {
+        // The address says who this page is for; the name is not a choice here.
+        nameInput.value = HOME;
+        nameInput.readOnly = true;
+        element_get('joinTitle').textContent = `join as ${HOME}`;
+        element_get('joinNameHelp').textContent = 'This page is for one user, named in its address.';
+        void home_greet(reason);
+    } else if (nameInput.value === '' && typeof remembered === 'string') {
         nameInput.value = remembered;
     }
     state.joinManages = stored_read(localStorage, MANAGE_KEY) === true;
-    state.joinFiles = stored_read(localStorage, FILES_KEY) === true;
+    // A user's page asks to see the user's files unless told not to: they are what the agents make for that user.
+    const filesKept = stored_read(localStorage, FILES_KEY);
+    state.joinFiles = filesKept === true || (HOME !== '' && filesKept === null);
     joinMay_draw();
     joinActions_draw();
     link_draw();
+}
+
+/**
+ * On a user's page, say whether the user is new to the server or coming back, once the server has said.
+ *
+ * @param {string} reason - Why the form is on show again, to lead with; empty at first.
+ */
+async function home_greet(reason) {
+    const lead = reason === '' ? '' : `${reason}. `;
+    const how = "The server shows you a code, and its owner lets this browser in by approving that code.";
+    const rest = `It has one room, ${HOME}, where the owner's agents answer you, and a folder of its own for the files they make for you.`;
+    element_get('joinLead').textContent = `${lead}This is the page of the user ${HOME}. ${rest} ${how}`;
+    try {
+        const answer = await fetch(`${API}/users/${encodeURIComponent(HOME)}`, { signal: AbortSignal.timeout(FORM_TIMEOUT_MS) });
+        const body = /** @type {Record<string, unknown>} */ (answer.ok ? await answer.json() : {});
+        if (!element_get('joinForm').hidden && typeof body.exists === 'boolean') {
+            const who = body.exists
+                ? `${HOME} is a user of this server: asking again lets this browser in to the same room and folder.`
+                : `There is no user ${HOME} yet: asking makes one, once the owner approves.`;
+            element_get('joinLead').textContent = `${lead}${who} ${rest} ${how}`;
+        }
+    } catch {
+        // The plain account above stands; whether the user is new is a courtesy, and asking to join does not need it.
+    }
 }
 
 /**
@@ -561,6 +602,7 @@ async function pairing_begin(name) {
         const { status, body } = await form_post('/oauth/device_authorization', {
             client_id: name,
             scope: [SCOPES, manages ? MANAGE_SCOPE : '', files ? FILES_SCOPE : ''].filter((each) => each !== '').join(' '),
+            ...(HOME === '' ? {} : { home: 'true' }),
         });
         if (status === 404) {
             actions.replaceChildren(
@@ -582,11 +624,14 @@ async function pairing_begin(name) {
             name,
             manages,
             files,
+            home: HOME !== '',
             startedAt,
             expiresAt: startedAt + lasts * 1000,
             intervalMs: interval * 1000,
         };
-        stored_write(localStorage, NAME_KEY, name);
+        if (HOME === '') {
+            stored_write(localStorage, NAME_KEY, name);
+        }
         stored_write(sessionStorage, PAIRING_KEY, state.pairing);
         pairing_show();
     } catch {
@@ -610,7 +655,7 @@ function pairing_show() {
     element_get('joinLead').textContent = '';
     element_get('pairName').textContent = pairing.name;
     element_get('pairCommand').textContent =
-        `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post${pairing.manages ? ' --manage' : ''}${pairing.files ? ' --files' : ''}`;
+        `musings-pair approve ${pairing.userCode} --agent ${pairing.name} --post${pairing.manages ? ' --manage' : ''}${pairing.files ? ' --files' : ''}${pairing.home === true ? ' --user' : ''}`;
     element_get('pairCopy').firstElementChild.textContent = 'copy';
     element_get('pairActivity').dataset.alive = 'breathing';
     clocks_tick();
@@ -710,15 +755,15 @@ function room_start() {
     state.cursor = 0;
     state.loaded = false;
     state.loadStartedAt = Date.now();
-    state.rooms = [MAIN_ROOM];
-    state.room = MAIN_ROOM;
+    state.rooms = [HOME_ROOM];
+    state.room = HOME_ROOM;
     state.pollDelay = POLL_MS;
     state.askingSignOut = false;
     element_get('whoami').textContent = grant.agent;
     element_get('sayName').textContent = grant.agent;
     view_show('room');
     seats_draw();
-    room_show(MAIN_ROOM);
+    room_show(HOME_ROOM);
     sayActions_draw();
     foot_draw();
     state.bay = 'who';

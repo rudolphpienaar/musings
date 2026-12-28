@@ -489,7 +489,7 @@ Grants are kept as digests in `pairing-grants.json` under `MUSINGS_BASE_DIR`, so
 
 === A user: someone else on your server
 
-To let another person in without showing them the rest, approve their device as a user:
+To let another person in without showing them the rest, give them the address of their own page, `https://your.server/spark/reza`. The page is for that one name. It says whether `reza` is a new user or one coming back, asks to join, and shows the command to approve, which ends in `--user`:
 
 ----
 musings-pair approve 9BA80BC393 --agent reza --post --files --user
@@ -497,7 +497,9 @@ musings-pair approve 9BA80BC393 --agent reza --post --files --user
 
 `--user` gives `reza` a room and a folder of that name (`users/reza` under `MUSINGS_BASE_DIR`) and confines the grant to them. She reads and posts in her room and nowhere else, and the only files she sees are her folder's. Your agents read every room, hers included, so they answer her there as they answer you. Add `--manage` to let her set her own room's topic and timer; she still cannot make rooms. `musings-pair grants` marks such a grant "confined to user reza".
 
-Tell your agents one rule for files: save a room's files through the room, `PUT /rooms/ROOM/files/PATH`. For her room that lands in her folder; for any other it is the shared tree, as before. The listing of rooms says which folder each room has.
+Tell your agents one rule for files: save a room's files through the room, `PUT /rooms/ROOM/files/PATH`. For her room that lands in her folder; for any other it is the shared tree, as before. The listing of rooms says which folder each room has. An assistant on the connector does the same by giving `room` to its file tools.
+
+A page that asked to be a user cannot be approved without `--user`; the server refuses, so mistyping the approval does not show her your rooms.
 
 === Connector sign-in
 

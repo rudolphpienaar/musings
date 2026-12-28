@@ -107,8 +107,9 @@ FILE_READ_DESCRIPTION: str = (
 )
 FILE_WRITE_DESCRIPTION: str = (
     "Save text as a file on the musings server, under your name. If a file is "
-    "already at that path the save is refused, unless overwrite is true. Keep "
-    "your files under a directory of your own name, as in gemini/notes.md. "
+    "already at that path the save is refused, unless overwrite is true. Give "
+    "the room the file was asked for in; without a room, keep your files under "
+    "a directory of your own name, as in gemini/notes.md. "
     "For a picture or any file that is not text, use upload_ticket."
 )
 UPLOAD_DESCRIPTION: str = (
@@ -117,12 +118,18 @@ UPLOAD_DESCRIPTION: str = (
     "you generated. The answer includes the curl command; replace FILE with "
     "the local path. The address works once, for ten minutes, for that path "
     "only. If a file is already at that path the ticket is refused, unless "
-    "overwrite is true."
+    "overwrite is true. Give the room the file was asked for in."
 )
 DOWNLOAD_DESCRIPTION: str = (
     "Get a one-use address to fetch one saved file from, of any kind and size, "
     "from a shell that holds no credential. The answer includes the curl "
     "command. The address works once, for ten minutes."
+)
+ROOM_FILES_HINT: str = (
+    "The room this file is for. Give it whenever the file was asked for in a "
+    "room: the path is then taken inside that room's own folder, which is the "
+    "only place the people of that room can see. Leave it out for a file that "
+    "belongs to no room."
 )
 FILE_PATH_MAX: int = 1024
 TEXT_FILE_MAX_BYTES: int = 256 * 1024
@@ -347,6 +354,9 @@ class RoomListed(BaseModel):
         messageCount: How many messages it holds.
         lastAt: When the newest was posted, or None when the room is empty.
         topic: What the room is for, as its owner set it; empty if unset.
+        filesHome: The folder the room's files are saved under; empty for
+            the shared tree. Naming the room to a file tool puts the path
+            there.
 
     Example:
         >>> RoomListed(name="main", messageCount=0, lastAt=None).name
@@ -359,6 +369,7 @@ class RoomListed(BaseModel):
     messageCount: int = Field(alias="message_count")
     lastAt: datetime | None = Field(alias="last_at")
     topic: str = ""
+    filesHome: str = Field(default="", alias="files_home")
 
 
 class RoomsListed(BaseModel):
@@ -764,10 +775,43 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                     messageCount=info.messageCount,
                     lastAt=info.lastAt,
                     topic=info.topic,
+                    filesHome=info.filesHome,
                 )
                 for info in found
             ]
         )
+
+    async def _path_place(room: str, path: str) -> str:
+        """Put a path in the folder of the room it belongs to.
+
+        An assistant that serves several rooms does not choose where a
+        room's files go. It names the room, and the path is taken as
+        lying under that room's folder: a user's own folder for a user's
+        room, the shared tree for any other.
+
+        Args:
+            room: The room; empty to take the path as it is.
+            path: The path as the assistant gave it.
+
+        Returns:
+            The path relative to the top of the saved files.
+
+        Raises:
+            ToolError: When there is no such room, or the path has a
+                ``..`` in it.
+            CoreRefusal: When the main server refuses the listing of rooms.
+            CoreUnreachable: When the main server cannot be asked.
+        """
+        if not room:
+            return path
+        # Refused here and not left to the server: on its way there the address would be tidied, and a
+        # path that climbs out of the room's folder would arrive as a plain path beside it.
+        if ".." in path.split("/"):
+            raise ToolError("A path inside a room's folder cannot have '..' in it.")
+        for info in await core.rooms_list(_token_require()):
+            if info.name == room:
+                return "/".join(part for part in (info.filesHome, path.strip("/")) if part)
+        raise ToolError(f"There is no room named {room!r}.")
 
     @server.tool(
         name="list_files",
@@ -780,11 +824,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             str,
             Field(max_length=FILE_PATH_MAX, description="The directory; the top when left out."),
         ] = "",
+        room: Annotated[
+            str,
+            Field(max_length=ROOM_NAME_MAX, description=ROOM_FILES_HINT),
+        ] = "",
     ) -> FilesListed:
         """List a directory of the saved files for the caller.
 
         Args:
             path: The directory, relative to the top.
+            room: The room the path belongs to; empty for none.
 
         Returns:
             What it holds.
@@ -795,7 +844,8 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 cannot be asked.
         """
         try:
-            listing: DirectoryListing = await core.directory_list(_token_require(), path)
+            placed: str = await _path_place(room, path)
+            listing: DirectoryListing = await core.directory_list(_token_require(), placed)
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
         return FilesListed(
@@ -828,11 +878,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 description="The file, as in gemini/notes.md.",
             ),
         ],
+        room: Annotated[
+            str,
+            Field(max_length=ROOM_NAME_MAX, description=ROOM_FILES_HINT),
+        ] = "",
     ) -> FileRead:
         """Read a saved text file for the caller.
 
         Args:
             path: The file, relative to the top.
+            room: The room the path belongs to; empty for none.
 
         Returns:
             Its text and size.
@@ -842,7 +897,8 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 than ``TEXT_FILE_MAX_BYTES``, or it is not text.
         """
         try:
-            content: bytes = await core.file_read(_token_require(), path, TEXT_FILE_MAX_BYTES)
+            placed: str = await _path_place(room, path)
+            content: bytes = await core.file_read(_token_require(), placed, TEXT_FILE_MAX_BYTES)
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
         try:
@@ -874,11 +930,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
         overwrite: Annotated[
             bool, Field(description="Replace a file already at the path. False refuses.")
         ] = False,
+        room: Annotated[
+            str,
+            Field(max_length=ROOM_NAME_MAX, description=ROOM_FILES_HINT),
+        ] = "",
     ) -> FileWritten:
         """Save text as a file for the caller.
 
         Args:
             path: Where to save, relative to the top.
+            room: The room the path belongs to; empty for none.
             content: The text.
             overwrite: Whether a file already there is replaced.
 
@@ -898,7 +959,7 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
             )
         try:
             stored: FileStoredResponse = await core.file_write(
-                _token_require(), path, encoded, overwrite
+                _token_require(), await _path_place(room, path), encoded, overwrite
             )
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
@@ -924,11 +985,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
         overwrite: Annotated[
             bool, Field(description="Replace a file already at the path. False refuses.")
         ] = False,
+        room: Annotated[
+            str,
+            Field(max_length=ROOM_NAME_MAX, description=ROOM_FILES_HINT),
+        ] = "",
     ) -> TicketGiven:
         """Give the caller a one-use address to send one file to.
 
         Args:
             path: Where the file will be saved, relative to the top.
+            room: The room the path belongs to; empty for none.
             overwrite: Whether a file already there is replaced.
 
         Returns:
@@ -940,7 +1006,7 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
         """
         try:
             ticket: FileTicketIssued = await core.ticket_create(
-                _token_require(), path, "PUT", overwrite
+                _token_require(), await _path_place(room, path), "PUT", overwrite
             )
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
@@ -968,11 +1034,16 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 description="The file, as in gemini/notes.md.",
             ),
         ],
+        room: Annotated[
+            str,
+            Field(max_length=ROOM_NAME_MAX, description=ROOM_FILES_HINT),
+        ] = "",
     ) -> TicketGiven:
         """Give the caller a one-use address to fetch one saved file from.
 
         Args:
             path: The file, relative to the top.
+            room: The room the path belongs to; empty for none.
 
         Returns:
             The address, and a curl command that uses it.
@@ -982,7 +1053,8 @@ def server_build(settings: ConnectorSettings, core: CoreClient) -> MCPServer:
                 without ``files:read`` or a file that is not there.
         """
         try:
-            ticket: FileTicketIssued = await core.ticket_create(_token_require(), path, "GET")
+            placed: str = await _path_place(room, path)
+            ticket: FileTicketIssued = await core.ticket_create(_token_require(), placed, "GET")
         except (CoreRefusal, CoreUnreachable) as error:
             raise ToolError(str(error)) from error
         url: str = f"{settings.issuer}{API_PREFIX}/tickets/{ticket.ticket}"

@@ -231,3 +231,15 @@ test('a path is tidied, taken into steps, and encoded step by step', () => {
     assert.equal(filePath_encode(''), '/files');
     assert.equal(filePath_encode('harbor/final cut#2?.png'), '/files/harbor/final%20cut%232%3F.png');
 });
+
+import { home_parse } from '../../app/web/spark-core.js';
+
+test('the page of a user is known from its address', () => {
+    assert.equal(home_parse('/spark'), '');
+    assert.equal(home_parse('/spark/'), '');
+    assert.equal(home_parse('/spark/reza'), 'reza');
+    assert.equal(home_parse('/spark/reza/'), 'reza');
+    for (const other of ['/spark/spark.js', '/spark/Reza', '/spark/a/b', '/', '/spark/-x']) {
+        assert.equal(home_parse(other), '', other);
+    }
+});

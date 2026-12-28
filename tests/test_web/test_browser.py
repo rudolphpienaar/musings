@@ -176,6 +176,18 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["sayIsTextArea"] == "TEXTAREA"
     assert report["twoLinesTyped"] == "first of two\nsecond of two"
     assert report["heightTwoLines"] > report["heightEmpty"] == report["heightAfterSend"]
+    assert report["userNameFixed"] is True
+    assert report["userCommand"].startswith("musings-pair approve ") and report["userCommand"].endswith(
+        " --agent reza --post --files --user"
+    )
+    assert report["userApprovedPlain"] == 400, "a page that asked to be confined is not let in unconfined"
+    assert report["userSeats"] == ["reza"] and report["userSeesLines"] == ["hello from reza"]
+    assert set(report["userTree"]) == {"for-reza.txt"}, "her folder is the top, and holds only what is hers"
+    assert report["userStyled"] == report["ownerStyled"], "the user's page found its style sheet"
+    assert "main" in report["ownerSeatsAfter"] and "reza" in report["ownerSeatsAfter"]
+    assert (tmp_path / "users" / "reza" / "for-reza.txt").read_text() == "made for reza"
+    rezaLines = [each for each in Room(admin, "muse", roomName="reza").lines_list()]
+    assert [(each.author, each.text) for each in rezaLines] == [("reza", "hello from reza")]
     assert report["stalledWhileUnseen"] is True, "with its timers stopped the page cannot have moved on"
     assert "harbor" in report["treeAtTop"] and "harbor/" in report["paneAtTop"]
     assert not {"rooms", "connector", "pairing-grants.json", "oauth-clients.json"} & set(report["treeAtTop"])

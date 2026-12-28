@@ -36,6 +36,22 @@ async function admin(path, body) {
     return answer.json();
 }
 
+/**
+ * Ask the server something as its administrator and give back only how it answered.
+ *
+ * @param {string} path - The route, under the API.
+ * @param {unknown} body - The JSON to send.
+ * @returns {Promise<number>} The status of the answer.
+ */
+async function adminStatus(path, body) {
+    const answer = await fetch(API + path, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+    return answer.status;
+}
+
 try {
     let port;
     // A loaded machine can take a long while to bring a browser up, so the wait is generous.
@@ -152,6 +168,7 @@ try {
     await until('the room', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('.line').length >= 1`);
     report.firstLines = await texts('.line-text');
     report.seats = await texts('.seat-name');
+    report.ownerStyled = await js(`getComputedStyle(document.body).backgroundColor`);
     report.currentSeat = await js(`document.querySelector('.seat[aria-current="page"] .seat-name').textContent`);
     report.whoami = await js(`document.getElementById('whoami').textContent`);
     report.unreadAtFirst = await texts('.seat-count');
@@ -417,6 +434,32 @@ try {
     await until('reload asks for the tree too', `${tree}.includes('top-later.md') && ${tree}.includes('harbor/saved-later.md')`);
     report.reloadRefreshesTheTree = true;
     await js(`${pillNamed('#deckPills', '/files')}.click()`);
+
+    // A user's page, at an address that names the user: its own grant, its own room, and nothing of the owner's.
+    await send('Page.navigate', { url: `${origin}/spark/reza` });
+    await until('the page of a user', `document.getElementById('joinName')?.value === 'reza' && !document.getElementById('viewJoin').hidden`);
+    report.userNameFixed = await js(`document.getElementById('joinName').readOnly`);
+    await until('told that the user is new', `document.getElementById('joinLead').textContent.includes('There is no user reza yet')`);
+    report.userStyled = await js(`getComputedStyle(document.body).backgroundColor`);
+    await click('#joinActions .pill');
+    await until('the code for the user', `!document.getElementById('pairing').hidden`);
+    report.userCommand = await js(`document.getElementById('pairCommand').textContent`);
+    const userCode = report.userCommand.split(' ')[2];
+    report.userApprovedPlain = await adminStatus('/pairing/approve', { user_code: userCode, agent: 'reza', scopes: ['messages:read', 'messages:post'] });
+    await admin('/pairing/approve', { user_code: userCode, agent: 'reza', scopes: ['messages:read', 'messages:post', 'files:read'], home: true });
+    await until('the room of the user', `!document.getElementById('viewRoom').hidden && document.getElementById('title').textContent === 'reza'`);
+    report.userSeats = await texts('.seat-name');
+    await type('#sayText', 'hello from reza');
+    await enter();
+    await until('the line of the user confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'hello from reza')`);
+    report.userSeesLines = await texts('.line-text');
+    await fetch(`${API}/rooms/reza/files/for-reza.txt`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'X-Musings-Agent': 'muse' }, body: 'made for reza' });
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    await until('the folder of the user', `[...document.querySelectorAll('.tree-name')].some((each) => each.textContent === 'for-reza.txt')`);
+    report.userTree = (await texts('.tree-name')).filter((each) => !each.endsWith('/'));
+    await send('Page.navigate', { url: `${origin}/spark` });
+    await until('the owner still signed in beside it', `!document.getElementById('viewRoom').hidden && document.getElementById('title').textContent === 'main'`);
+    report.ownerSeatsAfter = await texts('.seat-name');
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {

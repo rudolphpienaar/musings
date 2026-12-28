@@ -30,6 +30,27 @@
 export const SPARK_MARKER = '[spark] ';
 /** The room every server has. */
 export const MAIN_ROOM = 'main';
+
+/** What a user's name looks like: an agent's name with no dot in it. The server's own rule. */
+export const USER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+/**
+ * Read the user a page is for from its address: `/spark/reza` is the page of the user `reza`.
+ *
+ * @param {string} pathname - The path of the page's address.
+ * @returns {string} The user's name, or empty for the page at `/spark`, which is the server owner's.
+ *
+ * @example
+ * ```js
+ * home_parse('/spark/reza'); // 'reza'
+ * home_parse('/spark'); // ''
+ * ```
+ */
+export function home_parse(pathname) {
+    const found = /\/spark\/([^/]+)\/?$/.exec(pathname);
+    const name = found === null ? '' : (found[1] ?? '');
+    return USER_NAME_PATTERN.test(name) ? name : '';
+}
 /** How long after speaking a participant still counts as here, in milliseconds. */
 export const WHO_WINDOW_MS = 10 * 60 * 1000;
 /** How long a thing under way may say nothing before it reads as stale, in milliseconds. */
