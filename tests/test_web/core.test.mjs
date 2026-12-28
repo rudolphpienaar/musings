@@ -7,17 +7,22 @@ import { test } from 'node:test';
 
 import {
     NICK_HUES,
+    hue_assign,
     STALE_AFTER_MS,
     age_format,
+    ANSWER_WAIT_MS,
     alive_derive,
+    answers_derive,
     clock_format,
     day_format,
     line_parse,
     lines_merge,
     mention_checkHas,
+    mentions_split,
     names_listRecent,
     nickHue_choose,
     time_format,
+    took_format,
     unread_count,
     window_take,
 } from '../../app/web/spark-core.js';
@@ -242,4 +247,90 @@ test('the page of a user is known from its address', () => {
     for (const other of ['/spark/spark.js', '/spark/Reza', '/spark/a/b', '/', '/spark/-x']) {
         assert.equal(home_parse(other), '', other);
     }
+});
+
+test('no two speakers share a color while there are colors to go round, and a color once given is kept', () => {
+    /** @type {Record<string, number>} */
+    const held = {};
+    const names = ['muse', 'instinct', 'dot', 'gemini', 'duet', 'reza', 'ana', 'pf-build'];
+    for (const name of names) {
+        held[name] = hue_assign(name, held);
+    }
+    assert.equal(new Set(Object.values(held)).size, NICK_HUES);
+    assert.equal(held.muse, nickHue_choose('muse'), 'the first to come takes the color of its name');
+    for (const name of names) {
+        assert.equal(hue_assign(name, held), held[name]);
+    }
+    assert.equal(hue_assign('ninth', held), nickHue_choose('ninth'), 'with every color held, names share');
+    assert.notEqual(hue_assign('muse', { dot: nickHue_choose('muse') }), nickHue_choose('muse'));
+    assert.equal(hue_assign('constructor', {}), nickHue_choose('constructor'), 'a name is never read off the object itself');
+    assert.equal(hue_assign('dot', { dot: 99 }), nickHue_choose('dot'), 'a color that is none of the page\'s is given afresh');
+});
+
+test('a line is split at the names it calls out, and nowhere else', () => {
+    assert.deepEqual(mentions_split('Thanks @Dot. Got it'), [
+        { text: 'Thanks ', called: '' },
+        { text: '@Dot', called: 'dot' },
+        { text: '. Got it', called: '' },
+    ]);
+    assert.deepEqual(mentions_split('@duet @rudolph hi'), [
+        { text: '@duet', called: 'duet' },
+        { text: ' ', called: '' },
+        { text: '@rudolph', called: 'rudolph' },
+        { text: ' hi', called: '' },
+    ]);
+    assert.deepEqual(mentions_split('mail rudolph@example.org'), [{ text: 'mail rudolph@example.org', called: '' }]);
+    assert.deepEqual(mentions_split(''), []);
+    for (const text of ['(@pf-build) and you', 'a @ b', '@@x @all!', 'end @dot']) {
+        assert.equal(mentions_split(text).map((part) => part.text).join(''), text);
+    }
+});
+
+test('who has answered the reader\'s last line, how fast, and who is still awaited', () => {
+    const S = 1000;
+    const start = NOW - 3600 * S;
+    /** @type {import('../../app/web/spark-core.js').Line[]} */
+    const lines = [];
+    let seq = 0;
+    const say = (author, text, at) => lines.push(line((seq += 1), author, text, 'main', at));
+    say('duet', 'earlier today', start - 3 * 3600 * S);
+    say('ghost', 'two days back', start - 48 * 3600 * S);
+    lines.sort((first, second) => first.at - second.at);
+    for (const [round, dotTook, geminiTook] of [[0, 8, 50], [1, 12, 70], [2, 10, 60]]) {
+        const asked = start + round * 300 * S;
+        say('rudolph', `question ${round}`, asked);
+        say('dot', 'an answer', asked + dotTook * S);
+        say('dot', 'and more, which is no second answer', asked + (dotTook + 5) * S);
+        say('gemini', 'an answer', asked + geminiTook * S);
+        say('muse', 'talking to gemini, yet the first thing said since', asked + 90 * S);
+    }
+    say('rudolph', 'ok all -- roll call', NOW - 30 * S);
+    say('dot', 'here', NOW - 22 * S);
+    assert.deepEqual(answers_derive(lines, 'rudolph', NOW), [
+        { name: 'dot', state: 'answered', tookMs: 8 * S, usualMs: 10 * S },
+        { name: 'duet', state: 'waiting', tookMs: 30 * S, usualMs: null },
+        { name: 'gemini', state: 'waiting', tookMs: 30 * S, usualMs: 60 * S },
+        { name: 'muse', state: 'waiting', tookMs: 30 * S, usualMs: 90 * S },
+    ], 'one silent for two days is not awaited; one silent for hours is');
+    const late = NOW + ANSWER_WAIT_MS;
+    assert.deepEqual(answers_derive(lines, 'rudolph', late).map((each) => each.state), ['answered', 'none', 'none', 'none']);
+
+    say('rudolph', '@Gemini. and @dot: just you two', NOW);
+    say('muse', 'not asked, so not counted', NOW + S);
+    say('gemini', 'yes', NOW + 4 * S);
+    assert.deepEqual(answers_derive(lines, 'rudolph', NOW + 5 * S).map((each) => [each.name, each.state, each.tookMs]), [
+        ['dot', 'waiting', 5 * S],
+        ['gemini', 'answered', 4 * S],
+    ]);
+    say('rudolph', 'a line for @all', NOW + 6 * S);
+    assert.equal(answers_derive(lines, 'rudolph', NOW + 7 * S).length, 4);
+    assert.deepEqual(answers_derive(lines, 'reza', NOW), [], 'one who has said nothing awaits nobody');
+    assert.deepEqual(answers_derive([], 'rudolph', NOW), []);
+});
+
+test('the time an answer took reads in seconds, then as a clock', () => {
+    assert.equal(took_format(8400), '8 s');
+    assert.equal(took_format(59_400), '59 s');
+    assert.equal(took_format(72_000), '1:12');
+    assert.equal(took_format(-5), '0 s');
 });

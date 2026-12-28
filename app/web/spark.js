@@ -36,14 +36,16 @@ import {
     WINDOW_LINES,
     age_format,
     alive_derive,
+    answers_derive,
     clock_format,
     command_parse,
     day_format,
     line_parse,
     lines_merge,
+    hue_assign,
     mention_checkHas,
+    mentions_split,
     names_listRecent,
-    nickHue_choose,
     bytes_format,
     crumbs_build,
     filePath_encode,
@@ -53,6 +55,7 @@ import {
     scope_checkManages,
     scope_checkReadsFiles,
     time_format,
+    took_format,
     timer_describe,
     timer_parse,
     TIMER_SECONDS_MAXIMUM,
@@ -81,6 +84,8 @@ const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const SCOPES = 'messages:read messages:post';
 const MANAGE_KEY = `musings.spark.manage${KEY_SUFFIX}`;
 const FILES_KEY = `musings.spark.files${KEY_SUFFIX}`;
+/** Where the color given to each speaker is kept, so a speaker looks the same in every room and on every visit. */
+const HUES_KEY = `musings.spark.hues${KEY_SUFFIX}`;
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -161,6 +166,7 @@ const state = {
     /** @type {Record<string, string>} */ topics: {},
     room: HOME_ROOM,
     /** @type {Line[]} */ lines: [],
+    /** @type {Record<string, number>} */ hues: {},
     /** @type {Record<string, number>} */ seen: {},
     cursor: 0,
     loaded: false,
@@ -752,6 +758,15 @@ function room_start() {
     if (grant === null) {
         return;
     }
+    const hues = stored_read(localStorage, HUES_KEY);
+    state.hues = {};
+    if (typeof hues === 'object' && hues !== null) {
+        for (const [name, hue] of Object.entries(hues)) {
+            if (typeof hue === 'number') {
+                state.hues[name] = hue;
+            }
+        }
+    }
     const seen = stored_read(localStorage, SEEN_KEY);
     state.seen = seen !== null && typeof seen === 'object' ? /** @type {Record<string, number>} */ (seen) : {};
     state.lines = [];
@@ -948,10 +963,57 @@ function row_make(line) {
     const time = element_make('time', 'line-time', time_format(line.at));
     time.dateTime = new Date(line.at).toISOString();
     time.title = new Date(line.at).toLocaleString();
-    const hue = line.author === self ? 'self' : String(nickHue_choose(line.author));
+    const hue = hue_get(line.author);
+    row.dataset.author = line.author;
+    row.classList.add(`by-${hue}`);
     const nick = element_make('span', `line-nick hue-${hue}`, line.author);
-    row.append(time, nick, element_make('span', 'line-text', line.text));
+    const text = element_make('span', 'line-text');
+    for (const part of mentions_split(line.text)) {
+        // Only one who has spoken has a color to be called in; "@all" and a stranger's name stay as text.
+        if (part.called !== '' && (part.called === self || Object.hasOwn(state.hues, part.called))) {
+            text.append(element_make('span', `called hue-${hue_get(part.called)}`, part.text));
+        } else {
+            text.append(part.text);
+        }
+    }
+    row.append(time, nick, text);
     return row;
+}
+
+/**
+ * Find the color a speaker is drawn in, giving one the first time the speaker is met.
+ *
+ * @param {string} name - The speaker.
+ * @returns {string} The suffix of the color's class: a number, or `self` for the one signed in.
+ */
+function hue_get(name) {
+    if (name === (state.grant?.agent ?? '')) {
+        return 'self';
+    }
+    if (!Object.hasOwn(state.hues, name)) {
+        state.hues[name] = hue_assign(name, state.hues);
+        stored_write(localStorage, HUES_KEY, state.hues);
+    }
+    return String(state.hues[name]);
+}
+
+/**
+ * Mark each row as leading its speaker's run or following in it, so a run reads as one block.
+ *
+ * A rule across the field (a new day, the mark of what is new) ends a run.
+ */
+function runs_mark() {
+    /** @type {string | null} */
+    let before = null;
+    for (const row of element_get('lines').children) {
+        if (!(row instanceof HTMLElement) || !row.classList.contains('line')) {
+            before = null;
+            continue;
+        }
+        const author = row.dataset.author ?? '';
+        row.dataset.run = author === before ? 'follows' : 'leads';
+        before = author;
+    }
 }
 
 /**
@@ -981,6 +1043,7 @@ function lines_append(lines) {
         field.insertBefore(row_make(line), firstPending);
         state.drawnAt = line.at;
     }
+    runs_mark();
     if (wasAtFoot) {
         field.scrollTop = field.scrollHeight;
         seen_mark();
@@ -1182,15 +1245,30 @@ function who_draw() {
     const self = state.grant?.agent ?? '';
     const now = Date.now();
     const present = names_listRecent(state.lines, now);
-    const rows = present.map((person) => {
-        const row = element_make('li', 'who-row');
-        const hue = person.name === self ? 'self' : String(nickHue_choose(person.name));
-        row.append(
-            element_make('span', `who-name hue-${hue}`, person.name),
-            element_make('span', 'who-age', `${person.name === self ? 'you, ' : ''}spoke ${age_format(now - person.lastAt)}`),
-        );
-        return row;
-    });
+    const answers = answers_derive(
+        state.lines.filter((line) => line.room === state.room),
+        self,
+        now,
+    );
+    // One still awaited is listed though it has not spoken lately: its silence is the thing to see.
+    const absent = answers.filter((answer) => !present.some((person) => person.name === answer.name));
+    const listed = [...present, ...absent.map((answer) => ({ name: answer.name, lastAt: null }))];
+    const rows = listed
+        .sort((first, second) => first.name.localeCompare(second.name))
+        .map((person) => {
+            const row = element_make('li', 'who-row');
+            const hue = hue_get(person.name);
+            const spoke = person.lastAt === null ? 'quiet' : `spoke ${age_format(now - person.lastAt)}`;
+            row.append(
+                element_make('span', `who-name hue-${hue}`, person.name),
+                element_make('span', 'who-age', `${person.name === self ? 'you, ' : ''}${spoke}`),
+            );
+            const answer = answers.find((each) => each.name === person.name);
+            if (answer !== undefined) {
+                row.append(answer_make(answer));
+            }
+            return row;
+        });
     const list = document.getElementById('who');
     const help = document.getElementById('whoHelp');
     if (list === null || help === null) {
@@ -1200,7 +1278,26 @@ function who_draw() {
     list.replaceChildren(...rows);
     help.textContent =
         (present.length === 0 ? 'Nobody has spoken in the last 10 minutes. ' : '') +
-        'This lists whoever spoke in the last 10 minutes. The server keeps no list of who is connected.';
+        'This lists whoever spoke in the last 10 minutes, and how each stands against your last line in this room: ' +
+        'still awaited, or how long the answer took. The server keeps no list of who is connected.';
+}
+
+/**
+ * Make the words that say how a speaker stands against the reader's last line.
+ *
+ * @param {import('./spark-core.js').Answer} answer - The speaker's standing.
+ * @returns {HTMLElement} The words, toned by the standing, with the speaker's usual time when there is one.
+ */
+function answer_make(answer) {
+    const usual = answer.usualMs === null ? '' : `, usually ~${took_format(answer.usualMs)}`;
+    const words = {
+        waiting: `waiting ${clock_format(answer.tookMs)}`,
+        answered: `answered in ${took_format(answer.tookMs)}`,
+        none: 'no answer',
+    }[answer.state];
+    const made = element_make('span', 'who-answer', words + usual);
+    made.dataset.state = answer.state;
+    return made;
 }
 
 /**
@@ -1275,8 +1372,9 @@ async function line_say() {
     state.notice = '';
     notice_draw();
 
-    const row = element_make('div', 'line');
+    const row = element_make('div', 'line by-self');
     row.dataset.alive = 'breathing';
+    row.dataset.author = grant.agent;
     const clock = element_make('span', 'line-time activity-clock', '0:00');
     row.append(clock, element_make('span', 'line-nick hue-self', grant.agent), element_make('span', 'line-text', text));
     /** @type {PendingLine} */
@@ -2684,7 +2782,8 @@ function clocks_tick() {
         pending.row.dataset.alive = alive.state;
         pending.clock.textContent = alive.clock;
     }
-    if (state.grant !== null && state.loaded && now % 15_000 < 1000) {
+    // The list shows clocks that run while an answer is awaited, so it is drawn at every tick; it draws nothing while shut.
+    if (state.grant !== null && state.loaded) {
         who_draw();
     }
     link_draw();

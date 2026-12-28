@@ -100,6 +100,14 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert [each.text for each in said] == ["typed in the browser", "first of two\nsecond of two"]
 
     assert report["mention"] == "@rudolph look at this"
+    blocks = report["blocks"]
+    assert blocks["authors"] == ["muse", "muse", "dot"] and blocks["runs"] == ["leads", "follows", "leads"]
+    assert blocks["nameShown"] == ["visible", "hidden", "visible"], "a run names its speaker once"
+    assert blocks["gapAbove"] == [True, False, True], "space falls where the speaker changes"
+    assert blocks["edgeIsNameShade"] == [True, True, True] and blocks["speakersDiffer"] is True
+    assert blocks["called"] == ["@muse"] and blocks["calledIsMuseShade"] is True, "only one who has spoken is drawn in a color"
+    assert blocks["text"] == "thanks @muse. and @nobody, and @all", "the text itself is as it was written"
+    assert blocks["kept"]["muse"] != blocks["kept"]["dot"], "the colors given are kept for the next visit"
     assert report["unreadLater"] == ["main:0", "sketches:1"]
     assert report["title"].startswith("(1) spark")
     assert report["sketchLines"] == ["first sketch is up", "a second sketch"]
@@ -117,6 +125,10 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["linesAreOnlySpeech"] is True, "a command's answer is never among the lines"
     assert report["whoOpen"].startswith("/who:") and report["whoOpen"] != "/who:0"
     assert report["whoClosedByItsOwnPill"] is True
+    answers = dict(each.split(":", 1) for each in report["whoAnswers"])
+    assert answers["rudolph"] == "-:", "the reader is not awaited by the reader"
+    assert all(each.endswith(":-:") for each in report["whoAnswersElsewhere"]), "nothing said there, nobody awaited"
+    assert answers["muse"].startswith("answered:answered in ") and answers["dot"].startswith("answered:answered in ")
     assert all(each.text != "/clear" for each in Room(admin, "x", roomName="sketches").lines_list())
     assert report["gutterAway"] == "away" and report["gutterBack"] == "shown"
     assert report["roomAfterReload"] == "main"

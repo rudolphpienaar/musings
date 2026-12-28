@@ -99,14 +99,14 @@
   --gutter-move: 0.5s;
   --gutter-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* Names are told apart by hue, and every hue is one of the sea's. */
-  --hue-0: #7edcf7;
-  --hue-1: #1ebef0;
-  --hue-2: #5aa9e6;
-  --hue-3: #8ab4f8;
-  --hue-4: #5fd4c4;
-  --hue-5: #a5c8e4;
-  --hue-6: #4f9fd8;
-  --hue-7: #9fe3d6;
+  --hue-0: #58c7f3;
+  --hue-1: #b6a1ff;
+  --hue-2: #7fdc7a;
+  --hue-3: #ff8fb3;
+  --hue-4: #6f9dff;
+  --hue-5: #cfe26b;
+  --hue-6: #4fdcc0;
+  --hue-7: #e77fe0;
 }
 
 * {
@@ -848,17 +848,29 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+/* A speaker's run reads as one block: space above where the speaker changes,
+ * the name once, and the rule beside the text in the speaker's own color. */
+.line[data-run='leads'] {
+  margin-top: 14px;
+}
+
+.line[data-run='follows'] .line-nick {
+  visibility: hidden;
+}
+
 .line-nick {
   min-width: 0;
-  font-weight: 500;
+  font-family: var(--face-label);
+  font-weight: 600;
+  letter-spacing: 0.02em;
   text-align: right;
   overflow-wrap: anywhere;
 }
 
 .line-text {
   min-width: 0;
-  padding-left: 1ch;
-  box-shadow: inset 1px 0 0 var(--rule);
+  padding-left: 1.2ch;
+  box-shadow: inset 3px 0 0 var(--edge, var(--rule));
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -867,7 +879,6 @@ button {
 /* A line that names the reader: brighter words, and the ruled line beside
  * them lit and doubled. Amber is not used; nothing here changes the room. */
 .line[data-mention='true'] .line-text {
-  box-shadow: inset 3px 0 0 var(--lit);
   color: var(--lit);
   font-weight: 500;
 }
@@ -881,6 +892,20 @@ button {
 .line[data-alive='stale'] {
   outline: 1px dashed var(--ink-dim);
   outline-offset: -1px;
+}
+
+.by-0 { --edge: var(--hue-0); }
+.by-1 { --edge: var(--hue-1); }
+.by-2 { --edge: var(--hue-2); }
+.by-3 { --edge: var(--hue-3); }
+.by-4 { --edge: var(--hue-4); }
+.by-5 { --edge: var(--hue-5); }
+.by-6 { --edge: var(--hue-6); }
+.by-7 { --edge: var(--hue-7); }
+.by-self { --edge: var(--lit); }
+
+.called {
+  font-weight: 600;
 }
 
 .hue-0 { color: var(--hue-0); }
@@ -978,6 +1003,23 @@ button {
 .who-age {
   color: var(--ink-dim);
   font-size: 0.86rem;
+}
+
+/* How the speaker stands against the reader's last line: on a line of its own under the name. */
+.who-answer {
+  flex: 0 0 100%;
+  padding-left: 1ch;
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.who-answer[data-state='waiting'] {
+  color: var(--lit);
+}
+
+.who-answer[data-state='none'] {
+  color: var(--bad, var(--ink-dim));
 }
 
 /* SAY. The input stands under the field and never scrolls away. */
