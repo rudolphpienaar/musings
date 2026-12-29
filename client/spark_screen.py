@@ -1159,9 +1159,14 @@ class Screen:
             self.notice_add(printed.getvalue().replace("spark: ", ""))
         else:
             try:
-                self.entry_add(self.room.line_say(text))
+                sent: list[SparkLine] = self.room.lines_say(text)
             except RoomError as error:
                 self.notice_add(f"not sent: {error}")
+            else:
+                for line in sent:
+                    self.entry_add(line)
+                if len(sent) > 1:
+                    self.notice_add(f"too long for one line; sent as {len(sent)} lines")
         return True
 
     def events_take(self) -> bool:

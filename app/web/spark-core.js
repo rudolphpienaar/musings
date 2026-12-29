@@ -910,6 +910,128 @@ export function mentions_split(text) {
     return parts;
 }
 
+/** The longest line the page sends, in characters. A longer text is sent in parts, never cut. */
+export const SAY_CHARS_MOST = 32_000;
+
+/** The length from which the page shows how long the line being written is. */
+export const SAY_CHARS_COUNTED = 2000;
+
+/** Room kept in each part for its mark, `(12/34) `, so a marked part is never longer than a line may be. */
+const PART_MARK_CHARS = '(999/999) '.length;
+
+/** A break is taken only in the later half of what fits, so no part is needlessly short. */
+const PART_BREAK_FLOOR = 0.5;
+
+/** Where a part may end, best first: between paragraphs, after a sentence, between words. */
+const PART_BREAKS = [/\n[ \t]*\n/g, /[.!?]["')\]]*\s/g, /\s/g];
+
+/** The mark a part of a long text starts with. */
+const PART_MARK = /^\(\d+\/\d+\) /;
+
+/**
+ * Find where to end a part of a long text within the most that fits.
+ *
+ * @param {string} window - The start of what is left of the text, as long as a part may be.
+ * @returns {number} How many characters of `window` the part takes: up to the last paragraph break in its
+ *   later half, failing that the last end of a sentence, failing that the last space, and failing that all of
+ *   it, less one where that would part the two halves of a character.
+ */
+function break_find(window) {
+    const floor = Math.floor(window.length * PART_BREAK_FLOOR);
+    for (const pattern of PART_BREAKS) {
+        let last = -1;
+        for (const found of window.slice(floor).matchAll(pattern)) {
+            last = floor + found.index + found[0].length;
+        }
+        if (last > 0) {
+            return last;
+        }
+    }
+    const code = window.charCodeAt(window.length - 1);
+    return code >= 0xd800 && code <= 0xdbff ? window.length - 1 : window.length;
+}
+
+/**
+ * Split a text too long for one line into marked parts that each fit.
+ *
+ * Only the client ever holds the whole of a long text, so the splitting is the client's to do. A part ends
+ * between paragraphs where it can, else at the end of a sentence, else between words, and each carries its
+ * place, `(2/3)`, so a reader can tell the parts are one text and whether one is missing. The terminal client
+ * splits in the same way.
+ *
+ * @param {string} text - What to say.
+ * @param {number} [most] - The most characters one line may hold, mark included; more than twice a mark's room.
+ * @returns {string[]} `text` alone, unmarked, when it fits in one line. Otherwise the parts in order, each
+ *   starting with its mark and none longer than `most`.
+ * @throws {RangeError} If `most` leaves no room for text beside the mark.
+ *
+ * @example
+ * ```js
+ * parts_split('One. Two. Three. Four. Five.', 26); // ['(1/3) One. Two.', '(2/3) Three. Four.', '(3/3) Five.']
+ * ```
+ */
+export function parts_split(text, most = SAY_CHARS_MOST) {
+    if (most <= 2 * PART_MARK_CHARS) {
+        throw new RangeError(`a line must hold more than ${2 * PART_MARK_CHARS} characters to be split`);
+    }
+    if (text.length <= most) {
+        return [text];
+    }
+    const room = most - PART_MARK_CHARS;
+    /** @type {string[]} */
+    const pieces = [];
+    let rest = text.trim();
+    while (rest.length > room) {
+        const taken = break_find(rest.slice(0, room));
+        pieces.push(rest.slice(0, taken).trimEnd());
+        rest = rest.slice(taken).trimStart();
+    }
+    if (rest !== '') {
+        pieces.push(rest);
+    }
+    return pieces.map((piece, index) => `(${index + 1}/${pieces.length}) ${piece}`);
+}
+
+/**
+ * Put parts of a long text that were not sent back together, without their marks.
+ *
+ * @param {readonly string[]} parts - Parts as `parts_split` made them.
+ * @returns {string} Their text, a blank line between one part and the next.
+ *
+ * @example
+ * ```js
+ * parts_join(['(2/3) Three. Four.', '(3/3) Five.']); // 'Three. Four.\n\nFive.'
+ * ```
+ */
+export function parts_join(parts) {
+    return parts.map((part) => part.replace(PART_MARK, '')).join('\n\n');
+}
+
+/**
+ * Say what the page should tell someone about the length of the line they are writing.
+ *
+ * A field that cuts what is pasted into it loses the end of a long text without a word. The page's field
+ * takes any length, and this decides what is said about it: nothing for an ordinary line, the count for a
+ * long one, and for one past what a line may hold, that it will go in parts.
+ *
+ * @param {number} length - The line's length in characters, trimmed.
+ * @param {number} [partCount] - How many parts `parts_split` makes of it.
+ * @returns {string} What to show beside the way to send it; empty for a line of ordinary length.
+ *
+ * @example
+ * ```js
+ * sayLength_judge(5412); // '5,412 characters'
+ * ```
+ */
+export function sayLength_judge(length, partCount = 1) {
+    const count = length.toLocaleString('en-US');
+    if (partCount > 1) {
+        const most = SAY_CHARS_MOST.toLocaleString('en-US');
+        return `${count} characters; one line holds ${most}. Nothing is cut: it goes as ${partCount} lines, marked (1/${partCount}) to (${partCount}/${partCount}).`;
+    }
+    return length >= SAY_CHARS_COUNTED ? `${count} characters` : '';
+}
+
 /** How many pictures at most are shown small under one line. */
 export const LINE_THUMBS_MOST = 3;
 

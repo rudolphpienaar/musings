@@ -385,3 +385,33 @@ test('a line is split at the paths of saved files it names, and at nothing else'
     assert.deepEqual(path_part('plates/harbor/a.png'), { folder: 'plates/harbor', name: 'a.png' });
     assert.deepEqual(path_part('a.png'), { folder: '', name: 'a.png' });
 });
+
+test('a long line is counted, and one past what a line holds is said to go in parts', async () => {
+    const { sayLength_judge, SAY_CHARS_COUNTED } = await import('../../app/web/spark-core.js');
+    assert.equal(sayLength_judge(0), '');
+    assert.equal(sayLength_judge(SAY_CHARS_COUNTED - 1), '');
+    assert.equal(sayLength_judge(5412), '5,412 characters');
+    assert.equal(
+        sayLength_judge(40_000, 2),
+        '40,000 characters; one line holds 32,000. Nothing is cut: it goes as 2 lines, marked (1/2) to (2/2).',
+    );
+});
+
+test('a text too long for one line is split where a reader would pause, into marked parts that fit', async () => {
+    const { parts_split, parts_join, SAY_CHARS_MOST } = await import('../../app/web/spark-core.js');
+    assert.deepEqual(parts_split('short'), ['short']);
+    assert.deepEqual(parts_split('x'.repeat(SAY_CHARS_MOST)), ['x'.repeat(SAY_CHARS_MOST)]);
+    assert.deepEqual(parts_split('One. Two. Three. Four. Five.', 26), ['(1/3) One. Two.', '(2/3) Three. Four.', '(3/3) Five.']);
+    // A paragraph break is preferred to the end of a sentence nearer the limit.
+    assert.deepEqual(parts_split('First para here.\n\nSecond. Third one.', 30), ['(1/2) First para here.', '(2/2) Second. Third one.']);
+    // With nowhere to pause, a part is cut at the limit, and never between the halves of a character.
+    const unbroken = parts_split('😀'.repeat(40), 31);
+    assert.ok(unbroken.every((part) => part.length <= 31));
+    assert.equal(parts_join(unbroken).replaceAll('\n\n', ''), '😀'.repeat(40));
+    const long = 'A sentence of some words. '.repeat(3000).trim();
+    const parts = parts_split(long);
+    assert.equal(parts.length, 3);
+    assert.ok(parts.every((part, index) => part.length <= SAY_CHARS_MOST && part.startsWith(`(${index + 1}/3) `) && part.endsWith('.')));
+    assert.equal(parts_join(parts).replaceAll('\n\n', ' '), long);
+    assert.throws(() => parts_split('anything', 20), RangeError);
+});

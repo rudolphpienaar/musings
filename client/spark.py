@@ -68,10 +68,18 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
+SAY_CHARS_MOST: int = 32_000
+# Room kept in each part for its mark, "(12/34) ", so a marked part is never longer than a line may be.
+PART_MARK_CHARS: int = len("(999/999) ")
+# A break is taken only in the later half of what fits, so no part is needlessly short.
+PART_BREAK_FLOOR: float = 0.5
+PARAGRAPH_BREAK: re.Pattern[str] = re.compile(r"\n[ \t]*\n")
+SENTENCE_BREAK: re.Pattern[str] = re.compile(r"[.!?][\"')\]]*\s")
+WORD_BREAK: re.Pattern[str] = re.compile(r"\s")
 UI_CHOICES: tuple[str, ...] = ("auto", "screen", "line")
 UI_DEFAULT: str = "auto"
 SPLASH_ART: str = r"""
@@ -577,6 +585,108 @@ class Room:
             text=posted.content.removeprefix(SPARK_MARKER),
             createdAt=posted.createdAt,
         )
+
+    def lines_say(self, text: str) -> list[SparkLine]:
+        """Post a text to the room, as one line or, when too long for one, in parts.
+
+        A text longer than a line may hold is split by ``parts_split`` and
+        its parts are posted in order. Posting stops at the first part the
+        server does not take, so parts never arrive out of order or with a
+        gap in the middle.
+
+        Args:
+            text: What to say. Must contain something other than whitespace.
+
+        Returns:
+            The lines as the server stored them, in order: one for a text
+            that fits in a line, otherwise one for each part.
+
+        Raises:
+            ValueError: If ``text`` is empty or only whitespace.
+            RoomError: If the server cannot be reached or refuses a post.
+                When some parts had already been sent, the message says
+                how many.
+
+        Example:
+            >>> len(room.lines_say("hello"))  # doctest: +SKIP
+            1
+        """
+        parts: list[str] = parts_split(text)
+        sent: list[SparkLine] = []
+        for part in parts:
+            try:
+                sent.append(self.line_say(part))
+            except RoomError as error:
+                if len(parts) == 1:
+                    raise
+                raise RoomError(
+                    f"part {len(sent) + 1} of {len(parts)} was not sent, nor any after it; "
+                    f"{len(sent)} before it {'was' if len(sent) == 1 else 'were'}: {error}"
+                ) from error
+        return sent
+
+
+def _break_find(window: str) -> int:
+    """Find where to end a part of a long text within the most that fits.
+
+    Args:
+        window: The start of what is left of the text, as long as a part may be.
+
+    Returns:
+        How many characters of ``window`` the part takes: up to the last
+        paragraph break in its later half, failing that the last end of a
+        sentence, failing that the last space, and failing that all of it.
+    """
+    floor: int = int(len(window) * PART_BREAK_FLOOR)
+    for pattern in (PARAGRAPH_BREAK, SENTENCE_BREAK, WORD_BREAK):
+        ends: list[int] = [found.end() for found in pattern.finditer(window, floor)]
+        if ends:
+            return ends[-1]
+    return len(window)
+
+
+def parts_split(text: str, most: int = SAY_CHARS_MOST) -> list[str]:
+    """Split a text too long for one line into marked parts that each fit.
+
+    Only the client ever holds the whole of a long text, so the splitting
+    is the client's to do. A part ends between paragraphs where it can,
+    else at the end of a sentence, else between words, and each carries
+    its place, ``(2/3)``, so a reader can tell the parts are one text and
+    whether one is missing. The web client splits in the same way.
+
+    Args:
+        text: What to say.
+        most: The most characters one line may hold, mark included. Must
+            be more than twice the room a mark takes.
+
+    Returns:
+        ``text`` alone, unmarked, when it fits in one line. Otherwise the
+        parts in order, each starting with its mark and none longer than
+        ``most``.
+
+    Raises:
+        ValueError: If ``most`` leaves no room for text beside the mark.
+
+    Example:
+        >>> parts_split("One. Two. Three. Four. Five.", most=26)
+        ['(1/3) One. Two.', '(2/3) Three. Four.', '(3/3) Five.']
+        >>> parts_split("short")
+        ['short']
+    """
+    if most <= 2 * PART_MARK_CHARS:
+        raise ValueError(f"a line must hold more than {2 * PART_MARK_CHARS} characters to be split")
+    if len(text) <= most:
+        return [text]
+    room: int = most - PART_MARK_CHARS
+    pieces: list[str] = []
+    rest: str = text.strip()
+    while len(rest) > room:
+        taken: int = _break_find(rest[:room])
+        pieces.append(rest[:taken].rstrip())
+        rest = rest[taken:].lstrip()
+    if rest:
+        pieces.append(rest)
+    return [f"({place}/{len(pieces)}) {piece}" for place, piece in enumerate(pieces, start=1)]
 
 
 def text_wrap(text: str, width: int) -> list[str]:
@@ -1368,11 +1478,14 @@ def conversation_run(
                 command_run(room, text)
                 continue
             try:
-                sent: SparkLine = room.line_say(text)
+                sent: list[SparkLine] = room.lines_say(text)
             except RoomError as error:
                 print(f"spark: not sent: {error}", file=sys.stderr)
                 continue
-            sent_print(sent, prompt.plain, typed, palette)
+            # Only the first replaces the rows the typed text took; the rest follow it.
+            sent_print(sent[0], prompt.plain, typed, palette)
+            for part in sent[1:]:
+                print(line_render(part, palette=palette, width=width_measure()), flush=True)
     finally:
         watch.stop()
     return 0
@@ -1578,12 +1691,17 @@ def spark_run(argv: list[str] | None = None) -> None:
     room = Room(transport.client_build(timeout=REQUEST_TIMEOUT_SECONDS), name, roomName=args.room)
     if args.say is not None:
         try:
-            room.line_say(args.say)
+            said: list[SparkLine] = room.lines_say(args.say)
         except ValueError as error:
             parser.error(str(error))
         except RoomError as error:
             print(f"spark: not sent: {error}", file=sys.stderr)
             raise SystemExit(1) from error
+        if len(said) > 1:
+            print(
+                f"spark: too long for one line; sent as {len(said)} lines, marked (1/{len(said)}) to ({len(said)}/{len(said)})",
+                file=sys.stderr,
+            )
         raise SystemExit(0)
     if args.awaitLines:
         if args.timeout < 0:

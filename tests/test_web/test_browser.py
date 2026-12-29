@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import settings_get
-from client.spark import Room
+from client.spark import Room, parts_split
 from tests.conftest import TEST_TOKEN, LiveServer
 
 DRIVER = Path(__file__).resolve().parent / "browser.mjs"
@@ -111,8 +111,26 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["unreadAtFirst"] == [], "what was there before the first visit is not unread"
     assert report["sendPillWhenEmpty"] == 0 and report["sendPillWhenTyped"] == 1
     assert report["inputAfterSend"] == ""
+    assert report["fieldCutsNothing"] == -1, "the field itself must not cut what is pasted into it"
+    assert report["tooLong"] == {
+        "kept": 32004,
+        "pills": ["send in 2 parts"],
+        "note": "32,004 characters; one line holds 32,000. Nothing is cut: it goes as 2 lines, marked (1/2) to (2/2).",
+    }
+    assert report["tooLongStaysOnEnter"] == 32004, "Enter alone must not turn one text into several lines"
+    assert report["inputAfterParts"] == ""
+    assert report["longLine"] == {"length": 4999, "pills": 1, "note": "4,999 characters"}
+    assert report["noteGoneAfterSend"] is True
     said = [each for each in Room(admin, "x").lines_list() if each.author == "rudolph"]
-    assert [each.text for each in said] == ["typed in the browser", "first of two\nsecond of two"]
+    longLine = ("long " * 1000).strip()
+    inParts = parts_split(("long " * 6401).strip())
+    assert len(inParts) == 2
+    assert [each.text for each in said] == [
+        "typed in the browser",
+        "first of two\nsecond of two",
+        *inParts,
+        longLine,
+    ], "the page splits a text as the terminal client does, in order, and a long line arrives whole"
 
     assert report["mention"] == "@rudolph look at this"
     assert report["longName"] == {"sameHeight": True, "width": "14ch"}, "a long name is not broken in two"
