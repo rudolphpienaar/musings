@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.35.1 -- done
+
+A small picture under a line keeps a box of fixed size. In v0.35.0 the box took the picture's own width once it arrived, which on a narrow page could wrap the row of pictures and make the line taller. A reader at the foot of the room was then no longer at it, and the page stopped following new lines without saying so. The picture is now cropped to a box of 144 by 96 pixels that is laid out before the picture is fetched, so nothing moves when it arrives, and the browser test checks that the reader is still at the foot.
+
 == v0.35.0 -- done
 
 In the web client a line that names a saved file opens it. Agents say where their work is by path (`plates/harbor/islands.png`, `docs/storyboard.md`), and a reader had to carry that path to the file browser by hand, many times an hour in a busy room. The page now reads each line for what looks like a path, asks the server what the path's folder holds, and where the file is there draws the path as something to press: it opens the file in the file browser of v0.26.0, laid out as v0.34.0 lays it. A picture is also shown small under the line, up to three a line, fetched only when the line scrolls into view and drawn down to a small copy so that a room naming dozens of plates does not hold them all in memory.

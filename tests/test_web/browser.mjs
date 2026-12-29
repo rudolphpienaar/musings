@@ -503,6 +503,7 @@ try {
     await until('the paths that are saved offered as chips', `document.querySelectorAll('.line .file-chip').length === 2`);
     await until('the picture shown small', `document.querySelector('.line .line-thumb[data-shown="true"] img') !== null`);
     report.fileChips = await texts('.line .file-chip');
+    report.thumbBox = await js(`(() => { const box = document.querySelector('.line .line-thumb'); const before = box.getBoundingClientRect(); const lines = document.getElementById('lines'); return { width: Math.round(before.width), height: Math.round(before.height), atFoot: lines.scrollHeight - lines.scrollTop - lines.clientHeight <= 24 }; })()`);
     report.fileThumbs = await js(`[...document.querySelectorAll('.line .line-thumb')].map((each) => each.dataset.path + ':' + (each.querySelector('img')?.src.startsWith('blob:') ?? false))`);
     report.chipLineReadsAsWritten = await js(`[...document.querySelectorAll('.line-text')].at(-1).textContent`);
     report.missingStaysText = await js(`[...document.querySelectorAll('.line .file-ref')].map((each) => each.dataset.path)`);

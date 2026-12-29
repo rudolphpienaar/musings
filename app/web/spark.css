@@ -933,8 +933,10 @@ button {
 }
 
 .line-thumb {
+  /* A fixed box: a picture that arrives must not move the lines, or a reader at the foot is no longer at it. */
   height: 96px;
-  min-width: 96px;
+  width: 144px;
+  flex: none;
   padding: 0;
   border: 1px solid var(--tint-4);
   border-radius: 3px;
@@ -950,7 +952,8 @@ button {
 .line-thumb-picture {
   display: block;
   height: 100%;
-  width: auto;
+  width: 100%;
+  object-fit: cover;
 }
 
 .called {
