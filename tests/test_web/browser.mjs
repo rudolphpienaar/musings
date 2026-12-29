@@ -222,6 +222,13 @@ try {
         };
     })()`);
 
+    await admin('/rooms/main/messages', { author: 'claude-musings', content: '[spark] a long name on one line' });
+    await until('the line from the long name', `[...document.querySelectorAll('.line')].some((each) => each.dataset.author === 'claude-musings')`);
+    report.longName = await js(`(() => {
+        const tall = (author) => [...document.querySelectorAll('.line')].find((each) => each.dataset.author === author).querySelector('.line-nick').getBoundingClientRect().height;
+        return { sameHeight: tall('claude-musings') === tall('dot'), width: document.getElementById('lines').style.getPropertyValue('--nick-width') };
+    })()`);
+
     // The list of who is here stands open from the start. The reader's last line in this room was answered by muse and
     // by dot; in a room where the reader said nothing, nobody is awaited.
     await until('the list of who is here', `document.querySelectorAll('#who .who-row').length >= 3`);
@@ -382,6 +389,7 @@ try {
     report.timerPillBeforeText = await js(`document.querySelectorAll('#bay .pill[data-role="act"]').length`);
     await js(`(() => { const input = document.querySelector('#bay .bay-seconds'); input.value = '90'; input.dispatchEvent(new Event('input')); })()`);
     await type('#bay input:not(.bay-seconds)', 'still there?');
+    await until('the pill that sets the timer', `document.querySelector('#bay .pill[data-role="act"]') !== null`);
     await click('#bay .pill[data-role="act"]');
     await until('the timer set from the form', `${note} === 'The timer is set.'`);
 
@@ -418,10 +426,33 @@ try {
     report.paneSavers = await js(`[...document.querySelectorAll('#viewer .pane-row')].map((row) => row.querySelector('.pane-saver').textContent)`);
     report.trail = await js(`document.querySelector('#viewer .bay-trail').textContent`);
     await js(`[...document.querySelectorAll('#viewer .pane-row')].find((row) => row.querySelector('.tree-name').textContent === 'storyboard.md').querySelector('.tree-name').click()`);
+    await until('the document laid out', `document.querySelector('#viewer .viewer-doc img')?.complete === true`);
+    const docTexts = (what) => `[...document.querySelectorAll('#viewer .viewer-doc ${what}')].map((each) => each.textContent.trim())`;
+    report.docLaidOut = await js(`({
+        heading: document.querySelector('#viewer .viewer-doc h1').textContent,
+        bold: ${docTexts('strong, b')},
+        cells: ${docTexts('th, td')},
+        links: [...document.querySelectorAll('#viewer .viewer-doc a')].map((each) => [each.getAttribute('href'), each.target, each.rel]),
+        pictures: [...document.querySelectorAll('#viewer .viewer-doc img')].map((each) => [each.src.slice(0, 5), each.alt, each.naturalWidth]),
+        notLoaded: ${docTexts('.doc-missing')},
+        textOfBadLink: document.querySelector('#viewer .viewer-doc').textContent.includes('bad'),
+    })`);
+    await click('#viewer .doc-turn');
     await until('the text on show', `document.querySelector('#viewer .viewer-text') !== null`);
     report.textShown = await js(`document.querySelector('#viewer .viewer-text').textContent`);
     report.fileIsCurrentInTree = await js(current);
-    report.markupIsNotRun = await js(`document.querySelector('#viewer img') === null && document.querySelector('#viewer b') === null && window.planted === undefined`);
+    await click('#viewer .doc-turn');
+    report.sourceTurnsBack = await js(`document.querySelector('#viewer .viewer-doc') !== null && document.querySelector('#viewer .viewer-text') === null`);
+    await command('/files harbor/notes.adoc');
+    await until('the AsciiDoc laid out', `document.querySelector('#viewer .viewer-doc[data-markup="asciidoc"] h1') !== null`);
+    report.adocLaidOut = await js(`({
+        heading: document.querySelector('#viewer .viewer-doc h1').textContent,
+        bold: ${docTexts('strong, b')},
+        cells: ${docTexts('th, td')},
+        markup: document.querySelector('#viewer .viewer-doc').dataset.markup,
+        clean: document.querySelector('#viewer .viewer-doc img') === null,
+    })`);
+    report.markupIsNotRun = await js(`document.querySelector('#viewer script') === null && document.querySelector('#viewer [onerror]') === null && window.planted === undefined`);
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     report.escapeGoesBack = await js(`!(${viewing}) && document.getElementById('viewer').hidden && getComputedStyle(document.getElementById('fieldWrap')).display !== 'none' && ${pillNamed('#deckPills', '/files')}.getAttribute('aria-expanded') === 'false'`);

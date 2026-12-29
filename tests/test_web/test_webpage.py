@@ -71,6 +71,20 @@ def test_the_fonts_are_shipped_with_their_licences() -> None:
         assert "SIL OPEN FONT LICENSE" in text.upper()
 
 
+def test_the_libraries_are_shipped_with_their_licences() -> None:
+    """Each library the page lays documents out with travels with its licence and a note of its origin."""
+    for library, words in (
+        ("marked", "MIT"),
+        ("dompurify", "APACHE LICENSE"),
+        ("asciidoctor", "MIT LICENSE"),
+    ):
+        text = (WEB_DIR / "vendor" / f"LICENSE-{library}.txt").read_text()
+        assert words in text.upper(), library
+    origins = (WEB_DIR / "vendor" / "README.md").read_text()
+    for name in ("marked.esm.js", "purify.es.js", "asciidoctor.js"):
+        assert name in origins and f"vendor/{name}" in ASSETS, name
+
+
 def test_the_page_needs_nothing_from_outside(test_client: TestClient) -> None:
     """No file of the page names another host, so it works on a closed network."""
     for name in ("spark.html", "spark.css", "spark.js", "spark-core.js"):

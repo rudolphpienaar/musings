@@ -16,7 +16,19 @@ from tests.conftest import TEST_TOKEN, LiveServer
 DRIVER = Path(__file__).resolve().parent / "browser.mjs"
 BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
 
-STORYBOARD = '# Harbor\n\n<b>not bold</b> <img src=x onerror="window.planted=1">\n'
+STORYBOARD = (
+    "# Harbor\n\n"
+    "A **bold** beat. [site](https://example.org/x) [bad](javascript:window.planted=2)\n\n"
+    '<b>inline</b> <img src=x onerror="window.planted=1">\n\n'
+    "<script>window.planted=3</script>\n\n"
+    "| beat | picture |\n|---|---|\n| 1 | clouds |\n\n"
+    "![the scene](out/scene%201.png)\n\n"
+    "![elsewhere](https://example.org/a.png)\n"
+)
+NOTES = (
+    "= Notes\n\nA *strong* word.\n\n|===\n|a |b\n\n|1 |2\n|===\n\n"
+    '++++\n<script>window.planted=4</script>\n<img src=x onerror="window.planted=5">\n++++\n'
+)
 
 
 def png_build(width: int, height: int) -> bytes:
@@ -68,6 +80,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     )
     assert saved.status_code == 201
     (tmp_path / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
+    (tmp_path / "harbor" / "notes.adoc").write_text(NOTES, encoding="utf-8")
     (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
     (tmp_path / "connector").mkdir(exist_ok=True)
@@ -100,6 +113,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert [each.text for each in said] == ["typed in the browser", "first of two\nsecond of two"]
 
     assert report["mention"] == "@rudolph look at this"
+    assert report["longName"] == {"sameHeight": True, "width": "14ch"}, "a long name is not broken in two"
     blocks = report["blocks"]
     assert blocks["authors"] == ["muse", "muse", "dot"] and blocks["runs"] == ["leads", "follows", "leads"]
     assert blocks["nameShown"] == ["visible", "hidden", "visible"], "a run names its speaker once"
@@ -210,14 +224,32 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert [each for each in report["treeWithBranch"] if each.startswith("harbor")] == [
         "harbor",
         "harbor/out",
+        "harbor/notes.adoc",
         "harbor/storyboard.md",
     ], "an open branch shows its folders, then its files"
     assert report["twistOpensWithoutSelecting"] is True and report["treeBranchShut"] is True
-    assert report["paneOfFolder"] == ["out/", "storyboard.md"]
-    assert report["paneSavers"] == ["", "muse (unverified)"], "the token's holder only says who it is"
+    assert report["paneOfFolder"] == ["out/", "notes.adoc", "storyboard.md"]
+    assert report["paneSavers"] == ["", "", "muse (unverified)"], "the token's holder only says who it is"
     assert report["trail"] == "files/harbor"
+    assert report["docLaidOut"] == {
+        "heading": "Harbor",
+        "bold": ["bold", "inline"],
+        "cells": ["beat", "picture", "1", "clouds"],
+        "links": [["https://example.org/x", "_blank", "noopener noreferrer"]],
+        "pictures": [["blob:", "the scene", 2]],
+        "notLoaded": ["[picture: x]", "[picture: elsewhere]"],
+        "textOfBadLink": True,
+    }, "Markdown is laid out; only this server's pictures load, and only links to a site are links"
     assert report["textShown"] == STORYBOARD and report["fileIsCurrentInTree"] == "harbor/storyboard.md"
-    assert report["markupIsNotRun"] is True
+    assert report["sourceTurnsBack"] is True
+    assert report["markupIsNotRun"] is True, "nothing a saved document holds runs as script"
+    assert report["adocLaidOut"] == {
+        "heading": "Notes",
+        "bold": ["strong"],
+        "cells": ["a", "b", "1", "2"],
+        "markup": "asciidoc",
+        "clean": True,
+    }
     assert report["escapeGoesBack"] is True and report["backPillGoesBack"] is True
     assert report["pictureFrom"] == "blob:"
     assert report["trailToPicture"] == "files/harbor/out/scene 1.png"

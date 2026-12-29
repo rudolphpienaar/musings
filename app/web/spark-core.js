@@ -12,11 +12,14 @@
  * - mention_checkHas: whether a line calls on a participant.
  * - mentions_split: a line's text, split at the names it calls out.
  * - hue_assign: a color for a speaker that no other speaker holds.
+ * - nickWidth_derive: how wide the column of names must be for the names on show.
  * - names_listRecent: who has spoken lately, and when.
  * - answers_derive: who has answered the reader's last line, how fast, and who is still awaited.
  * - alive_derive: what a thing under way shows: breathing or stale, and its clock.
  * - lines_merge: add lines from the server to those already held.
  * - window_take: the newest lines to draw, and how many are held back.
+ * - markup_classify, target_resolve: whether a text file is a document to lay out, and which saved file an
+ *   address in it means.
  *
  * Typical usage:
  * ```js
@@ -76,6 +79,9 @@ export const WINDOW_LINES = 300;
 export const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 /** How many colors names are shared among. */
 export const NICK_HUES = 8;
+
+/** The narrowest the column of names is drawn, in characters. */
+export const NICK_WIDTH_FEWEST = 9;
 
 /**
  * One line of the room.
@@ -716,6 +722,74 @@ export function file_classify(name, bytes) {
     return 'text';
 }
 
+/** File name endings of documents written in a markup that the page can lay out, and which markup each is. */
+const MARKUP_ENDINGS = { md: 'markdown', markdown: 'markdown', adoc: 'asciidoc', asciidoc: 'asciidoc' };
+
+/**
+ * Decide whether a text file is written in a markup the page can lay out as a document.
+ *
+ * @param {string} name - The file's name or path.
+ * @returns {'markdown' | 'asciidoc' | 'none'} The markup its ending names, or `none` for plain text.
+ *
+ * @example
+ * ```js
+ * markup_classify('docs/storyboard.MD'); // 'markdown'
+ * markup_classify('README.adoc'); // 'asciidoc'
+ * markup_classify('notes.txt'); // 'none'
+ * ```
+ */
+export function markup_classify(name) {
+    const base = name.split('/').at(-1) ?? '';
+    const ending = base.includes('.') ? (base.split('.').at(-1) ?? '').toLowerCase() : '';
+    return Object.hasOwn(MARKUP_ENDINGS, ending) ? MARKUP_ENDINGS[/** @type {keyof typeof MARKUP_ENDINGS} */ (ending)] : 'none';
+}
+
+/**
+ * Work out which saved file a document means by a relative address in it, such as a picture's.
+ *
+ * The address is read from the folder the document is in. One that names another site, starts at the root
+ * of this one, or climbs out of the files is not a saved file, and gets no answer.
+ *
+ * @param {string} from - Path of the document, relative to the base.
+ * @param {string} target - The address as the document wrote it.
+ * @returns {string | null} The file's path relative to the base, or `null` if it is not one of the files.
+ *
+ * @example
+ * ```js
+ * target_resolve('docs/board.md', '../plates/a.png'); // 'plates/a.png'
+ * target_resolve('docs/board.md', 'fig/one.png?x#y'); // 'docs/fig/one.png'
+ * target_resolve('board.md', '//elsewhere.example/a.png'); // null
+ * target_resolve('board.md', '../a.png'); // null
+ * ```
+ */
+export function target_resolve(from, target) {
+    const bare = (target.split('#')[0] ?? '').split('?')[0] ?? '';
+    if (bare === '' || bare.startsWith('/') || bare.startsWith('\\') || /^[a-z][a-z0-9+.-]*:/i.test(bare)) {
+        return null;
+    }
+    let decoded;
+    try {
+        decoded = decodeURIComponent(bare);
+    } catch {
+        return null;
+    }
+    const steps = from.split('/').slice(0, -1);
+    for (const step of decoded.split('/')) {
+        if (step === '' || step === '.') {
+            continue;
+        }
+        if (step === '..') {
+            if (steps.length === 0) {
+                return null;
+            }
+            steps.pop();
+        } else {
+            steps.push(step);
+        }
+    }
+    return steps.length === 0 ? null : steps.join('/');
+}
+
 /**
  * Write a size in bytes the way a person reads it.
  *
@@ -865,4 +939,25 @@ export function hue_assign(name, held) {
         }
     }
     return wanted;
+}
+
+/**
+ * Work out how wide the column of names must be so the longest name on show stands on one line.
+ *
+ * The page's style caps the width for the screen it is on; past the cap a name wraps.
+ *
+ * @param {Iterable<string>} names - The names on show.
+ * @returns {number} The width in characters: the longest name, and never under `NICK_WIDTH_FEWEST`.
+ *
+ * @example
+ * ```js
+ * nickWidth_derive(['dot', 'claude-musings']); // 14
+ * ```
+ */
+export function nickWidth_derive(names) {
+    let width = NICK_WIDTH_FEWEST;
+    for (const name of names) {
+        width = Math.max(width, [...name].length);
+    }
+    return width;
 }
