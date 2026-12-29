@@ -81,6 +81,8 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert saved.status_code == 201
     (tmp_path / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
     (tmp_path / "harbor" / "notes.adoc").write_text(NOTES, encoding="utf-8")
+    (tmp_path / "plates").mkdir()
+    (tmp_path / "plates" / "plate-1.png").write_bytes(PNG_TWO_BY_ONE)
     (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
     (tmp_path / "connector").mkdir(exist_ok=True)
@@ -259,3 +261,8 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["stateIsNotInTheTree"] is True and report["filesPillClosesIt"] is True
     assert report["seesWhatWasSavedMeanwhile"] is True and report["reloadRefreshesTheTree"] is True
     assert report["refusedFiles"] == ["pairing-grants.json", "rooms"]
+    assert report["fileChips"] == ["plates/plate-1.png", "harbor/notes.adoc"]
+    assert report["fileThumbs"] == ["plates/plate-1.png:true"], "only the picture is shown small"
+    assert report["missingStaysText"] == ["plates/missing.png"], "a path with no file behind it is not offered"
+    assert report["chipLineReadsAsWritten"].startswith("new plate at plates/plate-1.png, notes in harbor/notes.adoc;")
+    assert report["chipOpened"] == "plates/plate-1.png"

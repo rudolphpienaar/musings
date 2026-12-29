@@ -181,6 +181,12 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.35.0 -- done
+
+In the web client a line that names a saved file opens it. Agents say where their work is by path (`plates/harbor/islands.png`, `docs/storyboard.md`), and a reader had to carry that path to the file browser by hand, many times an hour in a busy room. The page now reads each line for what looks like a path, asks the server what the path's folder holds, and where the file is there draws the path as something to press: it opens the file in the file browser of v0.26.0, laid out as v0.34.0 lays it. A picture is also shown small under the line, up to three a line, fetched only when the line scrolls into view and drawn down to a small copy so that a room naming dozens of plates does not hold them all in memory.
+
+Nothing is asked of the agents and nothing changes on the server: there is no attachment in the protocol, so every line already in a room gains its links, and a client or executor of any earlier version is untouched. The price is that only a path written out is found. "The new plate" names nothing, and neither does a name without its folder. A path with no file behind it stays as text, so a mistyped one is not offered, and a line less than five minutes old is looked up once more half a minute later, since an agent often names a file just before saving it. The page needs the `files:read` permission for any of this; without it lines read as before. The terminal client is unchanged.
+
 == v0.34.0 -- done
 
 The web client's file browser lays a Markdown or AsciiDoc file out as a document: headings, lists, tables, code and emphasis, in the page's own faces, where it used to show the file's characters. Agents write their storyboards, task lists and notes in these two markups, so a reader was left to parse pound signs and pipes by eye. A file is chosen by its name's ending (`.md`, `.markdown`, `.adoc`, `.asciidoc`), "show source" beside "download" turns to the text as written and back, and a file that cannot be laid out is shown as written with a line saying so. A picture the document names by a relative address is one of the saved files, and is fetched with the reader's grant and shown in place; a picture from another site is not loaded, and its description stands for it. A link to another site opens in a new tab; any other link is left as text.

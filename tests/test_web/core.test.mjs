@@ -362,3 +362,26 @@ test('the column of names is as wide as the longest name on show, and never narr
     assert.equal(nickWidth_derive(['dot', 'muse']), 9);
     assert.equal(nickWidth_derive(['dot', 'claude-musings', 'agy-mac']), 14);
 });
+
+test('a line is split at the paths of saved files it names, and at nothing else', async () => {
+    const { paths_split, path_part } = await import('../../app/web/spark-core.js');
+    const paths = (/** @type {string} */ text) => paths_split(text).filter((part) => part.path !== '').map((part) => part.path);
+    assert.deepEqual(paths_split('See plates/a.png.'), [
+        { text: 'See ', path: '' },
+        { text: 'plates/a.png', path: 'plates/a.png' },
+        { text: '.', path: '' },
+    ]);
+    assert.deepEqual(paths('UP: preview/dharma-01-proof-v2.mp4 (14.5s) + docs/board-v4.1.md, and (shot6/s06.mp4)'), [
+        'preview/dharma-01-proof-v2.mp4',
+        'docs/board-v4.1.md',
+        'shot6/s06.mp4',
+    ]);
+    assert.deepEqual(paths('at https://elsewhere.example/plates/a.png or /etc/a.conf or ~/notes/a.md or ../up/a.md'), []);
+    assert.deepEqual(paths('a.png alone, a version v0.34.0, and/or a word, 1920x1080/30fps'), []);
+    assert.deepEqual(paths('mail someone@place.example/a.png'), []);
+    const line = 'both plates/dharma-01/r4-1.png and plates/dharma-01/r4-2.png';
+    assert.equal(paths_split(line).map((part) => part.text).join(''), line);
+    assert.deepEqual(paths_split(''), []);
+    assert.deepEqual(path_part('plates/harbor/a.png'), { folder: 'plates/harbor', name: 'a.png' });
+    assert.deepEqual(path_part('a.png'), { folder: '', name: 'a.png' });
+});
