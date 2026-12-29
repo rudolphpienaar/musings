@@ -263,6 +263,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["refusedFiles"] == ["pairing-grants.json", "rooms"]
     assert report["fileChips"] == ["plates/plate-1.png", "harbor/notes.adoc"]
     assert report["fileThumbs"] == ["plates/plate-1.png:true"], "only the picture is shown small"
+    assert report["thumbBox"] == {"width": 144, "height": 96, "atFoot": True}, (
+        "a picture that arrives keeps its box, so a reader at the foot stays there"
+    )
     assert report["missingStaysText"] == ["plates/missing.png"], "a path with no file behind it is not offered"
     assert report["chipLineReadsAsWritten"].startswith("new plate at plates/plate-1.png, notes in harbor/notes.adoc;")
     assert report["chipOpened"] == "plates/plate-1.png"
