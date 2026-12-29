@@ -58,8 +58,12 @@ import {
     scope_checkManages,
     scope_checkReadsFiles,
     LINE_THUMBS_MOST,
+    parts_join,
+    parts_split,
     path_part,
     paths_split,
+    SAY_CHARS_MOST,
+    sayLength_judge,
     THUMB_FETCH_BYTES,
     time_format,
     took_format,
@@ -1552,29 +1556,96 @@ function sayActions_draw() {
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
     const actions = element_get('sayActions');
-    const hasPill = actions.firstElementChild instanceof HTMLButtonElement;
-    if (text !== '' && !hasPill) {
-        actions.replaceChildren(pill_make('send', () => void line_say(), 'act'));
-    } else if (text === '' && (hasPill || actions.childElementCount === 0)) {
+    const partCount = text.length > SAY_CHARS_MOST ? parts_split(text).length : 1;
+    const note = sayLength_judge(text.length, partCount);
+    // What is shown depends only on these; the row is rebuilt when one of them changes, and not on every key.
+    const shown = `${text === '' ? 'empty' : 'send'}|${partCount}|${note}`;
+    if (actions.dataset.shown === shown && actions.childElementCount > 0) {
+        return;
+    }
+    actions.dataset.shown = shown;
+    if (text === '') {
         actions.replaceChildren(element_make('span', 'need', 'Type a line; Enter sends it, Shift+Enter starts a new line.'));
+    } else if (partCount > 1) {
+        // Sending a text as several lines is offered and takes a press; Enter alone does not do it.
+        actions.replaceChildren(pill_make(`send in ${partCount} parts`, () => void line_say(true), 'act'), element_make('span', 'need say-length', note));
+    } else if (note === '') {
+        actions.replaceChildren(pill_make('send', () => void line_say(), 'act'));
+    } else {
+        actions.replaceChildren(pill_make('send', () => void line_say(), 'act'), element_make('span', 'need say-length', note));
     }
 }
 
 /**
- * Post what is typed as a line of the room on show.
+ * Post one line to a room, shown as waiting until the server has it.
  *
- * The line stands at the foot of the field as under way, with a clock,
- * until the server has it. If the server refuses it or cannot be reached,
- * the line is put back in the input and the page says what stands.
+ * @param {string} room - The room to post to.
+ * @param {string} text - The line.
+ * @param {string} agent - The name the line is said under.
+ * @returns {Promise<string>} Empty when the server took the line, otherwise why it did not.
+ * @throws {GrantLost} If the grant has lapsed or was revoked.
  */
-async function line_say() {
+async function line_post(room, text, agent) {
+    const row = element_make('div', 'line by-self');
+    row.dataset.alive = 'breathing';
+    row.dataset.author = agent;
+    const clock = element_make('span', 'line-time activity-clock', '0:00');
+    row.append(clock, element_make('span', 'line-nick hue-self', agent), element_make('span', 'line-text', text));
+    /** @type {PendingLine} */
+    const pending = { row, clock, startedAt: Date.now() };
+    state.pending.push(pending);
+    const field = element_get('lines');
+    field.querySelector('.empty')?.remove();
+    field.append(row);
+    field.scrollTop = field.scrollHeight;
+    try {
+        const posted = line_parse(await api_call(`/rooms/${encodeURIComponent(room)}/messages`, {
+            method: 'POST',
+            json: { content: SPARK_MARKER + text, author: agent },
+        }));
+        // The waiting row goes before the line is taken, so the room never counts the one line twice.
+        state.pending = state.pending.filter((each) => each !== pending);
+        row.remove();
+        if (posted !== null) {
+            lines_take([posted]);
+            field.scrollTop = field.scrollHeight;
+            seen_mark();
+        }
+        return '';
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            throw error;
+        }
+        return error instanceof ServerRefusal ? error.message : 'the server could not be reached';
+    } finally {
+        state.pending = state.pending.filter((each) => each !== pending);
+        row.remove();
+    }
+}
+
+/**
+ * Post what is typed to the room on show, as one line or, when too long for one, in parts.
+ *
+ * A text longer than a line may hold is sent only when asked for in parts, which the page offers beside the
+ * field. The parts go in order and stop at the first the server does not take, and what was not sent goes
+ * back in the field, so parts never arrive with a gap and nothing typed is lost.
+ *
+ * @param {boolean} [inParts] - Whether a text too long for one line may be sent as several.
+ * @returns {Promise<void>} Settles when the server has answered for every line posted.
+ */
+async function line_say(inParts = false) {
     const input = /** @type {HTMLTextAreaElement} */ (element_get('sayText'));
     const text = input.value.trim();
     const grant = state.grant;
     if (text === '' || grant === null) {
         return;
     }
-    const command = command_parse(text);
+    const parts = parts_split(text);
+    if (parts.length > 1 && !inParts) {
+        // Enter alone does not turn one text into several lines; the text stays in the field, whole.
+        return;
+    }
+    const command = parts.length === 1 ? command_parse(text) : null;
     if (command !== null) {
         input.value = '';
         sayActions_draw();
@@ -1589,49 +1660,36 @@ async function line_say() {
     state.notice = '';
     notice_draw();
 
-    const row = element_make('div', 'line by-self');
-    row.dataset.alive = 'breathing';
-    row.dataset.author = grant.agent;
-    const clock = element_make('span', 'line-time activity-clock', '0:00');
-    row.append(clock, element_make('span', 'line-nick hue-self', grant.agent), element_make('span', 'line-text', text));
-    /** @type {PendingLine} */
-    const pending = { row, clock, startedAt: Date.now() };
-    state.pending.push(pending);
-    const field = element_get('lines');
-    field.querySelector('.empty')?.remove();
-    field.append(row);
-    field.scrollTop = field.scrollHeight;
-
-    /** @type {string} */
     let failure = '';
+    let sent = 0;
     try {
-        const posted = line_parse(await api_call(`/rooms/${encodeURIComponent(room)}/messages`, {
-            method: 'POST',
-            json: { content: SPARK_MARKER + text, author: grant.agent },
-        }));
-        state.pending = state.pending.filter((each) => each !== pending);
-        row.remove();
-        if (posted !== null) {
-            lines_take([posted]);
-            field.scrollTop = field.scrollHeight;
-            seen_mark();
+        for (const part of parts) {
+            failure = await line_post(room, part, grant.agent);
+            if (failure !== '') {
+                break;
+            }
+            sent += 1;
         }
     } catch (error) {
-        state.pending = state.pending.filter((each) => each !== pending);
-        row.remove();
         if (error instanceof GrantLost) {
             signOut_do('The grant has lapsed or was revoked; pair again');
             return;
         }
-        failure = error instanceof ServerRefusal ? error.message : 'the server could not be reached';
+        throw error;
+    }
+    if (failure !== '' && parts.length > 1) {
+        // What was typed meanwhile is kept after the unsent rest, so neither is lost.
+        const unsent = parts_join(parts.slice(sent));
+        input.value = input.value === '' ? unsent : `${unsent}\n\n${input.value}`;
+        const before = sent === 0 ? 'Nothing was posted' : `The ${sent} before it ${sent === 1 ? 'was' : 'were'} posted`;
+        state.notice = `Part ${sent + 1} of ${parts.length} was not sent: ${failure}. ${before}; the rest is back in the input.`;
+    } else if (failure !== '' && input.value === '') {
+        input.value = text;
+        state.notice = `Not sent: ${failure}. Nothing was posted; your line is back in the input.`;
+    } else if (failure !== '') {
+        state.notice = `Not sent: ${failure}. Nothing was posted. The line was: ${text}`;
     }
     if (failure !== '') {
-        if (input.value === '') {
-            input.value = text;
-            state.notice = `Not sent: ${failure}. Nothing was posted; your line is back in the input.`;
-        } else {
-            state.notice = `Not sent: ${failure}. Nothing was posted. The line was: ${text}`;
-        }
         sayActions_draw();
         notice_draw();
     }

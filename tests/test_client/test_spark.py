@@ -14,6 +14,7 @@ import pytest
 from client import spark
 from client.spark import (
     PALETTES,
+    SAY_CHARS_MOST,
     SPARK_MARKER,
     Room,
     RoomError,
@@ -21,6 +22,7 @@ from client.spark import (
     SparkLine,
     line_render,
     palette_choose,
+    parts_split,
     pins_parse,
     prompt_build,
     splash_render,
@@ -1018,3 +1020,78 @@ def test_spark_says_which_version_of_musings_the_server_runs(
     with pytest.raises(SystemExit):
         spark_run(["--name", "rudolph", "--interval", "0.05"])
     assert f"(musings {serverVersion})" in capsys.readouterr().out
+
+
+def test_a_text_that_fits_is_one_unmarked_line() -> None:
+    """A text no longer than a line may hold is left as it is."""
+    assert parts_split("short") == ["short"]
+    assert parts_split("x" * SAY_CHARS_MOST) == ["x" * SAY_CHARS_MOST]
+
+
+def test_a_long_text_is_split_where_a_reader_would_pause() -> None:
+    """Parts end between paragraphs, else after a sentence, each marked and none too long."""
+    assert parts_split("One. Two. Three. Four. Five.", most=26) == [
+        "(1/3) One. Two.",
+        "(2/3) Three. Four.",
+        "(3/3) Five.",
+    ]
+    assert parts_split("First para here.\n\nSecond. Third one.", most=30) == [
+        "(1/2) First para here.",
+        "(2/2) Second. Third one.",
+    ]
+    long: str = ("A sentence of some words. " * 3000).strip()
+    parts: list[str] = parts_split(long)
+    assert len(parts) == 3
+    for place, part in enumerate(parts, start=1):
+        assert len(part) <= SAY_CHARS_MOST
+        assert part.startswith(f"({place}/3) ")
+        assert part.endswith(".")
+    assert " ".join(part.split(" ", 1)[1] for part in parts) == long
+
+
+def test_a_text_with_nowhere_to_pause_is_cut_at_the_limit() -> None:
+    """An unbroken run still goes, in parts that fit, with nothing dropped."""
+    parts: list[str] = parts_split("x" * 100, most=31)
+    assert all(len(part) <= 31 for part in parts)
+    assert "".join(part.split(" ", 1)[1] for part in parts) == "x" * 100
+    with pytest.raises(ValueError, match="more than 20 characters"):
+        parts_split("anything", most=20)
+
+
+def test_say_sends_a_text_too_long_for_one_line_in_parts(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """spark --say posts every part in order, says that it did, and exits 0."""
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    long: str = ("A sentence of some words. " * 3000).strip()
+    with pytest.raises(SystemExit) as leave:
+        spark_run(["--name", "muse", "--say", long])
+    assert leave.value.code == 0
+    lines = Room(live_server.client(), "rudolph").lines_list()
+    assert [line.text for line in lines] == parts_split(long)
+    assert [line.author for line in lines] == ["muse"] * 3
+    assert "sent as 3 lines, marked (1/3) to (3/3)" in capsys.readouterr().err
+
+
+def test_parts_stop_at_the_first_the_server_does_not_take() -> None:
+    """A failure part way says how many parts went, and sends none after it."""
+    posts: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        posts.append(request.url.path)
+        if len(posts) == 2:
+            return httpx.Response(503)
+        return httpx.Response(
+            201,
+            json={
+                "messageId": f"m{len(posts)}",
+                "author": "muse",
+                "content": "[spark] (1/3) part",
+                "createdAt": "2026-12-29T15:00:00+00:00",
+            },
+        )
+
+    room = Room(httpx.Client(transport=httpx.MockTransport(answer), base_url="http://x"), "muse")
+    with pytest.raises(RoomError, match=r"^part 2 of 3 was not sent, nor any after it; 1 before it was: "):
+        room.lines_say(("A sentence of some words. " * 3000).strip())
+    assert len(posts) == 2

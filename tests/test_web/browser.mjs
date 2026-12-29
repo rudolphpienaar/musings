@@ -196,6 +196,24 @@ try {
     await until('the two-line message confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'first of two\\nsecond of two')`);
     report.heightAfterSend = await js(sayHeight);
 
+    // A long text is neither cut by the field nor sent in silence: its length is shown, and past the most a line
+    // holds the page offers to send it in parts. Enter alone does not; the press does, and the parts arrive in order.
+    const fill = (count) => js(`(() => { const input = document.getElementById('sayText'); input.value = 'long '.repeat(${count}).trim(); input.dispatchEvent(new Event('input', { bubbles: true })); return input.value.length; })()`);
+    report.fieldCutsNothing = await js(`document.getElementById('sayText').maxLength`);
+    const tooLong = await fill(6401);
+    report.tooLong = { kept: tooLong, pills: await texts('#sayActions .pill'), note: await js(`document.querySelector('#sayActions .say-length')?.textContent ?? ''`) };
+    await enter();
+    await sleep(300);
+    report.tooLongStaysOnEnter = await js(`document.getElementById('sayText').value.length`);
+    await js(`document.querySelector('#sayActions .pill').click()`);
+    await until('both parts confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].filter((each) => /^\\(\\d\\/2\\) /.test(each.textContent)).length === 2`);
+    report.inputAfterParts = await js(`document.getElementById('sayText').value`);
+    const long = await fill(1000);
+    report.longLine = { length: long, pills: await js(`document.querySelectorAll('#sayActions .pill').length`), note: await js(`document.querySelector('#sayActions .say-length')?.textContent ?? ''`) };
+    await enter();
+    await until('the long line confirmed whole', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent.length === ${long})`);
+    report.noteGoneAfterSend = await js(`document.querySelector('#sayActions .say-length') === null`);
+
     await admin('/rooms/main/messages', { author: 'muse', content: '[spark] @rudolph look at this' });
     await until('the line that names the reader', `document.querySelector('.line[data-mention="true"]') !== null`);
     report.mention = await js(`document.querySelector('.line[data-mention="true"] .line-text').textContent`);

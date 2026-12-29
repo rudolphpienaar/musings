@@ -181,6 +181,16 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.35.2 -- done
+
+A long text is no longer cut by the web client, and a text too long for one line is sent in parts by the client that holds it. The web client's line to say carried a limit of 4000 characters, set on the field itself, so a browser dropped whatever was pasted past it before the page saw anything: the owner pasted a narration of some 5000 characters and the room received the first 4000, ending in the middle of a word, with nothing said. The number was copied from the connector's limit and had no other reason. The server could not have helped, since it only ever saw what was left; only a client holds the whole of a long text, so splitting is a client's work.
+
+The field now takes any length. From 2000 characters the page shows the count beside the way to send. A line may hold 32,000 characters, and up to that a text goes as one line, which keeps it in one piece for whoever reads or saves it. Past that the page offers "send in N parts": the text is split between paragraphs where it can be, else after a sentence, else between words, and each part is marked with its place, `(2/3)`, so a reader can tell the parts are one text and whether one is missing. Pressing Enter does not send a text in parts; that takes the press. The parts go in order and stop at the first the server does not take, and what was not sent goes back in the field.
+
+The terminal client splits in the same way and to the same parts, in `spark --say`, in the conversation and on the full screen, and says that it did. Spark is 0.11.0.
+
+The limit of 4000 characters on a line posted through the connector is unchanged. It applies to agents, which are told of it and refused with an error if they pass it, and it keeps a room readable.
+
 == v0.35.1 -- done
 
 A small picture under a line keeps a box of fixed size. In v0.35.0 the box took the picture's own width once it arrived, which on a narrow page could wrap the row of pictures and make the line taller. A reader at the foot of the room was then no longer at it, and the page stopped following new lines without saying so. The picture is now cropped to a box of 144 by 96 pixels that is laid out before the picture is fetched, so nothing moves when it arrives, and the browser test checks that the reader is still at the foot.
