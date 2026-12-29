@@ -46,10 +46,13 @@ import {
     mention_checkHas,
     mentions_split,
     names_listRecent,
+    nickWidth_derive,
     bytes_format,
     crumbs_build,
     filePath_encode,
     file_classify,
+    markup_classify,
+    target_resolve,
     path_clean,
     pills_choose,
     scope_checkManages,
@@ -196,7 +199,7 @@ const state = {
     /** Whether the sign-in form asks for reading files as well. */
     joinFiles: false,
     /** @type {Browser} The file browser, and what it has learned of the tree. */
-    browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree' },
+    browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false },
     /** @type {Viewed | null} The file on show beside the tree. */
     viewing: null,
     /** @type {string | null} The command whose result is open in the panel. */
@@ -1014,6 +1017,10 @@ function runs_mark() {
         row.dataset.run = author === before ? 'follows' : 'leads';
         before = author;
     }
+    // The column of names is as wide as the longest name on show, so a name like "claude-musings" is not broken in two.
+    const field = element_get('lines');
+    const names = [...field.querySelectorAll('.line')].map((row) => /** @type {HTMLElement} */ (row).dataset.author ?? '');
+    field.style.setProperty('--nick-width', `${nickWidth_derive(names)}ch`);
 }
 
 /**
@@ -2060,6 +2067,9 @@ async function command_run(command) {
  * @property {'fetching' | 'image' | 'text' | 'other' | 'failed'} kind - How it is shown.
  * @property {string} url - For an image, the address of the bytes held by this page; else empty.
  * @property {string} text - For text, the text; for a failure, the reason; else empty.
+ * @property {'markdown' | 'asciidoc' | 'none'} [markup] - For text, the markup it is written in.
+ * @property {DocumentFragment | null} [laidOut] - For text in a markup, the document laid out; `null` if that failed.
+ * @property {string[]} [pictures] - Addresses of the bytes this page holds for the document's pictures.
  */
 
 /**
@@ -2128,10 +2138,110 @@ function browser_close() {
  * Let go of the file on show, and of the bytes this page holds for it.
  */
 function viewed_drop() {
-    if (state.viewing !== null && state.viewing.url !== '') {
-        URL.revokeObjectURL(state.viewing.url);
+    if (state.viewing !== null) {
+        viewed_release(state.viewing);
     }
     state.viewing = null;
+}
+
+/**
+ * Give back the bytes this page holds for a file: its picture, or the pictures of its document.
+ *
+ * @param {Viewed} viewed - The file.
+ */
+function viewed_release(viewed) {
+    for (const url of [viewed.url, ...(viewed.pictures ?? [])]) {
+        if (url !== '') {
+            URL.revokeObjectURL(url);
+        }
+    }
+}
+
+/** What a laid-out document may not hold: anything that styles the page, takes input, or embeds another. */
+const DOC_FORBIDDEN_TAGS = ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'frame', 'object', 'embed', 'video', 'audio', 'source', 'svg', 'math', 'link', 'meta', 'base'];
+/** Attributes a laid-out document may not carry: its own styling, and names that could shadow the page's. */
+const DOC_FORBIDDEN_ATTRIBUTES = ['style', 'id', 'name', 'srcset', 'sizes'];
+/** The schemes a link in a document may lead to; any other link is shown as plain text. */
+const DOC_LINK_SCHEMES = ['http:', 'https:', 'mailto:'];
+
+/**
+ * Lay a text file out as the document its markup describes.
+ *
+ * The markup is converted by a library and the result is passed through a sanitiser before it is ever part
+ * of the page, so nothing an agent saved can run as script here. The libraries are fetched from this server
+ * the first time a document is opened, not with the page.
+ *
+ * @param {string} text - The file's text.
+ * @param {'markdown' | 'asciidoc'} markup - The markup it is written in.
+ * @returns {Promise<DocumentFragment>} The document, not yet on the page.
+ * @throws {Error} If a library cannot be fetched, or cannot convert the text.
+ */
+async function doc_render(text, markup) {
+    const { default: purify } = await import('./vendor/purify.es.js');
+    /** @type {string} */
+    let html;
+    if (markup === 'markdown') {
+        const { marked } = await import('./vendor/marked.esm.js');
+        html = /** @type {string} */ (marked.parse(text, { async: false, gfm: true }));
+    } else {
+        const { convert } = await import('./vendor/asciidoctor.js');
+        html = await convert(text, { safe: 'secure', standalone: false, attributes: { showtitle: true } });
+    }
+    return /** @type {DocumentFragment} */ (
+        purify.sanitize(html, { RETURN_DOM_FRAGMENT: true, FORBID_TAGS: DOC_FORBIDDEN_TAGS, FORBID_ATTR: DOC_FORBIDDEN_ATTRIBUTES })
+    );
+}
+
+/**
+ * Make a laid-out document safe to follow and complete: its links open elsewhere, and its pictures are fetched.
+ *
+ * A link to another site opens in a new tab and tells that site nothing of this one. Any other link is left
+ * as text. A picture the document names by a relative address is one of the saved files, and is fetched with
+ * the reader's grant; a picture from anywhere else is not loaded, and its description stands in for it.
+ *
+ * @param {DocumentFragment} doc - The document, as `doc_render` made it.
+ * @param {string} path - Path of the file it came from, which relative addresses are read from.
+ * @returns {Promise<string[]>} Addresses of the bytes this page now holds for the pictures.
+ */
+async function doc_finish(doc, path) {
+    for (const link of doc.querySelectorAll('a')) {
+        let scheme = '';
+        try {
+            scheme = new URL(link.getAttribute('href') ?? '', 'relative:/').protocol;
+        } catch {
+            scheme = '';
+        }
+        if (DOC_LINK_SCHEMES.includes(scheme)) {
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+        } else {
+            link.replaceWith(...link.childNodes);
+        }
+    }
+    /** @type {string[]} */
+    const held = [];
+    await Promise.all([...doc.querySelectorAll('img')].map(async (image) => {
+        const target = target_resolve(path, image.getAttribute('src') ?? '');
+        const named = image.getAttribute('alt') || image.getAttribute('src') || 'picture';
+        const isPicture = target !== null && file_classify(target, 0) === 'image';
+        try {
+            if (!isPicture) {
+                throw new Error('not a saved picture');
+            }
+            const response = /** @type {Response} */ (await api_call(filePath_encode(/** @type {string} */ (target)), { raw: true }));
+            const url = URL.createObjectURL(await response.blob());
+            held.push(url);
+            image.src = url;
+            image.alt = named;
+            image.className = 'viewer-image';
+        } catch (error) {
+            if (error instanceof GrantLost) {
+                throw error;
+            }
+            image.replaceWith(element_make('span', 'doc-missing', `[picture: ${named}]`));
+        }
+    }));
+    return held;
 }
 
 /**
@@ -2271,6 +2381,21 @@ async function file_load(path, bytes) {
             // Text is whatever decodes as UTF-8 and holds no NUL; anything else is offered for download.
             const text = await text_decode(blob);
             viewed = text === null ? { path, bytes: blob.size, kind: 'other', url: '', text: '' } : { path, bytes: blob.size, kind: 'text', url: '', text };
+            const markup = markup_classify(path);
+            if (text !== null && text !== '' && markup !== 'none') {
+                viewed.markup = markup;
+                viewed.laidOut = null;
+                try {
+                    viewed.laidOut = await doc_render(text, markup);
+                    viewed.pictures = await doc_finish(viewed.laidOut, path);
+                } catch (error) {
+                    if (error instanceof GrantLost) {
+                        throw error;
+                    }
+                    // The text is still the file; it is shown as written, with a word on why.
+                    viewed.laidOut = null;
+                }
+            }
         }
     } catch (error) {
         if (error instanceof GrantLost) {
@@ -2282,9 +2407,7 @@ async function file_load(path, bytes) {
     }
     if (state.viewing?.path !== path || !state.browser.open) {
         // Something else was chosen, or the browser closed, while this was on its way.
-        if (viewed.url !== '') {
-            URL.revokeObjectURL(viewed.url);
-        }
+        viewed_release(viewed);
         return;
     }
     state.viewing = viewed;
@@ -2461,7 +2584,22 @@ function file_build(viewed) {
         return image;
     }
     if (viewed.kind === 'text') {
-        return element_make('pre', 'viewer-text', viewed.text === '' ? '(the file is empty)' : viewed.text);
+        const source = element_make('pre', 'viewer-text', viewed.text === '' ? '(the file is empty)' : viewed.text);
+        if (viewed.markup === undefined || viewed.markup === 'none' || state.browser.asSource) {
+            return source;
+        }
+        if (viewed.laidOut === null || viewed.laidOut === undefined) {
+            const why = element_make('p', 'bay-note', 'This could not be laid out as a document, so it is shown as written.');
+            why.dataset.tone = 'bad';
+            const both = document.createElement('div');
+            both.append(why, source);
+            return both;
+        }
+        const doc = element_make('div', 'viewer-doc');
+        doc.dataset.markup = viewed.markup;
+        // A copy, so that the document survives the page being drawn again.
+        doc.append(viewed.laidOut.cloneNode(true));
+        return doc;
     }
     if (viewed.kind === 'fetching') {
         return element_make('p', 'bay-text', 'Fetching…');
@@ -2512,7 +2650,16 @@ function browser_draw() {
     });
     head.append(trail);
     if (viewed !== null) {
-        head.append(element_make('span', 'viewer-meta', bytes_format(viewed.bytes)), pill_make('download', () => void file_download(viewed.path, status), 'more'));
+        head.append(element_make('span', 'viewer-meta', bytes_format(viewed.bytes)));
+        if (viewed.kind === 'text' && viewed.laidOut !== null && viewed.laidOut !== undefined) {
+            const turnSource = pill_make(browser.asSource ? 'show laid out' : 'show source', () => {
+                browser.asSource = !browser.asSource;
+                browser_draw();
+            }, 'more');
+            turnSource.classList.add('doc-turn');
+            head.append(turnSource);
+        }
+        head.append(pill_make('download', () => void file_download(viewed.path, status), 'more'));
     } else {
         head.append(pill_make('reload', listings_refresh, 'more'));
     }
@@ -2747,7 +2894,7 @@ function signOut_do(reason) {
     state.loaded = false;
     state.linkLost = false;
     browser_close();
-    state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree' };
+    state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false };
     element_get('lines').replaceChildren();
     join_show(reason);
 }

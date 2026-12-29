@@ -96,6 +96,8 @@
   --cut: 7px;
   --side-width: 232px;
   --nick-width: 9ch;
+  /* The widest the column of names grows to fit a long name; past it the name wraps. */
+  --nick-width-most: 20ch;
   --gutter-move: 0.5s;
   --gutter-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* Names are told apart by hue, and every hue is one of the sea's. */
@@ -837,7 +839,7 @@ button {
  * said, which wraps under itself and never under the name. */
 .line {
   display: grid;
-  grid-template-columns: 5ch var(--nick-width) minmax(0, 1fr);
+  grid-template-columns: 5ch min(var(--nick-width), var(--nick-width-most)) minmax(0, 1fr);
   column-gap: 1ch;
   align-items: baseline;
   padding: 1px 0;
@@ -1186,6 +1188,7 @@ button {
     --head-height: 56px;
     --seat-bar: 10px;
     --nick-width: 8ch;
+    --nick-width-most: 11ch;
     --pitch: 60px;
   }
 
@@ -1657,6 +1660,162 @@ button {
   font-family: var(--face-data);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A Markdown or AsciiDoc file laid out as a document. It is read, not scanned, so it gets a measure a line
+ * of prose can keep, and the page's two faces: the label face for headings, the data face for the rest. */
+.viewer-doc {
+  max-width: 86ch;
+  color: var(--ink);
+  font-family: var(--face-data);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.viewer-doc > :first-child {
+  margin-top: 0;
+}
+
+.viewer-doc h1,
+.viewer-doc h2,
+.viewer-doc h3,
+.viewer-doc h4,
+.viewer-doc h5,
+.viewer-doc h6 {
+  margin: 1.5em 0 0.5em;
+  color: var(--lit);
+  font-family: var(--face-label);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.viewer-doc h1 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--rule);
+  font-size: 1.7rem;
+}
+
+.viewer-doc h2 {
+  font-size: 1.35rem;
+}
+
+.viewer-doc h3 {
+  color: var(--action);
+  font-size: 1.12rem;
+}
+
+.viewer-doc h4,
+.viewer-doc h5,
+.viewer-doc h6 {
+  color: var(--action);
+  font-size: 1rem;
+}
+
+.viewer-doc p,
+.viewer-doc ul,
+.viewer-doc ol,
+.viewer-doc dl,
+.viewer-doc pre,
+.viewer-doc table,
+.viewer-doc blockquote {
+  margin: 0 0 0.9em;
+}
+
+.viewer-doc ul,
+.viewer-doc ol {
+  padding-left: 2.2ch;
+}
+
+.viewer-doc li > p {
+  margin-bottom: 0.3em;
+}
+
+.viewer-doc strong,
+.viewer-doc b,
+.viewer-doc dt {
+  color: var(--lit);
+  font-weight: 600;
+}
+
+.viewer-doc a {
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.viewer-doc code {
+  padding: 0 0.3ch;
+  background: var(--tint-4);
+  color: var(--lit);
+}
+
+.viewer-doc pre {
+  padding: 10px 12px;
+  border-left: 3px solid var(--rule);
+  background: var(--tint-4);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.viewer-doc pre code {
+  padding: 0;
+  background: none;
+}
+
+.viewer-doc blockquote,
+.viewer-doc .quoteblock,
+.viewer-doc .admonitionblock {
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--structure);
+  color: var(--ink-dim);
+}
+
+.viewer-doc .admonitionblock .title,
+.viewer-doc .title {
+  color: var(--attention);
+  font-family: var(--face-label);
+}
+
+.viewer-doc hr {
+  margin: 1.4em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.viewer-doc table {
+  display: block;
+  max-width: 100%;
+  border-collapse: collapse;
+  overflow-x: auto;
+}
+
+.viewer-doc th,
+.viewer-doc td {
+  padding: 4px 10px;
+  border: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.viewer-doc th {
+  background: var(--tint-3);
+  color: var(--lit);
+  font-family: var(--face-label);
+  font-weight: 600;
+}
+
+.viewer-doc td > p:last-child,
+.viewer-doc .admonitionblock td {
+  margin-bottom: 0;
+  border: 0;
+}
+
+.viewer-doc .viewer-image {
+  margin: 0.4em 0;
+}
+
+.viewer-doc .doc-missing {
+  color: var(--ink-dim);
 }
 
 /* On a narrow page the tree and the selection take turns in one column. */

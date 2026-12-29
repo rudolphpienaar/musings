@@ -238,6 +238,8 @@ The page adds nothing to the protocol. It is a client of routes that already exi
 
 The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
 
+The page's files are a fixed list: the document, a style sheet, two scripts, the fonts, and under `vendor/` three libraries with their licences (marked, DOMPurify and `@asciidoctor/core`), which lay a saved Markdown or AsciiDoc file out as a document. A saved file is untrusted text, since an agent wrote it from whatever it had read, so the libraries' output passes through the sanitiser before it joins the page, and the policy above still forbids inline script if the sanitiser were ever to miss one.
+
 A renewal token is good for one use, and the server revokes a grant whose token is presented twice. Two tabs of one browser share a grant, so the page renews under a lock held across tabs (the Web Locks API) and looks first at whether another tab has already renewed.
 
 == Pairing

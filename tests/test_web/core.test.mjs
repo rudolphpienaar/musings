@@ -20,6 +20,7 @@ import {
     mention_checkHas,
     mentions_split,
     names_listRecent,
+    nickWidth_derive,
     nickHue_choose,
     time_format,
     took_format,
@@ -200,7 +201,7 @@ test('a timer is described from what the server says of it', () => {
     );
 });
 
-import { bytes_format, crumbs_build, filePath_encode, file_classify, path_clean, scope_checkReadsFiles, IMAGE_VIEW_BYTES, TEXT_VIEW_BYTES } from '../../app/web/spark-core.js';
+import { bytes_format, crumbs_build, filePath_encode, file_classify, markup_classify, path_clean, scope_checkReadsFiles, target_resolve, IMAGE_VIEW_BYTES, TEXT_VIEW_BYTES } from '../../app/web/spark-core.js';
 
 test('a grant reads files only if the server said so', () => {
     assert.ok(scope_checkReadsFiles('messages:read files:read'));
@@ -218,6 +219,27 @@ test('a file is shown as a picture, as text, or offered for download, by its nam
     assert.equal(file_classify('log.txt', TEXT_VIEW_BYTES + 1), 'other');
     assert.equal(file_classify('take3.mp4', 1_000), 'other');
     assert.equal(file_classify('archive.tar.gz', 1_000), 'other');
+});
+
+test('a text file is a document to lay out only if its name says which markup it is in', () => {
+    assert.equal(markup_classify('docs/storyboard.MD'), 'markdown');
+    assert.equal(markup_classify('notes.markdown'), 'markdown');
+    assert.equal(markup_classify('README.adoc'), 'asciidoc');
+    assert.equal(markup_classify('a/b.asciidoc'), 'asciidoc');
+    assert.equal(markup_classify('notes.txt'), 'none');
+    assert.equal(markup_classify('md'), 'none');
+    assert.equal(markup_classify('a.md/notes'), 'none');
+    assert.equal(markup_classify('constructor'), 'none');
+});
+
+test('an address in a document names a saved file only if it stays among the files', () => {
+    assert.equal(target_resolve('docs/board.md', '../plates/a.png'), 'plates/a.png');
+    assert.equal(target_resolve('docs/board.md', './fig/one.png?x=1#top'), 'docs/fig/one.png');
+    assert.equal(target_resolve('harbor/storyboard.md', 'out/scene%201.png'), 'harbor/out/scene 1.png');
+    assert.equal(target_resolve('board.md', 'a.png'), 'a.png');
+    for (const outside of ['https://example.org/a.png', '//example.org/a.png', '/etc/passwd', 'javascript:alert(1)', 'data:image/png;base64,AA', '../a.png', 'x/../../a.png', '%2e%2e/%2e%2e/a.png', '', '#top', '%E0%A4%A']) {
+        assert.equal(target_resolve('board.md', outside), null, outside);
+    }
 });
 
 test('sizes read as a person reads them', () => {
@@ -333,4 +355,10 @@ test('the time an answer took reads in seconds, then as a clock', () => {
     assert.equal(took_format(59_400), '59 s');
     assert.equal(took_format(72_000), '1:12');
     assert.equal(took_format(-5), '0 s');
+});
+
+test('the column of names is as wide as the longest name on show, and never narrower than it was', () => {
+    assert.equal(nickWidth_derive([]), 9);
+    assert.equal(nickWidth_derive(['dot', 'muse']), 9);
+    assert.equal(nickWidth_derive(['dot', 'claude-musings', 'agy-mac']), 14);
 });

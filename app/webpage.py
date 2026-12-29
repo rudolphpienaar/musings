@@ -3,9 +3,10 @@
 The page is a client and nothing more. It signs in by device pairing, as
 any message-only agent does, and then reads and posts through the same
 ``/rooms`` routes the terminal client uses. This module only hands out
-the page's files: one HTML document, a style sheet, two scripts and the
-fonts, all from ``app/web`` and all on a fixed list, so no path a
-browser sends is ever joined to a directory.
+the page's files: one HTML document, a style sheet, two scripts, the
+fonts, and the three libraries the page lays documents out with, all
+from ``app/web`` and all on a fixed list, so no path a browser sends is
+ever joined to a directory.
 
 Key components:
     - ASSETS: the files the page is made of, and the type each is served as.
@@ -38,10 +39,17 @@ PAGE_PATH: str = "/spark"
 PAGE_TYPE: str = "text/html; charset=utf-8"
 FONT_TYPE: str = "font/woff2"
 TEXT_TYPE: str = "text/plain; charset=utf-8"
+SCRIPT_TYPE: str = "text/javascript; charset=utf-8"
 ASSETS: dict[str, str] = {
     "spark.css": "text/css; charset=utf-8",
-    "spark.js": "text/javascript; charset=utf-8",
-    "spark-core.js": "text/javascript; charset=utf-8",
+    "spark.js": SCRIPT_TYPE,
+    "spark-core.js": SCRIPT_TYPE,
+    "vendor/marked.esm.js": SCRIPT_TYPE,
+    "vendor/purify.es.js": SCRIPT_TYPE,
+    "vendor/asciidoctor.js": SCRIPT_TYPE,
+    "vendor/LICENSE-marked.txt": TEXT_TYPE,
+    "vendor/LICENSE-dompurify.txt": TEXT_TYPE,
+    "vendor/LICENSE-asciidoctor.txt": TEXT_TYPE,
     "fonts/chakra-petch-latin-400-normal.woff2": FONT_TYPE,
     "fonts/chakra-petch-latin-500-normal.woff2": FONT_TYPE,
     "fonts/chakra-petch-latin-600-normal.woff2": FONT_TYPE,
