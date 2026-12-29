@@ -4,7 +4,8 @@ Posting adds a message and listing returns every message still in the
 inbox. The two DELETE routes take messages out: one message by
 identifier (pop), or all of them (clear). Every route requires the
 bearer token. A post may also email a reader who cannot poll the
-inbox (see ``app.services.doorbell``).
+inbox, and a listing tells that doorbell the inbox was fetched, which
+is what makes a ring processed (see ``app.services.doorbell``).
 
 Key components:
     - message_post: ``POST /messages``.
@@ -67,15 +68,22 @@ async def message_post(
     "/messages", response_model=list[Message],
     dependencies=[Depends(message_verify("messages:read"))],
 )
-async def message_list(store: MessageStore = Depends(message_store_get)) -> list[Message]:
+async def message_list(
+    store: MessageStore = Depends(message_store_get),
+    doorbell: Doorbell = Depends(doorbell_get),
+) -> list[Message]:
     """List messages in submission order.
 
     Args:
         store: Message store.
+        doorbell: Told the inbox was fetched, which retires the rings
+            sent before the fetch. The response does not wait for any
+            cleanup that schedules.
 
     Returns:
         Every stored message.
     """
+    doorbell.inbox_notice()
     return await store.message_list()
 
 
