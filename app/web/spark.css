@@ -906,6 +906,53 @@ button {
 .by-7 { --edge: var(--hue-7); }
 .by-self { --edge: var(--lit); }
 
+.file-chip {
+  font: inherit;
+  color: inherit;
+  background: var(--tint-4);
+  border: 0;
+  border-bottom: 1px dotted currentColor;
+  border-radius: 2px;
+  padding: 0 0.25em;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.file-chip:hover,
+.file-chip:focus-visible {
+  background: var(--tint-3);
+  border-bottom-style: solid;
+}
+
+.line-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.35rem 0 0.15rem;
+}
+
+.line-thumb {
+  height: 96px;
+  min-width: 96px;
+  padding: 0;
+  border: 1px solid var(--tint-4);
+  border-radius: 3px;
+  background: var(--tint-4);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.line-thumb[data-shown='failed'] {
+  display: none;
+}
+
+.line-thumb-picture {
+  display: block;
+  height: 100%;
+  width: auto;
+}
+
 .called {
   font-weight: 600;
 }

@@ -57,6 +57,10 @@ import {
     pills_choose,
     scope_checkManages,
     scope_checkReadsFiles,
+    LINE_THUMBS_MOST,
+    path_part,
+    paths_split,
+    THUMB_FETCH_BYTES,
     time_format,
     took_format,
     timer_describe,
@@ -106,6 +110,14 @@ const OWN_SCROLL_MS = 1200;
 const REST_MS = 140;
 /** RFC 8628, section 3.5: a device told to slow down adds five seconds to its interval. */
 const SLOW_DOWN_MS = 5000;
+/** How long a folder's listing is trusted when a line names a file in it. Agents save files as they speak. */
+const REFS_FRESH_MS = 20_000;
+/** How old a line may be for a file it names, and that is not there, to be looked for once more. */
+const REFS_RETRY_AGE_MS = 5 * 60_000;
+/** How long after a miss the file is looked for once more: an agent often names a file just before saving it. */
+const REFS_RETRY_MS = 30_000;
+/** The height, in pixels, a picture is drawn at to be shown small; twice the height it is shown at, for sharp screens. */
+const THUMB_PIXELS = 192;
 
 /**
  * The tokens this browser holds.
@@ -202,6 +214,8 @@ const state = {
     browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false },
     /** @type {Viewed | null} The file on show beside the tree. */
     viewing: null,
+    /** @type {Refs} What is known of the saved files that lines name. */
+    refs: { folders: new Map(), thumbs: new Map(), queue: Promise.resolve() },
     /** @type {string | null} The command whose result is open in the panel. */
     bay: 'who',
     /** @type {BayNote | null} What the panel says about the last thing asked of it. */
@@ -976,11 +990,207 @@ function row_make(line) {
         if (part.called !== '' && (part.called === self || Object.hasOwn(state.hues, part.called))) {
             text.append(element_make('span', `called hue-${hue_get(part.called)}`, part.text));
         } else {
-            text.append(part.text);
+            text.append(...refs_make(part.text));
         }
     }
     row.append(time, nick, text);
+    if (text.querySelector('.file-ref') !== null) {
+        void refs_settle(row, line.at, true);
+    }
     return row;
+}
+
+/**
+ * @typedef {object} Refs
+ * @property {Map<string, { at: number, files: Promise<Map<string, number>> }>} folders - Each folder asked about: when, and its files by name with their sizes.
+ * @property {Map<string, string>} thumbs - The address of each picture already drawn small, by path.
+ * @property {Promise<void>} queue - The pictures being fetched to be drawn small, one at a time.
+ */
+
+/**
+ * Make the nodes for a plain stretch of a line, marking whatever reads as the path of a saved file.
+ *
+ * A marked path looks like the text around it until `refs_settle` has found that the file is there.
+ *
+ * @param {string} text - The stretch as written.
+ * @returns {(string | HTMLElement)[]} Text, and a span for each path.
+ */
+function refs_make(text) {
+    if (!scope_checkReadsFiles(state.grant?.scope ?? '')) {
+        return [text];
+    }
+    return paths_split(text).map((part) => {
+        if (part.path === '') {
+            return part.text;
+        }
+        const ref = element_make('span', 'file-ref', part.text);
+        ref.dataset.path = part.path;
+        return ref;
+    });
+}
+
+/**
+ * Learn which files a folder holds, asking the server unless it was asked a moment ago.
+ *
+ * @param {string} folder - The folder, relative to the base; empty for the base.
+ * @returns {Promise<Map<string, number>>} The folder's files by name, each with its size in bytes. Empty if
+ *   there is no such folder or it could not be listed.
+ */
+function folder_learn(folder) {
+    const known = state.refs.folders.get(folder);
+    if (known !== undefined && Date.now() - known.at < REFS_FRESH_MS) {
+        return known.files;
+    }
+    const files = (async () => {
+        /** @type {Map<string, number>} */
+        const found = new Map();
+        try {
+            const listing = /** @type {Record<string, unknown>} */ (await api_call(filePath_encode(folder)));
+            for (const entry of entries_sort(listing.entries)) {
+                if (entry.kind !== 'dir' && typeof entry.name === 'string') {
+                    found.set(entry.name, typeof entry.bytes === 'number' ? entry.bytes : 0);
+                }
+            }
+        } catch {
+            // No such folder, no link, or a grant that has lapsed: the path stays text, and the poll says the rest.
+        }
+        return found;
+    })();
+    state.refs.folders.set(folder, { at: Date.now(), files });
+    return files;
+}
+
+/**
+ * Turn the paths a row names into ways to open the files, for those that are saved, and show its pictures small.
+ *
+ * A path whose file is not there stays as text. If the line is new, the file is looked for once more a little
+ * later, since an agent often names a file just before saving it.
+ *
+ * @param {HTMLElement} row - The row of a line.
+ * @param {number} at - When the line was said, in milliseconds.
+ * @param {boolean} again - Whether a miss may be looked for once more.
+ */
+async function refs_settle(row, at, again) {
+    const text = row.querySelector('.line-text');
+    let missed = false;
+    for (const ref of row.querySelectorAll('.file-ref')) {
+        const path = /** @type {HTMLElement} */ (ref).dataset.path ?? '';
+        const { folder, name } = path_part(path);
+        const bytes = (await folder_learn(folder)).get(name);
+        if (bytes === undefined) {
+            missed = true;
+            continue;
+        }
+        if (!ref.isConnected && row.isConnected) {
+            continue;
+        }
+        const wasAtFoot = row.isConnected && foot_checkIsAt();
+        const chip = element_make('button', 'file-chip', path);
+        chip.setAttribute('type', 'button');
+        chip.title = `Open ${path} (${bytes_format(bytes)})`;
+        chip.dataset.path = path;
+        chip.addEventListener('click', () => void path_open(path));
+        ref.replaceWith(chip);
+        if (text !== null && file_classify(path, bytes) === 'image' && bytes <= THUMB_FETCH_BYTES) {
+            thumb_add(/** @type {HTMLElement} */ (text), path);
+        }
+        if (wasAtFoot) {
+            const field = element_get('lines');
+            field.scrollTop = field.scrollHeight;
+        }
+    }
+    if (missed && again && Date.now() - at < REFS_RETRY_AGE_MS) {
+        window.setTimeout(() => {
+            if (row.isConnected) {
+                void refs_settle(row, at, false);
+            }
+        }, REFS_RETRY_MS);
+    }
+}
+
+/**
+ * Add a small picture under a line's text, fetched when the line comes into view.
+ *
+ * @param {HTMLElement} text - The line's text.
+ * @param {string} path - The picture, relative to the base.
+ */
+function thumb_add(text, path) {
+    let strip = text.querySelector('.line-thumbs');
+    if (strip === null) {
+        strip = element_make('span', 'line-thumbs');
+        text.append(strip);
+    }
+    if (strip.children.length >= LINE_THUMBS_MOST || strip.querySelector(`[data-path="${CSS.escape(path)}"]`) !== null) {
+        return;
+    }
+    const thumb = element_make('button', 'line-thumb');
+    thumb.setAttribute('type', 'button');
+    thumb.setAttribute('aria-label', `Open ${path}`);
+    thumb.title = path;
+    thumb.dataset.path = path;
+    thumb.addEventListener('click', () => void path_open(path));
+    strip.append(thumb);
+    THUMB_WATCH.observe(thumb);
+}
+
+/** Watches for the small pictures that come into view, so that a picture nobody scrolls to is never fetched. */
+const THUMB_WATCH = new IntersectionObserver((sightings) => {
+    for (const sighting of sightings) {
+        if (sighting.isIntersecting) {
+            THUMB_WATCH.unobserve(sighting.target);
+            thumb_fill(/** @type {HTMLElement} */ (sighting.target));
+        }
+    }
+}, { rootMargin: '200px' });
+
+/**
+ * Fetch a picture, draw it small, and put it in its place under a line.
+ *
+ * The picture as saved is let go once the small one is drawn: a plate is megabytes, and a room names dozens.
+ * Pictures are fetched one at a time, so a long history does not tie up the link.
+ *
+ * @param {HTMLElement} thumb - The place under the line, which carries the picture's path.
+ */
+function thumb_fill(thumb) {
+    const path = thumb.dataset.path ?? '';
+    const show = (/** @type {string} */ url) => {
+        const picture = /** @type {HTMLImageElement} */ (element_make('img', 'line-thumb-picture'));
+        picture.alt = '';
+        picture.src = url;
+        thumb.replaceChildren(picture);
+        thumb.dataset.shown = 'true';
+    };
+    const held = state.refs.thumbs.get(path);
+    if (held !== undefined) {
+        show(held);
+        return;
+    }
+    state.refs.queue = state.refs.queue.then(async () => {
+        const again = state.refs.thumbs.get(path);
+        if (again !== undefined) {
+            show(again);
+            return;
+        }
+        try {
+            const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
+            const whole = await createImageBitmap(await response.blob());
+            const width = Math.max(1, Math.round((whole.width * THUMB_PIXELS) / whole.height));
+            const canvas = /** @type {HTMLCanvasElement} */ (element_make('canvas', ''));
+            canvas.width = width;
+            canvas.height = THUMB_PIXELS;
+            canvas.getContext('2d')?.drawImage(whole, 0, 0, width, THUMB_PIXELS);
+            whole.close();
+            const small = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+            if (small instanceof Blob) {
+                const url = URL.createObjectURL(small);
+                state.refs.thumbs.set(path, url);
+                show(url);
+            }
+        } catch {
+            // The path still opens the file; only the small picture is missing.
+            thumb.dataset.shown = 'failed';
+        }
+    });
 }
 
 /**
@@ -2895,6 +3105,10 @@ function signOut_do(reason) {
     state.linkLost = false;
     browser_close();
     state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false };
+    for (const url of state.refs.thumbs.values()) {
+        URL.revokeObjectURL(url);
+    }
+    state.refs = { folders: new Map(), thumbs: new Map(), queue: Promise.resolve() };
     element_get('lines').replaceChildren();
     join_show(reason);
 }

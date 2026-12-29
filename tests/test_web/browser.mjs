@@ -496,6 +496,22 @@ try {
     report.reloadRefreshesTheTree = true;
     await js(`${pillNamed('#deckPills', '/files')}.click()`);
 
+    // A line that names saved files: each that is there becomes a way to open it, and a picture is shown small.
+    const roomNow = await js(`document.getElementById('title').textContent`);
+    await admin(`/rooms/${roomNow}/messages`, { author: 'muse', content: '[spark] new plate at plates/plate-1.png, notes in harbor/notes.adoc; not plates/missing.png nor https://elsewhere.example/plates/plate-1.png.' });
+    await until('the room on show for the chips', `document.getElementById('roomMain').dataset.viewing !== 'true'`);
+    await until('the paths that are saved offered as chips', `document.querySelectorAll('.line .file-chip').length === 2`);
+    await until('the picture shown small', `document.querySelector('.line .line-thumb[data-shown="true"] img') !== null`);
+    report.fileChips = await texts('.line .file-chip');
+    report.fileThumbs = await js(`[...document.querySelectorAll('.line .line-thumb')].map((each) => each.dataset.path + ':' + (each.querySelector('img')?.src.startsWith('blob:') ?? false))`);
+    report.chipLineReadsAsWritten = await js(`[...document.querySelectorAll('.line-text')].at(-1).textContent`);
+    report.missingStaysText = await js(`[...document.querySelectorAll('.line .file-ref')].map((each) => each.dataset.path)`);
+    await js(`document.querySelector('.line .file-chip[data-path="plates/plate-1.png"]').click()`);
+    await until('the picture opened from its chip', `document.querySelector('#viewer .viewer-image') !== null && document.getElementById('roomMain').dataset.viewing === 'true'`);
+    report.chipOpened = await js(`document.querySelector('#viewer .tree-row[aria-current="true"]')?.dataset.path ?? null`);
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    await until('the room again after the chip', `document.getElementById('roomMain').dataset.viewing !== 'true'`);
+
     // A user's page, at an address that names the user: its own grant, its own room, and nothing of the owner's.
     await send('Page.navigate', { url: `${origin}/spark/reza` });
     await until('the page of a user', `document.getElementById('joinName')?.value === 'reza' && !document.getElementById('viewJoin').hidden`);

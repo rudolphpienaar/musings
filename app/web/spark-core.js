@@ -11,6 +11,7 @@
  * - line_parse: turn a message from the server into a line of the room.
  * - mention_checkHas: whether a line calls on a participant.
  * - mentions_split: a line's text, split at the names it calls out.
+ * - paths_split: split a line's text at the paths of saved files it names.
  * - hue_assign: a color for a speaker that no other speaker holds.
  * - nickWidth_derive: how wide the column of names must be for the names on show.
  * - names_listRecent: who has spoken lately, and when.
@@ -907,6 +908,72 @@ export function mentions_split(text) {
         parts.push({ text: text.slice(from), called: '' });
     }
     return parts;
+}
+
+/** How many pictures at most are shown small under one line. */
+export const LINE_THUMBS_MOST = 3;
+
+/** The largest picture that is fetched to be shown small under a line, in bytes. */
+export const THUMB_FETCH_BYTES = 16 * 1024 * 1024;
+
+/**
+ * A stretch of a line's text: either plain, or what reads as the path of a saved file.
+ *
+ * @typedef {object} PathPart
+ * @property {string} text - The stretch, exactly as written.
+ * @property {string} path - The path it reads as, relative to the base; empty for plain text.
+ */
+
+/**
+ * Split text at whatever reads as the path of a saved file, so each can be offered as a way to open it.
+ *
+ * A path here has at least one folder and ends in a name with an ending, as `plates/harbor/a.png` does.
+ * That is how agents write the files they save, and it leaves a bare word with a full stop alone. A path
+ * inside an address of the web, or one rooted at `/` or `~`, is not a saved file and stays text. Whether
+ * such a file exists is for the caller to find out.
+ *
+ * @param {string} text - The text as written.
+ * @returns {PathPart[]} The stretches in order; joined, their text is the text given. Empty for empty text.
+ *
+ * @example
+ * ```js
+ * paths_split('See plates/a.png.'); // [{text:'See ',path:''},{text:'plates/a.png',path:'plates/a.png'},{text:'.',path:''}]
+ * ```
+ */
+export function paths_split(text) {
+    /** @type {PathPart[]} */
+    const parts = [];
+    let from = 0;
+    const pattern = /(^|[^A-Za-z0-9._\/~:@-])((?:[A-Za-z0-9][A-Za-z0-9._-]*\/)+[A-Za-z0-9][A-Za-z0-9._-]*\.[A-Za-z0-9]{1,8})(?![A-Za-z0-9\/])/g;
+    for (const match of text.matchAll(pattern)) {
+        const path = match[2] ?? '';
+        const start = match.index + (match[1] ?? '').length;
+        if (start > from) {
+            parts.push({ text: text.slice(from, start), path: '' });
+        }
+        from = start + path.length;
+        parts.push({ text: path, path });
+    }
+    if (from < text.length) {
+        parts.push({ text: text.slice(from), path: '' });
+    }
+    return parts;
+}
+
+/**
+ * Split a saved file's path into the folder it is in and its name there.
+ *
+ * @param {string} path - The path, relative to the base.
+ * @returns {{ folder: string, name: string }} The folder, empty for the base itself, and the name.
+ *
+ * @example
+ * ```js
+ * path_part('plates/harbor/a.png'); // { folder: 'plates/harbor', name: 'a.png' }
+ * ```
+ */
+export function path_part(path) {
+    const cut = path.lastIndexOf('/');
+    return cut < 0 ? { folder: '', name: path } : { folder: path.slice(0, cut), name: path.slice(cut + 1) };
 }
 
 /**
