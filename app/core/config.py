@@ -70,6 +70,25 @@ class SmtpConfig:
     password: str | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True)
+class ImapConfig:
+    """What it takes to clear older doorbell rings from a mailbox.
+
+    Attributes:
+        host: IMAP server, spoken over SSL.
+        user: Login name for the mailbox the rings land in.
+        password: Login password; left out of the printed form.
+        port: IMAP over SSL port.
+        mailbox: Mailbox the rings land in.
+    """
+
+    host: str
+    user: str
+    password: str | None = field(default=None, repr=False)
+    port: int = 993
+    mailbox: str = "INBOX"
+
+
 @dataclass
 class TlsServerConfig:
     """Files the server hands to uvicorn to terminate TLS.
@@ -167,6 +186,12 @@ class MusingsSettings(BaseSettings):
         smtpPort: 465 for TLS from the start, otherwise a STARTTLS port.
         smtpUser: SMTP login name.
         smtpPassword: SMTP login password.
+        doorbellImapHost: IMAP server holding a mailbox the rings land
+            in; unset leaves the rings where they land.
+        doorbellImapPort: IMAP over SSL port.
+        doorbellImapUser: Login name for that mailbox.
+        doorbellImapPassword: Login password for that mailbox.
+        doorbellImapMailbox: Mailbox the rings land in.
     """
 
     model_config = SettingsConfigDict(
@@ -295,6 +320,19 @@ class MusingsSettings(BaseSettings):
     smtpPassword: SecretStr | None = Field(
         default=None, validation_alias="MUSINGS_SMTP_PASSWORD"
     )
+    doorbellImapHost: str | None = Field(
+        default=None, validation_alias="MUSINGS_DOORBELL_IMAP_HOST"
+    )
+    doorbellImapPort: int = Field(default=993, validation_alias="MUSINGS_DOORBELL_IMAP_PORT")
+    doorbellImapUser: str | None = Field(
+        default=None, validation_alias="MUSINGS_DOORBELL_IMAP_USER"
+    )
+    doorbellImapPassword: SecretStr | None = Field(
+        default=None, validation_alias="MUSINGS_DOORBELL_IMAP_PASSWORD"
+    )
+    doorbellImapMailbox: str = Field(
+        default="INBOX", validation_alias="MUSINGS_DOORBELL_IMAP_MAILBOX"
+    )
 
     def doorbellSmtp_config(self) -> SmtpConfig | None:
         """Assemble and check the doorbell's mail settings.
@@ -336,6 +374,36 @@ class MusingsSettings(BaseSettings):
             port=self.smtpPort,
             user=self.smtpUser or None,
             password=password,
+        )
+
+    def doorbellImap_config(self) -> ImapConfig | None:
+        """Assemble and check the settings for clearing older rings.
+
+        Returns:
+            The IMAP settings, or None when no IMAP server is set, in
+            which case the rings are left where they land.
+
+        Raises:
+            DoorbellConfigError: When an IMAP server is set without a
+                login name or a password: half a cleanup would fail on
+                every ring and only fill the log.
+        """
+        if not self.doorbellImapHost:
+            return None
+        password: str | None = (
+            self.doorbellImapPassword.get_secret_value() if self.doorbellImapPassword else None
+        )
+        if not self.doorbellImapUser or not password:
+            raise DoorbellConfigError(
+                "MUSINGS_DOORBELL_IMAP_HOST is set, so MUSINGS_DOORBELL_IMAP_USER "
+                "and MUSINGS_DOORBELL_IMAP_PASSWORD must be set too."
+            )
+        return ImapConfig(
+            host=self.doorbellImapHost,
+            user=self.doorbellImapUser,
+            password=password,
+            port=self.doorbellImapPort,
+            mailbox=self.doorbellImapMailbox or "INBOX",
         )
 
     def scheme_get(self) -> str:

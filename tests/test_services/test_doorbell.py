@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import imaplib
 import re
 import smtplib
 import ssl
@@ -11,9 +12,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.core.config import DoorbellConfigError, MusingsSettings, SmtpConfig
+from app.core.config import DoorbellConfigError, ImapConfig, MusingsSettings, SmtpConfig
 from app.models.message import Message
-from app.services.doorbell import RING_TEXT, Doorbell, SmtpMailer, doorbell_get, subject_build
+from app.services.doorbell import (
+    RING_TEXT,
+    Doorbell,
+    ImapRingCleaner,
+    SmtpMailer,
+    doorbell_get,
+    subject_build,
+    subject_time_parse,
+)
 
 
 def message_make(content: str, author: str = "rudolph") -> Message:
@@ -288,11 +297,268 @@ def test_the_subject_carries_the_time_in_utc_and_nothing_of_the_message() -> Non
     assert email["Subject"] == SUBJECT_SHAPE
 
 
+def test_the_stamp_in_a_subject_reads_back_as_its_moment() -> None:
+    """The cleaner dates a ring by the stamp the ring itself carries."""
+    rungAt = datetime(2026, 12, 27, 16, 23, 1, tzinfo=timezone.utc)
+    assert subject_time_parse(subject_build(rungAt)) == rungAt
+    assert subject_time_parse("Re: check /messages [2026-12-27 16:23:01Z]") is None
+    assert subject_time_parse("check /messages") is None
+    assert subject_time_parse("Your receipt for December") is None
+
+
+class FakeImap:
+    """Stand-in for ``imaplib.IMAP4_SSL`` holding a small mailbox."""
+
+    calls: list[tuple] = []
+    mailbox: dict[bytes, str] = {}
+    folders: list[bytes] = []
+
+    def __init__(self, host: str, port: int, **kwargs: object) -> None:
+        context = kwargs["ssl_context"]
+        self.calls.append(("connect", host, port, context.verify_mode, context.check_hostname))
+
+    def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+        self.calls.append(("login", user, password))
+        return "OK", [b"logged in"]
+
+    def list(self) -> tuple[str, list[bytes]]:
+        return "OK", list(self.folders)
+
+    def select(self, mailbox: str = "INBOX", readonly: bool = False) -> tuple[str, list[bytes]]:
+        self.calls.append(("select", mailbox))
+        return "OK", [str(len(self.mailbox)).encode()]
+
+    def search(self, charset: object, *criteria: str) -> tuple[str, list[bytes]]:
+        self.calls.append(("search", criteria))
+        return "OK", [b" ".join(self.mailbox)]
+
+    def fetch(self, numbers: str, query: str) -> tuple[str, list]:
+        self.calls.append(("fetch", numbers))
+        data: list = []
+        for number in numbers.encode().split(b","):
+            header = f"Subject: {self.mailbox[number]}\r\n".encode()
+            opening = b"%s (BODY[HEADER.FIELDS (SUBJECT)] {%d}" % (number, len(header))
+            data += [(opening, header), b")"]
+        return "OK", data
+
+    def copy(self, numbers: str, mailbox: str) -> tuple[str, list[bytes]]:
+        self.calls.append(("copy", numbers, mailbox))
+        return "OK", [b"copied"]
+
+    def store(self, numbers: str, flags: str, value: str) -> tuple[str, list[bytes]]:
+        self.calls.append(("store", numbers, flags, value))
+        return "OK", [b"stored"]
+
+    def expunge(self) -> tuple[str, list[bytes]]:
+        self.calls.append(("expunge",))
+        return "OK", []
+
+    def logout(self) -> tuple[str, list[bytes]]:
+        self.calls.append(("logout",))
+        return "BYE", [b"bye"]
+
+
+GMAIL_FOLDERS: list[bytes] = [
+    b'(\\HasNoChildren) "/" "INBOX"',
+    b'(\\HasChildren \\Noselect) "/" "[Gmail]"',
+    b'(\\All \\HasNoChildren) "/" "[Gmail]/All Mail"',
+    b'(\\HasNoChildren \\Trash) "/" "[Gmail]/Trash"',
+]
+
+
+def cleaner_make() -> ImapRingCleaner:
+    """Build the cleaner the tests drive against the fake mailbox."""
+    return ImapRingCleaner(ImapConfig("imap.example.org", "reader@example.org", "app-password"))
+
+
+def fakeImap_fill(monkeypatch, mailbox: dict[bytes, str], folders: list[bytes]) -> None:
+    """Put a mailbox behind ``imaplib.IMAP4_SSL`` for one test."""
+    FakeImap.calls = []
+    FakeImap.mailbox = mailbox
+    FakeImap.folders = folders
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+
+
+def test_cleaner_keeps_the_newest_ring_and_trashes_the_older_ones(monkeypatch) -> None:
+    """Only rings go, the newest stays wherever it sits, and other mail is left alone."""
+    fakeImap_fill(
+        monkeypatch,
+        {
+            b"1": "check /messages [2026-12-27 16:20:01Z]",
+            b"2": "check /messages [2026-12-27 16:30:01Z]",
+            b"3": "check /messages [2026-12-27 16:23:01Z]",
+            b"4": "Your receipt for December",
+            b"5": "Re: check /messages [2026-12-27 16:40:01Z]",
+        },
+        GMAIL_FOLDERS,
+    )
+    assert cleaner_make().ringsOlder_delete() == 2
+    assert FakeImap.calls[0] == ("connect", "imap.example.org", 993, ssl.CERT_REQUIRED, True)
+    assert ("login", "reader@example.org", "app-password") in FakeImap.calls
+    assert ("select", "INBOX") in FakeImap.calls
+    assert ("copy", "1,3", '"[Gmail]/Trash"') in FakeImap.calls
+    assert ("store", "1,3", "+FLAGS", "\\Deleted") in FakeImap.calls
+    assert FakeImap.calls.index(("copy", "1,3", '"[Gmail]/Trash"')) < FakeImap.calls.index(
+        ("store", "1,3", "+FLAGS", "\\Deleted")
+    )
+    assert ("expunge",) in FakeImap.calls
+    assert FakeImap.calls[-1] == ("logout",)
+
+
+def test_cleaner_on_a_server_without_a_trash_mailbox_deletes_in_place(monkeypatch) -> None:
+    """No mailbox marked as trash means a plain delete and no copy."""
+    fakeImap_fill(
+        monkeypatch,
+        {
+            b"1": "check /messages [2026-12-27 16:20:01Z]",
+            b"2": "check /messages [2026-12-27 16:30:01Z]",
+        },
+        [b'(\\HasNoChildren) "." "INBOX"'],
+    )
+    assert cleaner_make().ringsOlder_delete() == 1
+    assert not [call for call in FakeImap.calls if call[0] == "copy"]
+    assert ("store", "1", "+FLAGS", "\\Deleted") in FakeImap.calls
+
+
+@pytest.mark.parametrize(
+    "mailbox",
+    [
+        {},
+        {b"1": "check /messages [2026-12-27 16:30:01Z]"},
+        {b"1": "check /messages [2026-12-27 16:30:01Z]", b"2": "Lunch on Friday?"},
+    ],
+)
+def test_cleaner_never_deletes_the_only_ring(monkeypatch, mailbox: dict[bytes, str]) -> None:
+    """One ring or none: nothing is copied, marked or expunged."""
+    fakeImap_fill(monkeypatch, mailbox, GMAIL_FOLDERS)
+    assert cleaner_make().ringsOlder_delete() == 0
+    assert not [call for call in FakeImap.calls if call[0] in ("copy", "store", "expunge")]
+    assert FakeImap.calls[-1] == ("logout",)
+
+
+def test_cleaner_reads_a_large_mailbox_in_batches(monkeypatch) -> None:
+    """Hundreds of rings cost a few commands, not one per ring, and one ring is left."""
+    mailbox = {
+        str(n).encode(): f"check /messages [2026-12-27 {n // 60:02d}:{n % 60:02d}:00Z]"
+        for n in range(1, 451)
+    }
+    fakeImap_fill(monkeypatch, mailbox, GMAIL_FOLDERS)
+    assert cleaner_make().ringsOlder_delete() == 449
+    assert len([call for call in FakeImap.calls if call[0] == "fetch"]) == 3
+    stored = ",".join(call[1] for call in FakeImap.calls if call[0] == "store").split(",")
+    assert len(stored) == 449 and "450" not in stored
+
+
+def test_each_ring_sent_is_followed_by_one_cleanup() -> None:
+    """A ring clears the older ones; a ring that fails to send clears nothing."""
+    cleaned: list[int] = []
+    sent: list[int] = []
+
+    def send() -> None:
+        sent.append(1)
+        if len(sent) == 2:
+            raise OSError("smtp down")
+
+    async def scenario() -> None:
+        doorbell = Doorbell(send=send, clean=lambda: cleaned.append(1) or 3, intervalSeconds=0.05)
+        for _ in range(3):
+            doorbell.message_notice(message_make("one"))
+            await asyncio.sleep(0.2)
+
+    asyncio.run(scenario())
+    assert len(sent) == 3
+    assert len(cleaned) == 2
+
+
+def test_without_a_cleaner_a_ring_is_only_sent() -> None:
+    """With no cleaner configured the doorbell behaves exactly as before."""
+    sent: list[int] = []
+
+    async def scenario() -> None:
+        doorbell = Doorbell(send=lambda: sent.append(1), intervalSeconds=0.05)
+        doorbell.message_notice(message_make("one"))
+        await asyncio.sleep(0.2)
+
+    asyncio.run(scenario())
+    assert sent == [1]
+
+
+def test_a_failed_cleanup_is_logged_and_the_post_still_stands(
+    test_client, auth_headers, caplog
+) -> None:
+    """A mailbox that refuses the cleanup costs a log line, not the service."""
+
+    def clean() -> int:
+        raise OSError("no route to imap server")
+
+    doorbell = Doorbell(send=lambda: None, clean=clean, intervalSeconds=0.05)
+    test_client.app.dependency_overrides[doorbell_get] = lambda: doorbell
+
+    posted = test_client.post("/api/v1/messages", json={"content": "hello"}, headers=auth_headers)
+    assert posted.status_code == 201
+    for _ in range(100):
+        if "rings not cleared" in caplog.text:
+            break
+        test_client.get("/api/v1/messages", headers=auth_headers)
+    assert "no route to imap server" in caplog.text
+    again = test_client.post(
+        "/api/v1/messages", json={"content": "still here"}, headers=auth_headers
+    )
+    assert again.status_code == 201
+
+
+def test_reading_the_inbox_is_not_what_clears_a_ring(test_client, auth_headers) -> None:
+    """Reads never reach the mailbox: only a ring that was sent schedules a cleanup."""
+    cleaned: list[int] = []
+    doorbell = Doorbell(
+        send=lambda: None, clean=lambda: cleaned.append(1) or 0, intervalSeconds=0.05
+    )
+    test_client.app.dependency_overrides[doorbell_get] = lambda: doorbell
+
+    for _ in range(20):
+        assert test_client.get("/api/v1/messages", headers=auth_headers).status_code == 200
+    assert cleaned == []
+
+
+def test_imap_cleaner_is_off_without_a_host(monkeypatch) -> None:
+    """No IMAP server, no cleaner; processed rings are left where they land."""
+    monkeypatch.delenv("MUSINGS_DOORBELL_IMAP_HOST", raising=False)
+    assert settings_make(monkeypatch).doorbellImap_config() is None
+
+
+def test_imap_settings_must_be_complete(monkeypatch) -> None:
+    """An IMAP server without a login is a mistake, said out loud."""
+    monkeypatch.delenv("MUSINGS_DOORBELL_IMAP_PASSWORD", raising=False)
+    settings = settings_make(
+        monkeypatch,
+        MUSINGS_DOORBELL_IMAP_HOST="imap.example.org",
+        MUSINGS_DOORBELL_IMAP_USER="bell@example.org",
+    )
+    with pytest.raises(DoorbellConfigError, match="MUSINGS_DOORBELL_IMAP_PASSWORD"):
+        settings.doorbellImap_config()
+
+
+def test_imap_config_hides_its_password(monkeypatch) -> None:
+    """The IMAP settings build with defaults, and neither print shows the password."""
+    settings = settings_make(
+        monkeypatch,
+        MUSINGS_DOORBELL_IMAP_HOST="imap.example.org",
+        MUSINGS_DOORBELL_IMAP_USER="bell@example.org",
+        MUSINGS_DOORBELL_IMAP_PASSWORD="hunter2-secret",
+    )
+    config = settings.doorbellImap_config()
+    assert config is not None
+    assert config.password == "hunter2-secret"
+    assert config.port == 993 and config.mailbox == "INBOX"
+    assert "hunter2-secret" not in repr(config)
+
+
 def test_the_suite_cannot_ring_a_live_doorbell(monkeypatch) -> None:
     """Whatever a developer's .env says, an application started by a test sends no mail."""
     from fastapi.testclient import TestClient
 
     from app.main import app_create
+
     settings = MusingsSettings()
     assert not settings.doorbellTo and not settings.smtpHost and not settings.smtpUser
 
