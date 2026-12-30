@@ -1199,16 +1199,45 @@ button {
 }
 
 .foot {
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
   padding-top: 10px;
+}
+
+/* The server's status: readouts as in the head, coloured text and never a filled shape. */
+.foot-status {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  min-width: 0;
+  font-size: 0.86rem;
+}
+
+.foot-status[hidden] {
+  display: none;
 }
 
 .foot-actions {
   display: flex;
+  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px 12px;
+  margin-left: auto;
+}
+
+/* A question takes the whole foot; the status steps aside while it is asked. */
+.foot:has(.foot-actions[data-asking='true']) .foot-status {
+  display: none;
+}
+
+.foot-actions[data-asking='true'] {
+  flex: 1 1 100%;
 }
 
 /* A question stands in the frame, in the hollow form of the cut, edged in

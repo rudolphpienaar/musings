@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 os.environ["MUSINGS_TOKEN"] = "test-token-123"
@@ -251,10 +252,13 @@ class LiveServer:
         url: Base URL including ``/api/v1``.
         rushStore: The server's rendezvous store, for shortening its
             windows and for looking at its records.
+        app: The application being served, for a test that gives it a
+            service of its own in place of the fixture's.
     """
 
     url: str
     rushStore: RushStore
+    app: FastAPI
 
     def client(self, timeout: float | httpx.Timeout = 30.0) -> httpx.Client:
         """Build an authenticated client for this server.
@@ -508,7 +512,7 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
         assert time.monotonic() < deadline, "the live server did not start"
         time.sleep(0.02)
     try:
-        yield LiveServer(url=f"http://127.0.0.1:{port}/api/v1", rushStore=rushStore)
+        yield LiveServer(url=f"http://127.0.0.1:{port}/api/v1", rushStore=rushStore, app=app)
     finally:
         server.should_exit = True
         thread.join(10.0)

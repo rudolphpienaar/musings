@@ -402,6 +402,46 @@ def fetchSubject_get(fetched: list[object]) -> str:
     return match.group(1).strip() if match is not None else ""
 
 
+@dataclass(frozen=True)
+class RingOutcome:
+    """How the last attempt to send a ring went.
+
+    Attributes:
+        at: When the attempt ended.
+        failure: The kind of error that stopped it, as a class name; None
+            when the ring was sent. Only the name is kept: the text of a
+            mail server's error may quote the account it refused.
+
+    Example:
+        >>> RingOutcome(at=datetime(2026, 12, 30, tzinfo=timezone.utc)).failure is None
+        True
+    """
+
+    at: datetime
+    failure: str | None = None
+
+
+@dataclass(frozen=True)
+class ClearOutcome:
+    """How the last attempt to clear older rings from the mailbox went.
+
+    Attributes:
+        at: When the attempt ended.
+        deleted: How many rings it took out; 0 when it failed or found
+            nothing older than the newest.
+        failure: The kind of error that stopped it, as a class name; None
+            when the mailbox was read and cleared.
+
+    Example:
+        >>> ClearOutcome(at=datetime(2026, 12, 30, tzinfo=timezone.utc), deleted=189).deleted
+        189
+    """
+
+    at: datetime
+    deleted: int = 0
+    failure: str | None = None
+
+
 @dataclass
 class Doorbell:
     """Ring the readers when a message is posted.
@@ -419,6 +459,12 @@ class Doorbell:
             ``@name`` matches. Not used when every message rings.
         ringAll: Ring for every message, whoever wrote it.
         intervalSeconds: Least time between the starts of two rings.
+        rung: How the last ring went; None before the first since the
+            server started.
+        cleared: How the last clearing of older rings went; None before
+            the first since the server started.
+        clearedTotal: How many older rings have been taken out of the
+            mailbox since the server started.
     """
 
     send: Callable[[], None] | None = None
@@ -430,6 +476,9 @@ class Doorbell:
     lastRing: float | None = field(default=None, init=False)
     isWaiting: bool = field(default=False, init=False)
     tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
+    rung: RingOutcome | None = field(default=None, init=False)
+    cleared: ClearOutcome | None = field(default=None, init=False)
+    clearedTotal: int = field(default=0, init=False)
 
     def message_rings(self, message: Message) -> bool:
         """Report whether a message is one to ring for.
@@ -498,8 +547,10 @@ class Doorbell:
                 await asyncio.to_thread(self.send)
             except Exception as error:  # a ring must never disturb the service
                 LOGGER.warning("doorbell: email not sent: %s: %s", type(error).__name__, error)
+                self.rung = RingOutcome(at=_now_get(), failure=type(error).__qualname__)
                 return
             LOGGER.info("doorbell: email sent")
+            self.rung = RingOutcome(at=_now_get())
             await self.ringsOlder_clear()
 
     async def ringsOlder_clear(self) -> None:
@@ -515,9 +566,21 @@ class Doorbell:
             deleted: int = await asyncio.to_thread(self.clean)
         except Exception as error:  # a cleanup must never disturb the service
             LOGGER.warning("doorbell: rings not cleared: %s: %s", type(error).__name__, error)
+            self.cleared = ClearOutcome(at=_now_get(), failure=type(error).__qualname__)
             return
+        self.cleared = ClearOutcome(at=_now_get(), deleted=deleted)
+        self.clearedTotal += deleted
         if deleted:
             LOGGER.info("doorbell: cleared %d older ring(s)", deleted)
+
+
+def _now_get() -> datetime:
+    """Give the time an outcome is recorded at.
+
+    Returns:
+        The present moment, in UTC.
+    """
+    return datetime.now(timezone.utc)
 
 
 def doorbell_build() -> Doorbell:

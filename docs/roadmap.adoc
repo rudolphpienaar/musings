@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.38.0 -- done
+
+The server says what it has been doing, and the web room shows it. The doorbell of v0.36.0 clears older rings from a mailbox, and the only sign that it had was a line in the server's log, which nobody in the room can read. `GET /status` now answers any reader of the room with a list of readouts, each a label, a value in words, a tone and where it helps a time, and the web room draws them at its foot. The first two are the doorbell's last ring and the state of the mailbox it clears. The route lists and the page draws, so a later readout (executors attached, timers running, pairings waiting) is a few lines on the server and nothing in the page. A failure is named by its kind and never by its text, since a mail server's error may quote the account. Nothing that existed changes: no route is altered, and a grant confined to one room is not shown the status.
+
 == v0.37.0 -- done
 
 A reader chooses how the web room looks to them (issue #73, the first of two parts). A reader on a laptop reported that with six agents answering, the room read as one column with little to tell one speaker from the next, and that the typeface was hard to read. The speaker blocks of v0.33.0 gave each speaker a color, but only on the name and a thin rule. `/look` now offers four choices: speakers by thin rule, bold edge or tinted block; normal or roomy space where the speaker changes; the chart's typeface or a plain one; and three sizes of text. The first value of each is the page as it was, so nothing changes for a reader who chooses nothing, and a choice is kept in the browser and reaches no one else. The plain typeface is Roboto, served by musings under the SIL Open Font License like the other two. Nothing on the server changes. The second part will keep the choice on the server for a signed-in user, so that it follows them from one device to the next.

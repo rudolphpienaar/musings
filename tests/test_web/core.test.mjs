@@ -440,3 +440,38 @@ test('a kept look keeps each choice still offered and nothing else', () => {
     );
 });
 
+
+import { status_format, status_parse } from '../../app/web/spark-core.js';
+
+test('status_parse keeps what the server lists and drops what cannot be drawn', () => {
+    const answer = {
+        items: [
+            { key: 'doorbell', label: 'doorbell', value: 'rang', tone: 'good', at: '2026-12-30T22:04:07Z' },
+            { key: 'mailbox', label: 'mailbox', value: 'not cleared (IMAP4.error)', tone: 'bad', at: null },
+            { key: 'later', label: 'executors', value: '2 attached', tone: 'glowing' },
+            { key: 'nameless', value: 'no label' },
+            { label: 'empty', value: '' },
+            'not an item',
+            null,
+        ],
+    };
+    assert.deepEqual(status_parse(answer), [
+        { key: 'doorbell', label: 'doorbell', value: 'rang', tone: 'good', at: Date.parse('2026-12-30T22:04:07Z') },
+        { key: 'mailbox', label: 'mailbox', value: 'not cleared (IMAP4.error)', tone: 'bad', at: null },
+        { key: 'later', label: 'executors', value: '2 attached', tone: 'plain', at: null },
+    ]);
+});
+
+test('status_parse reads anything that is not a status as none', () => {
+    for (const answer of [null, undefined, 'off', 7, [], {}, { items: 'many' }, { items: null }]) {
+        assert.deepEqual(status_parse(answer), []);
+    }
+    assert.equal(status_parse({ items: [{ label: 'doorbell', value: 'rang', at: 'yesterday-ish' }] })[0].at, null);
+});
+
+test('status_format adds the age of an event and leaves a standing fact alone', () => {
+    const rang = { key: 'doorbell', label: 'doorbell', value: 'rang', tone: /** @type {const} */ ('good'), at: 1_000_000 };
+    assert.equal(status_format(rang, 1_000_000 + 20_000), 'rang just now');
+    assert.equal(status_format(rang, 1_000_000 + 3 * 60_000), 'rang 3 min ago');
+    assert.equal(status_format({ ...rang, value: 'off', at: null }, 5_000_000), 'off');
+});

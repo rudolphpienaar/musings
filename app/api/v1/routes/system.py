@@ -1,4 +1,8 @@
-"""System routes: public health and version, EOT termination, and the stream probe.
+"""System routes: public health and version, status, EOT termination, and the stream probe.
+
+The status is what the server reports about its own background work,
+such as the doorbell's last ring. It is for whoever may read the room,
+and a grant confined to one user's room is not shown it.
 
 The probe answers one question about the path between a client and this
 server: does it deliver a streamed body as the body is produced, or hold
@@ -17,7 +21,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from fastapi.responses import StreamingResponse
 
 from app import __version__
-from app.core.security import token_verify
+from app.core.security import message_verify, token_verify
+from app.models.status import StatusResponse
 from app.models.system import (
     EotRequest,
     EotResponse,
@@ -28,7 +33,9 @@ from app.models.system import (
     ProbeUpload,
 )
 from app.services import termination
+from app.services.doorbell import Doorbell, doorbell_get
 from app.services.file_store import FileStore, file_store_get
+from app.services.status import statusItems_build
 
 router = APIRouter()
 
@@ -67,6 +74,33 @@ async def version_get(request: Request) -> VersionResponse:
     """
     revision: str | None = getattr(request.app.state, "revision", None)
     return VersionResponse(version=__version__, revision=revision)
+
+
+@router.get(
+    "/status",
+    response_model=StatusResponse,
+    dependencies=[Depends(message_verify("messages:read"))],
+)
+async def status_get(doorbell: Doorbell = Depends(doorbell_get)) -> StatusResponse:
+    """Report what the server has been doing in the background, as short readouts.
+
+    Open to the service token and to any paired reader of the room. It
+    carries no address, no password and no text of any message. A grant
+    confined to one user's room is answered 404, as for every route
+    outside its home.
+
+    Args:
+        doorbell: The doorbell, for its last ring and last clearing.
+
+    Returns:
+        The readouts, in the order they are to be shown.
+
+    Example:
+        >>> import asyncio
+        >>> asyncio.run(status_get(Doorbell())).items[0].value
+        'off'
+    """
+    return StatusResponse(items=statusItems_build(doorbell))
 
 
 @router.post("/eot", response_model=EotResponse)
