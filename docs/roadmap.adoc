@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.37.0 -- done
+
+A reader chooses how the web room looks to them (issue #73, the first of two parts). A reader on a laptop reported that with six agents answering, the room read as one column with little to tell one speaker from the next, and that the typeface was hard to read. The speaker blocks of v0.33.0 gave each speaker a color, but only on the name and a thin rule. `/look` now offers four choices: speakers by thin rule, bold edge or tinted block; normal or roomy space where the speaker changes; the chart's typeface or a plain one; and three sizes of text. The first value of each is the page as it was, so nothing changes for a reader who chooses nothing, and a choice is kept in the browser and reaches no one else. The plain typeface is Roboto, served by musings under the SIL Open Font License like the other two. Nothing on the server changes. The second part will keep the choice on the server for a signed-in user, so that it follows them from one device to the next.
+
 == v0.36.0 -- done
 
 The doorbell keeps a mailbox down to one ring. Every message rang an email, and nothing ever took the emails away: on 2026-12-29 one mailbox held about 800 of them (issue #70). With `MUSINGS_DOORBELL_IMAP_HOST`, `MUSINGS_DOORBELL_IMAP_USER` and `MUSINGS_DOORBELL_IMAP_PASSWORD` set, the server now logs in to that mailbox after each ring it sends and deletes every older ring, leaving the newest. The first proposal deleted a ring once the inbox had been fetched after it; with clients reading the rooms all day that would have removed each ring within a minute or two, before a reader that looks at its mail hourly could find it, so the rule kept is the simpler one that needs no notion of who has read what. On a server that names a trash mailbox the older rings are moved there, since a plain delete on Gmail only archives. Without the settings nothing changes.

@@ -546,6 +546,7 @@ export const COMMANDS = [
     { name: 'topic', argument: 'TEXT | off', manages: false, files: false, pill: true, help: 'say what this room is for, at its head and to all who read it; a manager sets and clears it' },
     { name: 'timer', argument: '300 [TEXT] | off', manages: false, files: false, pill: true, help: 'say TEXT, or speak of the topic, whenever this room has been quiet that long; a manager sets and stops it' },
     { name: 'files', argument: 'PATH', manages: false, files: true, pill: true, help: 'browse the files agents have saved on the server, and open one' },
+    { name: 'look', argument: '', manages: false, files: false, pill: true, help: 'choose how the room looks to you: speakers, spacing, typeface and size' },
     { name: 'help', argument: '', manages: false, files: false, pill: true, help: 'list these commands' },
     { name: 'quit', argument: '', manages: false, files: false, pill: false, help: 'sign this browser out' },
 ];
@@ -592,7 +593,7 @@ export function command_parse(text) {
  *
  * @example
  * ```js
- * pills_choose(false).map((each) => each.name); // ['who', 'rooms', 'room', 'timer', 'help']
+ * pills_choose(false).map((each) => each.name); // ['who', 'rooms', 'room', 'topic', 'timer', 'look', 'help']
  * ```
  */
 export function pills_choose(manages, files = false) {
@@ -1149,4 +1150,93 @@ export function nickWidth_derive(names) {
         width = Math.max(width, [...name].length);
     }
     return width;
+}
+
+/**
+ * How the room looks to one reader. Each field holds one of the values `LOOK_CHOICES` lists for it.
+ *
+ * @typedef {object} Look
+ * @property {string} speakers - How one speaker is told from the next: `rule`, `edge` or `block`.
+ * @property {string} space - The gap where the speaker changes: `normal` or `roomy`.
+ * @property {string} face - The typeface of what is read: `chart` or `plain`.
+ * @property {string} size - The size of the text: `normal`, `large` or `larger`.
+ */
+
+/**
+ * One thing about the look that a reader may choose.
+ *
+ * @typedef {object} LookChoice
+ * @property {keyof Look} key - The field of `Look` it sets.
+ * @property {string} label - What it is called on the page.
+ * @property {readonly { value: string, label: string }[]} options - The values it takes, the first being the page as it has always been.
+ */
+
+/**
+ * Everything about the look that a reader may choose, in the order it is offered. The first option of each is the
+ * default, so a reader who has chosen nothing sees the page as it has always been. This table is the one source
+ * for what is offered, what is accepted from storage and what the style sheet is told.
+ *
+ * @type {readonly LookChoice[]}
+ */
+export const LOOK_CHOICES = [
+    {
+        key: 'speakers',
+        label: 'speakers',
+        options: [
+            { value: 'rule', label: 'thin rule' },
+            { value: 'edge', label: 'bold edge' },
+            { value: 'block', label: 'tinted block' },
+        ],
+    },
+    {
+        key: 'space',
+        label: 'space between speakers',
+        options: [
+            { value: 'normal', label: 'normal' },
+            { value: 'roomy', label: 'roomy' },
+        ],
+    },
+    {
+        key: 'face',
+        label: 'typeface',
+        options: [
+            { value: 'chart', label: 'chart' },
+            { value: 'plain', label: 'plain' },
+        ],
+    },
+    {
+        key: 'size',
+        label: 'text size',
+        options: [
+            { value: 'normal', label: 'normal' },
+            { value: 'large', label: 'large' },
+            { value: 'larger', label: 'larger' },
+        ],
+    },
+];
+
+/**
+ * Read a look from whatever was kept, keeping each choice that is still offered and the default for the rest.
+ *
+ * What a browser kept is not trusted: it may be from an older page, edited by hand, or not a look at all.
+ *
+ * @param {unknown} kept - What was read from storage.
+ * @returns {Look} A whole look, every field one of its offered values.
+ *
+ * @example
+ * ```js
+ * look_parse(null); // { speakers: 'rule', space: 'normal', face: 'chart', size: 'normal' }
+ * look_parse({ speakers: 'block', size: 'huge' }); // { speakers: 'block', space: 'normal', face: 'chart', size: 'normal' }
+ * ```
+ */
+export function look_parse(kept) {
+    const given = /** @type {Record<string, unknown>} */ (typeof kept === 'object' && kept !== null ? kept : {});
+    /** @type {Record<string, string>} */
+    const look = {};
+    for (const choice of LOOK_CHOICES) {
+        const value = given[choice.key];
+        const offered = choice.options.some((option) => option.value === value);
+        look[choice.key] = offered ? /** @type {string} */ (value) : (choice.options[0]?.value ?? '');
+    }
+    return /** @type {Look} */ (/** @type {unknown} */ (look));
 }

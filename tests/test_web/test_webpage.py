@@ -65,8 +65,8 @@ def test_nothing_but_the_listed_files_is_served(test_client: TestClient) -> None
 
 
 def test_the_fonts_are_shipped_with_their_licences() -> None:
-    """Both families are under the SIL Open Font License, which must travel with them."""
-    for family in ("chakra-petch", "jetbrains-mono"):
+    """Every family is under the SIL Open Font License, which must travel with it."""
+    for family in ("chakra-petch", "jetbrains-mono", "roboto"):
         text = (WEB_DIR / "fonts" / f"LICENSE-OFL-{family}.txt").read_text()
         assert "SIL OPEN FONT LICENSE" in text.upper()
 

@@ -151,12 +151,12 @@ test('a line that starts with a slash is a command, and any other is a line to s
 });
 
 test('the commands offered as controls are those this grant may use', () => {
-    assert.deepEqual(pills_choose(false).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'help']);
+    assert.deepEqual(pills_choose(false).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'look', 'help']);
     assert.deepEqual(
         pills_choose(true).map((each) => each.name),
-        ['who', 'rooms', 'room', 'save', 'history', 'clear', 'topic', 'timer', 'help'],
+        ['who', 'rooms', 'room', 'save', 'history', 'clear', 'topic', 'timer', 'look', 'help'],
     );
-    assert.deepEqual(pills_choose(false, true).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'files', 'help']);
+    assert.deepEqual(pills_choose(false, true).map((each) => each.name), ['who', 'rooms', 'room', 'topic', 'timer', 'files', 'look', 'help']);
     assert.equal(new Set(COMMANDS.map((each) => each.name)).size, COMMANDS.length);
 });
 
@@ -415,3 +415,28 @@ test('a text too long for one line is split where a reader would pause, into mar
     assert.equal(parts_join(parts).replaceAll('\n\n', ' '), long);
     assert.throws(() => parts_split('anything', 20), RangeError);
 });
+
+import { LOOK_CHOICES, look_parse } from '../../app/web/spark-core.js';
+
+test('a look that was never chosen is the page as it has always been', () => {
+    const plain = { speakers: 'rule', space: 'normal', face: 'chart', size: 'normal' };
+    for (const kept of [null, undefined, 'block', 7, [], {}]) {
+        assert.deepEqual(look_parse(kept), plain);
+    }
+    assert.deepEqual(Object.keys(plain), LOOK_CHOICES.map((choice) => choice.key));
+    for (const choice of LOOK_CHOICES) {
+        assert.equal(plain[choice.key], choice.options[0].value, `${choice.key} defaults to its first option`);
+    }
+});
+
+test('a kept look keeps each choice still offered and nothing else', () => {
+    assert.deepEqual(
+        look_parse({ speakers: 'block', space: 'roomy', face: 'plain', size: 'larger' }),
+        { speakers: 'block', space: 'roomy', face: 'plain', size: 'larger' },
+    );
+    assert.deepEqual(
+        look_parse({ speakers: 'neon', space: 3, face: 'plain', size: 'huge', extra: 'x', __proto__: { speakers: 'block' } }),
+        { speakers: 'rule', space: 'normal', face: 'plain', size: 'normal' },
+    );
+});
+

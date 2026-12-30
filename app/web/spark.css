@@ -54,6 +54,25 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Roboto';
+  src: url('./fonts/roboto-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Roboto';
+  src: url('./fonts/roboto-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Roboto';
+  src: url('./fonts/roboto-latin-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
 :root {
   --ground: #000;
   --ink: #b9e6f7;
@@ -123,9 +142,15 @@ body {
   color: var(--ink);
 }
 
+/* The reader's text size scales the root, which every rem follows, and the
+ * body, which is set in pixels. */
+html {
+  font-size: calc(100% * var(--look-scale, 1));
+}
+
 body {
   font-family: var(--face-data);
-  font-size: 15px;
+  font-size: calc(15px * var(--look-scale, 1));
   line-height: 1.45;
   -webkit-text-size-adjust: 100%;
 }
@@ -896,6 +921,57 @@ button {
   outline-offset: -1px;
 }
 
+/* THE LOOK. What follows is the reader's own choice, made under /look and
+ * kept in the browser. The page as it has always been is every choice at its
+ * first value, so a reader who chooses nothing sees no change. A tinted block
+ * is a wash of the speaker's own hue and not a filled shape: it cannot be
+ * pressed, and what is said on it keeps the ink's full strength. */
+:root[data-look-speakers='edge'] .line-text {
+  padding-left: 1.6ch;
+  box-shadow: inset 7px 0 0 var(--edge, var(--rule));
+}
+
+:root[data-look-speakers='block'] .line {
+  background-color: color-mix(in srgb, var(--edge, var(--rule)) 15%, transparent);
+}
+
+:root[data-look-speakers='block'] .line-text {
+  padding-right: 1ch;
+  box-shadow: inset 5px 0 0 var(--edge, var(--rule));
+  color: var(--lit);
+}
+
+:root[data-look-speakers='block'] .line[data-run='leads'] {
+  padding-top: 5px;
+}
+
+:root[data-look-space='roomy'] .line[data-run='leads'] {
+  margin-top: 30px;
+}
+
+:root[data-look-face='plain'] {
+  --face-data: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+:root[data-look-face='plain'] .line-text {
+  line-height: 1.5;
+}
+
+:root[data-look-size='large'] {
+  --look-scale: 1.15;
+}
+
+:root[data-look-size='larger'] {
+  --look-scale: 1.3;
+}
+
+.look-choice .pill[aria-pressed='true'] {
+  background-color: var(--ground);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--action);
+  color: var(--action);
+}
+
 .by-0 { --edge: var(--hue-0); }
 .by-1 { --edge: var(--hue-1); }
 .by-2 { --edge: var(--hue-2); }
@@ -1243,7 +1319,7 @@ button {
   }
 
   body {
-    font-size: 14px;
+    font-size: calc(14px * var(--look-scale, 1));
   }
 
   .frame {

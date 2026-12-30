@@ -56,8 +56,12 @@ ASSETS: dict[str, str] = {
     "fonts/chakra-petch-latin-700-normal.woff2": FONT_TYPE,
     "fonts/jetbrains-mono-latin-400-normal.woff2": FONT_TYPE,
     "fonts/jetbrains-mono-latin-500-normal.woff2": FONT_TYPE,
+    "fonts/roboto-latin-400-normal.woff2": FONT_TYPE,
+    "fonts/roboto-latin-500-normal.woff2": FONT_TYPE,
+    "fonts/roboto-latin-700-normal.woff2": FONT_TYPE,
     "fonts/LICENSE-OFL-chakra-petch.txt": TEXT_TYPE,
     "fonts/LICENSE-OFL-jetbrains-mono.txt": TEXT_TYPE,
+    "fonts/LICENSE-OFL-roboto.txt": TEXT_TYPE,
 }
 # The page holds a grant in the browser, so it may load and talk to nothing
 # but this server, may not be framed, and may not run script from markup.
