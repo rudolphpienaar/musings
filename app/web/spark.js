@@ -14,6 +14,7 @@
  * - feed_poll: fetch what is new in any room, on a timer that backs off when the server is away.
  * - room_show, lines_append: draw a room and what arrives in it.
  * - line_say: post a line, showing it as under way until the server has it.
+ * - status_fetch, status_draw: the server's own status, as readouts at the foot of the page.
  * - look_apply, look_build: the reader's own choice of how the room looks, kept in this browser.
  * - page_start: decide what to show when the page loads.
  *
@@ -46,6 +47,8 @@ import {
     lines_merge,
     hue_assign,
     look_parse,
+    status_format,
+    status_parse,
     mention_checkHas,
     mentions_split,
     names_listRecent,
@@ -110,6 +113,7 @@ const POLL_MAX_MS = 15_000;
 const ROOMS_EVERY_MS = 10_000;
 /** How often the server is asked which version it runs, so a restart on a new release shows. */
 const VERSION_EVERY_MS = 300_000;
+const STATUS_EVERY_MS = 30_000;
 const FEED_LIMIT = 500;
 /** How near the foot of the field counts as reading the newest line, in pixels. */
 const FOOT_SLACK_PX = 24;
@@ -207,6 +211,9 @@ const state = {
     pollDelay: POLL_MS,
     roomsAt: 0,
     versionAt: 0,
+    statusAt: 0,
+    /** @type {import('./spark-core.js').StatusItem[]} The server's status, as last heard. */
+    status: [],
     /** @type {number | undefined} */ pollTimer: undefined,
     /** @type {number | undefined} */ pairTimer: undefined,
     /** Whether a question about the pairing is on its way, and when the last one was put. */
@@ -861,6 +868,10 @@ async function feed_poll() {
         }
         if (Date.now() - state.versionAt >= VERSION_EVERY_MS) {
             void server_draw();
+        }
+        // A user's own page signs in with a grant held to one room, which the server does not show its status.
+        if (HOME === '' && Date.now() - state.statusAt >= STATUS_EVERY_MS) {
+            void status_fetch();
         }
         state.linkLost = false;
         state.pollDelay = document.hidden ? POLL_HIDDEN_MS : POLL_MS;
@@ -3166,6 +3177,54 @@ async function timerCommand_run(argument, manages) {
 }
 
 /**
+ * Ask the server for its status and draw it at the foot of the page.
+ *
+ * A server that refuses, as it does a grant confined to one room, or one too old to know the route, leaves the
+ * foot without readouts. A server that cannot be reached leaves the last ones standing; the link readout says so.
+ */
+async function status_fetch() {
+    state.statusAt = Date.now();
+    try {
+        state.status = status_parse(await api_call('/status'));
+    } catch (error) {
+        if (error instanceof ServerRefusal) {
+            state.status = [];
+        }
+    }
+    status_draw();
+}
+
+/**
+ * Draw the server's status as readouts, each with the age of what it reports.
+ *
+ * The readouts are made again only when their number changes, so a tick that moves an age rewrites text and nothing else.
+ */
+function status_draw() {
+    const bar = element_get('footStatus');
+    bar.hidden = state.status.length === 0;
+    if (bar.children.length !== state.status.length) {
+        bar.replaceChildren(
+            ...state.status.map(() => {
+                const readout = element_make('span', 'readout');
+                readout.append(element_make('span', 'readout-label chrome'), element_make('span', 'readout-value'));
+                return readout;
+            }),
+        );
+    }
+    const now = Date.now();
+    state.status.forEach((item, index) => {
+        const readout = /** @type {HTMLElement} */ (bar.children[index]);
+        const [label, value] = readout.children;
+        readout.dataset.tone = item.tone;
+        readout.dataset.key = item.key;
+        if (label !== undefined && value !== undefined) {
+            label.textContent = item.label;
+            value.textContent = status_format(item, now);
+        }
+    });
+}
+
+/**
  * Draw the row of actions under the input: who is here on a narrow page, and signing out.
  */
 function foot_draw() {
@@ -3216,6 +3275,9 @@ function signOut_do(reason) {
     state.pending = [];
     state.loaded = false;
     state.linkLost = false;
+    state.status = [];
+    state.statusAt = 0;
+    status_draw();
     browser_close();
     state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false };
     for (const url of state.refs.thumbs.values()) {
@@ -3260,6 +3322,7 @@ function clocks_tick() {
     if (state.grant !== null && state.loaded) {
         who_draw();
     }
+    status_draw();
     link_draw();
 }
 

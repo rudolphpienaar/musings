@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import settings_get
+from app.services.doorbell import Doorbell, doorbell_get
 from client.spark import Room, parts_split
 from tests.conftest import TEST_TOKEN, LiveServer
 
@@ -64,6 +66,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     if node is None or browser is None:
         pytest.skip("needs node and a Chromium-family browser")
     monkeypatch.setattr(settings_get(), "pairingEnabled", True)
+    cleared = itertools.chain([3], itertools.repeat(0))
+    doorbell = Doorbell(send=lambda: None, clean=lambda: next(cleared), intervalSeconds=0.0)
+    live_server.app.dependency_overrides[doorbell_get] = lambda: doorbell
     admin = live_server.client()
     assert admin.post("/rooms", json={"name": "sketches"}).status_code == 201
     Room(admin, "muse").line_say("said before the browser joined")
@@ -108,6 +113,12 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["firstLines"] == ["said before the browser joined"]
     assert report["seats"] == ["main", "sketches"] and report["currentSeat"] == "main"
     assert report["whoami"] == "rudolph"
+    assert [readout[:3] for readout in report["status"]] == [
+        ["doorbell", "rang just now", "good"],
+        ["mailbox", "3 older rings cleared, last checked just now", "good"],
+    ], "what the server did in the background is at the foot of the page"
+    assert {readout[3] for readout in report["status"]} == {"rgb(127, 217, 247)"}
+    assert report["statusBesideSignOut"] is True
     assert report["unreadAtFirst"] == [], "what was there before the first visit is not unread"
     assert report["sendPillWhenEmpty"] == 0 and report["sendPillWhenTyped"] == 1
     assert report["inputAfterSend"] == ""
@@ -183,6 +194,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["overflow"] == {"1280": 0, "1024": 0, "882": 0, "412": 0}
     assert report["phoneSeatShowsNumber"] is True
     assert report["signOutAsks"] is True
+    assert report["statusWhileAsked"] == "none", "the question has the foot to itself"
     assert report["grantKept"] is None and report["nameRemembered"] == "rudolph"
 
     assert report["mayAtFirst"] == ["manage rooms:false", "browse files:false"]
@@ -242,6 +254,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     )
     assert report["userApprovedPlain"] == 400, "a page that asked to be confined is not let in unconfined"
     assert report["userSeats"] == ["reza"] and report["userSeesLines"] == ["hello from reza"]
+    assert report["userStatus"] == [True, 0], "a user held to one room is not shown the server's status"
     assert set(report["userTree"]) == {"for-reza.txt"}, "her folder is the top, and holds only what is hers"
     assert report["userStyled"] == report["ownerStyled"], "the user's page found its style sheet"
     assert "main" in report["ownerSeatsAfter"] and "reza" in report["ownerSeatsAfter"]

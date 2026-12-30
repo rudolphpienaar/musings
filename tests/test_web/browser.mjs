@@ -173,6 +173,13 @@ try {
     report.ownerStyled = await js(`getComputedStyle(document.body).backgroundColor`);
     report.currentSeat = await js(`document.querySelector('.seat[aria-current="page"] .seat-name').textContent`);
     report.whoami = await js(`document.getElementById('whoami').textContent`);
+    await until('the status of the server at the foot', `document.querySelectorAll('#footStatus .readout').length === 2`);
+    report.status = await js(`[...document.querySelectorAll('#footStatus .readout')].map((readout) => [readout.children[0].textContent, readout.children[1].textContent, readout.dataset.tone, getComputedStyle(readout.children[1]).color])`);
+    report.statusBesideSignOut = await js(`(() => {
+        const bar = document.getElementById('footStatus').getBoundingClientRect();
+        const actions = document.getElementById('footActions').getBoundingClientRect();
+        return bar.right <= actions.left && bar.top < actions.bottom && actions.top < bar.bottom;
+    })()`);
     report.unreadAtFirst = await texts('.seat-count');
     report.sendPillWhenEmpty = await js(`document.querySelectorAll('#sayActions .pill').length`);
 
@@ -336,6 +343,7 @@ try {
 
     await js(`[...document.querySelectorAll('#footActions .pill')].at(-1).click()`);
     report.signOutAsks = await js(`document.querySelector('#footActions .question-text') !== null`);
+    report.statusWhileAsked = await js(`getComputedStyle(document.getElementById('footStatus')).display`);
     await click('#footActions .pill[data-role="act"]');
     await until('the sign-in view after signing out', `!document.getElementById('viewJoin').hidden`);
     report.grantKept = await js(`localStorage.getItem('musings.spark.grant')`);
@@ -590,6 +598,7 @@ try {
     await enter();
     await until('the line of the user confirmed', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'hello from reza')`);
     report.userSeesLines = await texts('.line-text');
+    report.userStatus = await js(`[document.getElementById('footStatus').hidden, document.querySelectorAll('#footStatus .readout').length]`);
     await fetch(`${API}/rooms/reza/files/for-reza.txt`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'X-Musings-Agent': 'muse' }, body: 'made for reza' });
     await js(`${pillNamed('#deckPills', '/files')}.click()`);
     await until('the folder of the user', `[...document.querySelectorAll('.tree-name')].some((each) => each.textContent === 'for-reza.txt')`);

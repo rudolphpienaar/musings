@@ -18,6 +18,7 @@
  * - answers_derive: who has answered the reader's last line, how fast, and who is still awaited.
  * - alive_derive: what a thing under way shows: breathing or stale, and its clock.
  * - lines_merge: add lines from the server to those already held.
+ * - status_parse, status_format: the server's own status, as readouts to draw.
  * - window_take: the newest lines to draw, and how many are held back.
  * - markup_classify, target_resolve: whether a text file is a document to lay out, and which saved file an
  *   address in it means.
@@ -1239,4 +1240,71 @@ export function look_parse(kept) {
         look[choice.key] = offered ? /** @type {string} */ (value) : (choice.options[0]?.value ?? '');
     }
     return /** @type {Look} */ (/** @type {unknown} */ (look));
+}
+
+/**
+ * @typedef {object} StatusItem
+ * @property {string} key - A stable name for the readout.
+ * @property {string} label - What the readout is about, as shown.
+ * @property {string} value - What is so, in a few words.
+ * @property {'plain' | 'good' | 'bad'} tone - Whether the thing works, failed, or is not to be judged.
+ * @property {number | null} at - When what the value says happened, in milliseconds; null when it is not an event.
+ */
+
+/** The tones a readout of the server's status may carry. */
+const STATUS_TONES = ['plain', 'good', 'bad'];
+
+/**
+ * Read the server's status from the answer of `GET /status`.
+ *
+ * The page draws whatever readouts the server lists, so a server that reports more shows more with no change here.
+ * An item without a label or a value is dropped, an unknown tone is drawn plain, and a time that cannot be read is no time.
+ *
+ * @param {unknown} answer - The parsed body of the answer.
+ * @returns {StatusItem[]} The readouts in the server's order; empty when the answer holds none.
+ *
+ * @example
+ * ```js
+ * status_parse({ items: [{ key: 'doorbell', label: 'doorbell', value: 'off', tone: 'plain', at: null }] });
+ * // [{ key: 'doorbell', label: 'doorbell', value: 'off', tone: 'plain', at: null }]
+ * ```
+ */
+export function status_parse(answer) {
+    const items = typeof answer === 'object' && answer !== null ? /** @type {Record<string, unknown>} */ (answer).items : null;
+    if (!Array.isArray(items)) {
+        return [];
+    }
+    /** @type {StatusItem[]} */
+    const readouts = [];
+    for (const item of items) {
+        const { key, label, value, tone, at } = /** @type {Record<string, unknown>} */ (typeof item === 'object' && item !== null ? item : {});
+        if (typeof label !== 'string' || typeof value !== 'string' || label === '' || value === '') {
+            continue;
+        }
+        const moment = typeof at === 'string' ? Date.parse(at) : Number.NaN;
+        readouts.push({
+            key: typeof key === 'string' ? key : label,
+            label,
+            value,
+            tone: /** @type {StatusItem['tone']} */ (STATUS_TONES.includes(/** @type {string} */ (tone)) ? tone : 'plain'),
+            at: Number.isNaN(moment) ? null : moment,
+        });
+    }
+    return readouts;
+}
+
+/**
+ * Say a readout's value as it stands now, with the age of what it reports.
+ *
+ * @param {StatusItem} item - The readout.
+ * @param {number} now - The present time, in milliseconds.
+ * @returns {string} The value alone, or the value and how long ago it happened.
+ *
+ * @example
+ * ```js
+ * status_format({ key: 'doorbell', label: 'doorbell', value: 'rang', tone: 'good', at: 0 }, 180_000); // 'rang 3 min ago'
+ * ```
+ */
+export function status_format(item, now) {
+    return item.at === null ? item.value : `${item.value} ${age_format(now - item.at)}`;
 }

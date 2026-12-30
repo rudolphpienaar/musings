@@ -829,6 +829,11 @@ A session is a command with a terminal: output streams to the submitter, and key
 |===
 |Method |Path |Guard |Purpose
 
+|GET
+|`/status`
+|token or grant (`messages:read`)
+|Report what the server has been doing in the background, as `{"items": [...]}`. Each item is a readout: `key`, a stable name; `label` and `value`, what it is about and what is so, in words; `tone`, one of `plain`, `good` or `bad`; and `at`, the moment the value speaks of, or `null` when it is not an event. A client draws whatever is listed, so a server that reports more needs no new client. The first readouts are the doorbell's: `doorbell`, its last ring, and `mailbox`, how many older rings have been cleared and when the mailbox was last gone through. A failure is named by the kind of error alone, never by its text, and no readout carries an address, a password or anything from a message. What is reported is kept in memory and starts again when the server does. A grant confined to one user's room is answered 404.
+
 |POST
 |`/eot`
 |token
