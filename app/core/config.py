@@ -72,7 +72,7 @@ class SmtpConfig:
 
 @dataclass(frozen=True)
 class ImapConfig:
-    """What it takes to clear processed doorbell rings from a mailbox.
+    """What it takes to clear older doorbell rings from a mailbox.
 
     Attributes:
         host: IMAP server, spoken over SSL.
@@ -187,7 +187,7 @@ class MusingsSettings(BaseSettings):
         smtpUser: SMTP login name.
         smtpPassword: SMTP login password.
         doorbellImapHost: IMAP server holding a mailbox the rings land
-            in; unset leaves processed rings where they land.
+            in; unset leaves the rings where they land.
         doorbellImapPort: IMAP over SSL port.
         doorbellImapUser: Login name for that mailbox.
         doorbellImapPassword: Login password for that mailbox.
@@ -377,16 +377,16 @@ class MusingsSettings(BaseSettings):
         )
 
     def doorbellImap_config(self) -> ImapConfig | None:
-        """Assemble and check the settings for clearing processed rings.
+        """Assemble and check the settings for clearing older rings.
 
         Returns:
             The IMAP settings, or None when no IMAP server is set, in
-            which case processed rings are left where they land.
+            which case the rings are left where they land.
 
         Raises:
             DoorbellConfigError: When an IMAP server is set without a
                 login name or a password: half a cleanup would fail on
-                every fetch and only fill the log.
+                every ring and only fill the log.
         """
         if not self.doorbellImapHost:
             return None

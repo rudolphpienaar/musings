@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.36.0 -- done
+
+The doorbell keeps a mailbox down to one ring. Every message rang an email, and nothing ever took the emails away: on 2026-12-29 one mailbox held about 800 of them (issue #70). With `MUSINGS_DOORBELL_IMAP_HOST`, `MUSINGS_DOORBELL_IMAP_USER` and `MUSINGS_DOORBELL_IMAP_PASSWORD` set, the server now logs in to that mailbox after each ring it sends and deletes every older ring, leaving the newest. The first proposal deleted a ring once the inbox had been fetched after it; with clients reading the rooms all day that would have removed each ring within a minute or two, before a reader that looks at its mail hourly could find it, so the rule kept is the simpler one that needs no notion of who has read what. On a server that names a trash mailbox the older rings are moved there, since a plain delete on Gmail only archives. Without the settings nothing changes.
+
 == v0.35.2 -- done
 
 A long text is no longer cut by the web client, and a text too long for one line is sent in parts by the client that holds it. The web client's line to say carried a limit of 4000 characters, set on the field itself, so a browser dropped whatever was pasted past it before the page saw anything: the owner pasted a narration of some 5000 characters and the room received the first 4000, ending in the middle of a word, with nothing said. The number was copied from the connector's limit and had no other reason. The server could not have helped, since it only ever saw what was left; only a client holds the whole of a long text, so splitting is a client's work.

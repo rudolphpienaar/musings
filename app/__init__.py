@@ -1,3 +1,3 @@
 """Musings: a mortal FastAPI service for file injection and command execution."""
 
-__version__ = "0.35.2"
+__version__ = "0.36.0"

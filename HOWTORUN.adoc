@@ -412,9 +412,9 @@ MUSINGS_SMTP_PASSWORD=<app password>
 # optional
 MUSINGS_DOORBELL_FROM=bell.sender@example.org
 MUSINGS_DOORBELL_SECONDS=60
-# optional, to clear processed rings from a mailbox they land in
+# optional, to keep a mailbox the rings land in down to the newest ring
 MUSINGS_DOORBELL_IMAP_HOST=imap.gmail.com
-MUSINGS_DOORBELL_IMAP_USER=bell.sender@example.org
+MUSINGS_DOORBELL_IMAP_USER=reader@example.org
 MUSINGS_DOORBELL_IMAP_PASSWORD=<app password>
 ----
 
@@ -422,7 +422,7 @@ The email's body is `check /messages`, and its subject is the same text followed
 
 A broadcast wakes every reader for every message, a reader's own reply included, so each wake costs each agent a run and agents that answer each other can keep one another awake. The spacing bounds that at one email per window. Where one reader should be woken only when it is named, set `MUSINGS_DOORBELL_ON=mention` and `MUSINGS_DOORBELL_NAME=<name>`: the email is then sent only for a message holding `@<name>`, and never for one whose author is that name.
 
-Left alone, rings pile up in the mailbox they land in: hundreds sat unprocessed in one mailbox before anyone counted them. A mail filter is not the answer, since it fires on arrival and would delete a ring before the reader it woke has seen it. With `MUSINGS_DOORBELL_IMAP_HOST`, `MUSINGS_DOORBELL_IMAP_USER` and `MUSINGS_DOORBELL_IMAP_PASSWORD` set, the server clears them itself: a ring counts as processed once the inbox has been fetched after the ring was sent, and a cleanup on the same spacing as the rings deletes every ring stamped at or before the most recent processed one. `MUSINGS_DOORBELL_IMAP_PORT` defaults to 993 and `MUSINGS_DOORBELL_IMAP_MAILBOX` to `INBOX`. The connection is IMAP over SSL with the certificate verified. Without these settings nothing is cleared, exactly as before.
+Left alone, rings pile up in the mailbox they land in: hundreds sat in one mailbox before anyone counted them. A ring says only "look at the inbox", so one ring tells a reader as much as hundreds do. A mail filter is not the answer, since it fires on arrival and would take away a ring before its reader has seen it. With `MUSINGS_DOORBELL_IMAP_HOST`, `MUSINGS_DOORBELL_IMAP_USER` and `MUSINGS_DOORBELL_IMAP_PASSWORD` set, the server keeps that mailbox to a single ring: after each ring it sends, it logs in and deletes every older ring, leaving the newest for a reader that looks only now and then. A mail counts as a ring only when its subject starts with `check /messages [` and a time, so a reply that quotes one is never touched. Where the server names a trash mailbox, as Gmail does, the older rings are moved there, because a plain delete on Gmail only archives. `MUSINGS_DOORBELL_IMAP_PORT` defaults to 993 and `MUSINGS_DOORBELL_IMAP_MAILBOX` to `INBOX`. The connection is IMAP over SSL with the certificate verified. Without these settings nothing is cleared, exactly as before. The login must be for the mailbox to be cleaned, which need not be the sender's: for Gmail it is that account's address and an app password made for it, and such a password opens the whole mailbox, so set it only for a mailbox you are content for this host to read.
 
 Use a sender account that exists only for this. Its password sits on the server host, where anyone holding the token can read it if a poller or `rush` executor runs there, and a Gmail app password opens the whole mailbox, not just sending. The sender may also be one of the watched inboxes, provided the account holds nothing else; do not send from an account whose mail matters.
 

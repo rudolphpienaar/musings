@@ -18,19 +18,20 @@ arrives inside that window is not dropped: one ring is sent when the
 window closes, however many messages arrived in it. Only one email is
 being sent at any moment.
 
-A ring is *processed* once the inbox has been fetched after the ring
-was sent: the reader the ring woke has seen what it announced. When
-IMAP settings name a mailbox the rings land in, processed rings are
-deleted from it, on the same spacing discipline as the rings
-themselves. A mail filter cannot do this: it fires on arrival, before
-the reader has seen anything. Without IMAP settings the rings are
-left where they land, exactly as before.
+A ring says nothing but "look at the inbox", so one ring tells a
+reader as much as a thousand. When IMAP settings name a mailbox the
+rings land in, each ring that is sent is followed by a cleanup that
+deletes every older ring from it and leaves the newest. A reader that
+looks at the mailbox only now and then still finds a ring; the mailbox
+never holds more than one. A mail filter cannot do this: it fires on
+arrival and would take away the ring a reader has yet to see. Without
+IMAP settings the rings are left where they land, exactly as before.
 
 Key components:
     - Doorbell: decides whether a message rings, spaces the rings, and
-      retires the processed ones.
+      has the older ones cleared.
     - SmtpMailer: sends the fixed email over verified TLS.
-    - ImapRingCleaner: deletes processed rings over IMAP over SSL.
+    - ImapRingCleaner: keeps only the newest ring, over IMAP over SSL.
     - doorbell_get: FastAPI dependency returning the shared doorbell.
 
 Typical usage:
@@ -67,6 +68,10 @@ RING_TEXT: str = "check /messages"
 SMTP_IMPLICIT_TLS_PORT: int = 465
 SMTP_TIMEOUT_SECONDS: float = 15.0
 IMAP_TIMEOUT_SECONDS: float = 15.0
+IMAP_BATCH_SIZE: int = 200
+TRASH_LINE_PATTERN: re.Pattern[str] = re.compile(
+    r'^\((?=[^)]*\\Trash\b)[^)]*\) (?:"[^"]*"|NIL) (.+)$'
+)
 RING_STAMP_PATTERN: re.Pattern[str] = re.compile(
     r"^check /messages \[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)\]"
 )
@@ -129,9 +134,7 @@ def subject_time_parse(subject: str) -> datetime | None:
     match: re.Match[str] | None = RING_STAMP_PATTERN.match(subject)
     if match is None:
         return None
-    return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%SZ").replace(
-        tzinfo=timezone.utc
-    )
+    return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -200,15 +203,33 @@ class SmtpMailer:
 
 
 @dataclass(frozen=True)
+class RingFound:
+    """One ring found in the mailbox.
+
+    Attributes:
+        number: The mail's number in the selected mailbox.
+        rungAt: The moment stamped in its subject.
+    """
+
+    number: bytes
+    rungAt: datetime
+
+
+@dataclass(frozen=True)
 class ImapRingCleaner:
-    """Delete processed rings from the mailbox they landed in.
+    """Keep only the newest ring in the mailbox the rings land in.
+
+    A ring says nothing but "look at the inbox", so one ring tells a
+    reader as much as a thousand. The newest is always left in place:
+    a reader that looks at the mailbox once an hour still finds it.
 
     The connection is IMAP over SSL with the server certificate
-    verified, and the login travels only inside it. A message counts
-    as a ring by its subject: the stamp ``subject_build`` put there
-    says it is one and when it rang, and only rings stamped at or
-    before the processed moment are deleted, so a ring whose reader
-    has not fetched the inbox yet is never taken away early.
+    verified, and the login travels only inside it. A mail counts as a
+    ring by its subject alone: the stamp ``subject_build`` put at its
+    start says it is one and when it rang. Where the server names a
+    trash mailbox (Gmail does), the older rings are moved there, since
+    a plain delete on such a server only takes the mail out of the
+    inbox and keeps it in the archive.
 
     Attributes:
         config: Which mailbox, and how to log in to it.
@@ -216,15 +237,12 @@ class ImapRingCleaner:
 
     config: ImapConfig
 
-    def rings_delete(self, processedThrough: datetime) -> int:
-        """Delete every ring rung at or before a moment. Blocks.
-
-        Args:
-            processedThrough: The moment the latest processed ring was
-                sent; rings stamped later are left alone.
+    def ringsOlder_delete(self) -> int:
+        """Delete every ring but the newest. Blocks.
 
         Returns:
-            How many rings were deleted.
+            How many rings were deleted; 0 when the mailbox holds one
+            ring or none.
 
         Raises:
             OSError: The server is unreachable, or TLS fails.
@@ -240,51 +258,116 @@ class ImapRingCleaner:
         )
         try:
             connection.login(self.config.user, self.config.password or "")
+            trash: str | None = trashMailbox_find(connection)
             connection.select(self.config.mailbox)
-            stale: list[bytes] = self.ringNumbers_find(connection, processedThrough)
-            for number in stale:
-                connection.store(number, "+FLAGS", "\\Deleted")
-            if stale:
-                connection.expunge()
-            return len(stale)
+            rings: list[RingFound] = self.rings_find(connection)
+            if len(rings) < 2:
+                return 0
+            newest: RingFound = max(rings, key=lambda ring: ring.rungAt)
+            older: list[bytes] = [ring.number for ring in rings if ring is not newest]
+            for start in range(0, len(older), IMAP_BATCH_SIZE):
+                numbers: str = b",".join(older[start : start + IMAP_BATCH_SIZE]).decode("ascii")
+                if trash is not None:
+                    connection.copy(numbers, trash)
+                connection.store(numbers, "+FLAGS", "\\Deleted")
+            connection.expunge()
+            return len(older)
         finally:
             try:
                 connection.logout()
             except Exception:  # the work is done; a refused goodbye is not a failure
                 pass
 
-    def ringNumbers_find(
-        self, connection: imaplib.IMAP4_SSL, processedThrough: datetime
-    ) -> list[bytes]:
-        """Find the mailbox numbers of the rings a moment retires.
+    def rings_find(self, connection: imaplib.IMAP4_SSL) -> list[RingFound]:
+        """Find every ring in the selected mailbox.
 
         The server's subject search is a substring match, so it can
         hand back mail that merely quotes a ring; the stamp is checked
-        again here, in full, before anything is marked for deletion.
+        again here, in full, before anything is counted as a ring.
 
         Args:
             connection: A logged-in IMAP connection with the mailbox
                 selected.
-            processedThrough: Rings stamped at or before this moment
-                are the stale ones.
 
         Returns:
-            The mailbox numbers of the stale rings, in mailbox order.
+            The rings, in the order the server lists them. Empty when
+            there are none or the search is refused.
         """
         status, data = connection.search(None, "SUBJECT", f'"{RING_TEXT}"')
         if status != "OK" or not data or data[0] is None:
             return []
-        stale: list[bytes] = []
-        for number in data[0].split():
-            status, fetched = connection.fetch(
-                number, "(BODY.PEEK[HEADER.FIELDS (SUBJECT)])"
-            )
+        candidates: list[bytes] = data[0].split()
+        rings: list[RingFound] = []
+        for start in range(0, len(candidates), IMAP_BATCH_SIZE):
+            numbers: str = b",".join(candidates[start : start + IMAP_BATCH_SIZE]).decode("ascii")
+            status, fetched = connection.fetch(numbers, "(BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
             if status != "OK":
                 continue
-            rungAt: datetime | None = subject_time_parse(fetchSubject_get(fetched))
-            if rungAt is not None and rungAt <= processedThrough:
-                stale.append(number)
-        return stale
+            for number, subject in fetchSubjects_get(fetched):
+                rungAt: datetime | None = subject_time_parse(subject)
+                if rungAt is not None:
+                    rings.append(RingFound(number=number, rungAt=rungAt))
+        return rings
+
+
+def trashMailbox_find(connection: imaplib.IMAP4_SSL) -> str | None:
+    """Find the mailbox the server marks as its trash.
+
+    Servers that follow RFC 6154 mark one mailbox with the ``\\Trash``
+    attribute in their mailbox list. The name is whatever the server
+    calls it, which on Gmail depends on the account's language, so it
+    is read from the list and never assumed.
+
+    Args:
+        connection: A logged-in IMAP connection.
+
+    Returns:
+        The trash mailbox's name, quoted for use in a command, or None
+        when the server marks none or refuses the list.
+    """
+    status, lines = connection.list()
+    if status != "OK":
+        return None
+    for line in lines:
+        if not isinstance(line, bytes):
+            continue
+        match: re.Match[str] | None = TRASH_LINE_PATTERN.match(line.decode("utf-8", "replace"))
+        if match is not None:
+            return '"' + match.group(1).strip('"') + '"'
+    return None
+
+
+def fetchSubjects_get(fetched: list[object]) -> list[tuple[bytes, str]]:
+    """Pull each mail's number and subject out of an IMAP header fetch.
+
+    A header fetch answers with a mix of tuples (a mail's opening line,
+    which starts with its number, and its header bytes) and stray
+    closing markers.
+
+    Args:
+        fetched: The data list of an IMAP ``fetch`` of subject headers,
+            for one mail or many.
+
+    Returns:
+        One (number, subject) pair per mail that came back, in the
+        server's order.
+
+    Example:
+        >>> data = [(b"7 (BODY[] {40}", b"Subject: check /messages [2026-12-27 16:23:01Z]\\r\\n"), b")"]
+        >>> fetchSubjects_get(data)
+        [(b'7', 'check /messages [2026-12-27 16:23:01Z]')]
+        >>> fetchSubjects_get([b")"])
+        []
+    """
+    pairs: list[tuple[bytes, str]] = []
+    for part in fetched:
+        if not (isinstance(part, tuple) and len(part) > 1 and isinstance(part[1], bytes)):
+            continue
+        opening: bytes = part[0] if isinstance(part[0], bytes) else b""
+        number: bytes = opening.split(b" ", 1)[0]
+        if number.isdigit():
+            pairs.append((number, fetchSubject_get([part])))
+    return pairs
 
 
 def fetchSubject_get(fetched: list[object]) -> str:
@@ -329,9 +412,9 @@ class Doorbell:
 
     Attributes:
         send: Sends one ring, blocking; None switches the doorbell off.
-        clean: Deletes the rings rung at or before a moment, blocking,
-            and returns how many went; None leaves processed rings
-            where they land.
+        clean: Deletes every ring but the newest from the mailbox the
+            rings land in, blocking, and returns how many went; None
+            leaves the rings where they land.
         name: In mention mode, the reader's author name and what
             ``@name`` matches. Not used when every message rings.
         ringAll: Ring for every message, whoever wrote it.
@@ -339,18 +422,13 @@ class Doorbell:
     """
 
     send: Callable[[], None] | None = None
-    clean: Callable[[datetime], int] | None = None
+    clean: Callable[[], int] | None = None
     name: str | None = None
     ringAll: bool = True
     intervalSeconds: float = 60.0
     sending: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
-    cleaning: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     lastRing: float | None = field(default=None, init=False)
-    lastRingSentAt: datetime | None = field(default=None, init=False)
-    processedThrough: datetime | None = field(default=None, init=False)
-    cleanedThrough: datetime | None = field(default=None, init=False)
     isWaiting: bool = field(default=False, init=False)
-    isCleaning: bool = field(default=False, init=False)
     tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
 
     def message_rings(self, message: Message) -> bool:
@@ -420,70 +498,26 @@ class Doorbell:
                 await asyncio.to_thread(self.send)
             except Exception as error:  # a ring must never disturb the service
                 LOGGER.warning("doorbell: email not sent: %s: %s", type(error).__name__, error)
-            else:
-                self.lastRingSentAt = datetime.now(timezone.utc)
-                LOGGER.info("doorbell: email sent")
+                return
+            LOGGER.info("doorbell: email sent")
+            await self.ringsOlder_clear()
 
-    def inbox_notice(self) -> None:
-        """Note that the inbox has been fetched, retiring its rings.
+    async def ringsOlder_clear(self) -> None:
+        """Clear every ring but the newest, when a cleaner is set.
 
-        A ring is processed once the inbox has been fetched after the
-        ring was sent, so a fetch retires every ring sent so far. When
-        a cleaner is configured and the fetch retired rings no cleanup
-        has reached yet, one cleanup is scheduled. Returns at once:
-        listing never waits on the mail server. Must be called from
-        inside a running event loop.
+        Runs inside the ring's own turn, so it is spaced as the rings
+        are and never overlaps another. A failed cleanup is logged and
+        not retried: the next ring clears what this one left.
         """
-        if self.lastRingSentAt is None:
+        if self.clean is None:
             return
-        if self.processedThrough is not None and self.processedThrough >= self.lastRingSentAt:
+        try:
+            deleted: int = await asyncio.to_thread(self.clean)
+        except Exception as error:  # a cleanup must never disturb the service
+            LOGGER.warning("doorbell: rings not cleared: %s: %s", type(error).__name__, error)
             return
-        self.processedThrough = self.lastRingSentAt
-        if self.clean is None or self.isCleaning:
-            return
-        if self.cleanedThrough is not None and self.cleanedThrough >= self.processedThrough:
-            return
-        self.isCleaning = True
-        task: asyncio.Task[None] = asyncio.get_running_loop().create_task(
-            self.cleanup_run(self.processedThrough)
-        )
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
-
-    async def cleanup_run(self, processedThrough: datetime) -> None:
-        """Wait out the spacing window, then delete the processed rings.
-
-        The wait keeps a cleanup from crowding the ring it follows onto
-        the mail server, and the lock keeps two cleanups from ever
-        running at once. A failed cleanup is logged and not retried on
-        its own: the next fetch that retires more rings schedules
-        another, and its wider reach covers what this one missed.
-
-        Args:
-            processedThrough: Delete rings rung at or before this
-                moment.
-        """
-        clean: Callable[[datetime], int] | None = self.clean
-        if clean is None:
-            self.isCleaning = False
-            return
-        loop = asyncio.get_running_loop()
-        if self.lastRing is not None:
-            await asyncio.sleep(max(0.0, self.lastRing + self.intervalSeconds - loop.time()))
-        # A fetch from here on may retire more rings, so it must be
-        # able to schedule the next cleanup.
-        self.isCleaning = False
-        async with self.cleaning:
-            try:
-                deleted: int = await asyncio.to_thread(clean, processedThrough)
-            except Exception as error:  # a cleanup must never disturb the service
-                LOGGER.warning(
-                    "doorbell: rings not cleared: %s: %s", type(error).__name__, error
-                )
-            else:
-                self.cleanedThrough = processedThrough
-                if deleted:
-                    LOGGER.info("doorbell: cleared %d processed ring(s)", deleted)
+        if deleted:
+            LOGGER.info("doorbell: cleared %d older ring(s)", deleted)
 
 
 def doorbell_build() -> Doorbell:
@@ -507,7 +541,7 @@ def doorbell_build() -> Doorbell:
     )
     return Doorbell(
         send=SmtpMailer(config).ring_send,
-        clean=cleaner.rings_delete if cleaner is not None else None,
+        clean=cleaner.ringsOlder_delete if cleaner is not None else None,
         name=settings.doorbellName,
         ringAll=settings.doorbellOn == "all",
         intervalSeconds=settings.doorbellIntervalSeconds,
