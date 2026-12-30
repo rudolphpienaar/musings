@@ -148,7 +148,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["newRule"] is True
 
     assert "may not manage rooms" in report["commandNotice"]
-    assert report["plainPills"] == ["/who", "/rooms", "/room", "/topic", "/timer", "/help"]
+    assert report["plainPills"] == ["/who", "/rooms", "/room", "/topic", "/timer", "/look", "/help"]
     assert report["plainBarred"] == [
         "/save NAME",
         "/history",
@@ -166,6 +166,20 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert all(each.text != "/clear" for each in Room(admin, "x", roomName="sketches").lines_list())
     assert report["gutterAway"] == "away" and report["gutterBack"] == "shown"
     assert report["roomAfterReload"] == "main"
+    first, chosen = report["lookAtFirst"], report["lookChosen"]
+    assert first["set"] == ["rule", "normal", "chart", "normal"], "nothing is chosen until the reader chooses"
+    assert first["pressed"] == ["thin rule", "normal", "chart", "normal"] and first["kept"] is None
+    assert first["wash"] == "rgba(0, 0, 0, 0)" and first["gap"] == "14px" and first["size"] == "15px"
+    assert first["face"] == "JetBrains Mono"
+    assert chosen["set"] == ["block", "roomy", "plain", "large"]
+    assert chosen["pressed"] == ["tinted block", "roomy", "plain", "large"], "the choice in force is the one marked"
+    assert chosen["wash"] != "rgba(0, 0, 0, 0)" and chosen["wash"] != chosen["washOther"], "each speaker's own hue"
+    assert chosen["words"] == "rgb(223, 245, 253)", "the words on a wash keep their full strength"
+    assert chosen["gap"] == "30px" and chosen["size"] == "17.25px"
+    assert chosen["face"] == "Roboto" and report["lookFaceLoaded"] is True, "the plain face is shipped, not hoped for"
+    assert json.loads(chosen["kept"]) == {"speakers": "block", "space": "roomy", "face": "plain", "size": "large"}
+    assert report["lookAfterReload"] == ["block", "roomy", "plain", "large"], "the look is kept for the next visit"
+    assert report["lookSizeBack"] == "15px"
     assert report["overflow"] == {"1280": 0, "1024": 0, "882": 0, "412": 0}
     assert report["phoneSeatShowsNumber"] is True
     assert report["signOutAsks"] is True
@@ -179,7 +193,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         == f"musings-pair approve {code} --agent rudolph --post --manage --files"
     )
     assert report["managerPills"] == [
-        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/topic", "/timer", "/files", "/help",
+        "/who", "/rooms", "/room", "/save", "/history", "/clear", "/topic", "/timer", "/files", "/look", "/help",
     ]  # fmt: skip
     assert report["openAtFirst"] == "/who"
     assert report["gutterHoldsOnlyRooms"] is True
@@ -202,7 +216,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["timerOfTopic"].startswith("After 120 seconds of quiet the timer speaks of the room's topic.")
     assert report["topicFormValue"] == "plan the harbor demo"
     assert report["topicFormPills"] == ["clear the topic"], "nothing to set until the text differs"
-    assert report["managerBarred"] == 0 and report["helpLists"] == 12
+    assert report["managerBarred"] == 0 and report["helpLists"] == 13
     drafts = Room(admin, "x", roomName="drafts").lines_list()
     assert [each.text for each in drafts] == [
         "a line worth keeping",

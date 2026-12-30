@@ -14,6 +14,7 @@
  * - feed_poll: fetch what is new in any room, on a timer that backs off when the server is away.
  * - room_show, lines_append: draw a room and what arrives in it.
  * - line_say: post a line, showing it as under way until the server has it.
+ * - look_apply, look_build: the reader's own choice of how the room looks, kept in this browser.
  * - page_start: decide what to show when the page loads.
  *
  * Typical usage: loaded by spark.html as a module; nothing is exported.
@@ -27,6 +28,7 @@
 import {
     COMMANDS,
     FILES_SCOPE,
+    LOOK_CHOICES,
     home_parse,
     MAIN_ROOM,
     MANAGE_SCOPE,
@@ -43,6 +45,7 @@ import {
     line_parse,
     lines_merge,
     hue_assign,
+    look_parse,
     mention_checkHas,
     mentions_split,
     names_listRecent,
@@ -97,6 +100,8 @@ const MANAGE_KEY = `musings.spark.manage${KEY_SUFFIX}`;
 const FILES_KEY = `musings.spark.files${KEY_SUFFIX}`;
 /** Where the color given to each speaker is kept, so a speaker looks the same in every room and on every visit. */
 const HUES_KEY = `musings.spark.hues${KEY_SUFFIX}`;
+/** Where the look this reader chose is kept. It is the reader's and not a page's, so every page in this browser shares it. */
+const LOOK_KEY = 'musings.spark.look';
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -1842,11 +1847,61 @@ function bay_build(name, manages) {
             return timer_build(manages);
         case 'files':
             return files_build();
+        case 'look':
+            return look_build();
         case 'help':
             return [help_build(manages)];
         default:
             return [];
     }
+}
+
+/**
+ * Tell the style sheet the look this reader chose, as one attribute per choice on the page's root.
+ *
+ * @param {import('./spark-core.js').Look} look - The look to show.
+ */
+function look_apply(look) {
+    for (const choice of LOOK_CHOICES) {
+        document.documentElement.dataset[`look${choice.key[0]?.toUpperCase() ?? ''}${choice.key.slice(1)}`] = look[choice.key];
+    }
+}
+
+/**
+ * Build the choices of look: each a row of presses, the one in force drawn hollow as a place and not an act.
+ *
+ * A press takes effect at once and is kept in this browser. Nothing here reaches the server or another reader.
+ *
+ * @returns {Node[]} A lead and one labelled row per choice.
+ */
+function look_build() {
+    const look = look_parse(stored_read(localStorage, LOOK_KEY));
+    /** @type {Node[]} */
+    const parts = [element_make('p', 'bay-text', 'How the room looks to you. Only this browser changes; nobody else sees a difference.')];
+    for (const choice of LOOK_CHOICES) {
+        const row = element_make('div', 'bay-field look-choice');
+        row.dataset.choice = choice.key;
+        const pills = element_make('div', 'bay-actions');
+        pills.setAttribute('role', 'group');
+        pills.setAttribute('aria-label', choice.label);
+        for (const option of choice.options) {
+            const pill = pill_make(
+                option.label,
+                () => {
+                    const next = { ...look_parse(stored_read(localStorage, LOOK_KEY)), [choice.key]: option.value };
+                    stored_write(localStorage, LOOK_KEY, next);
+                    look_apply(next);
+                    deck_draw();
+                },
+                'more',
+            );
+            pill.setAttribute('aria-pressed', String(look[choice.key] === option.value));
+            pills.append(pill);
+        }
+        row.append(element_make('span', 'field-label chrome', choice.label), pills);
+        parts.push(row);
+    }
+    return parts;
 }
 
 /**
@@ -3337,6 +3392,14 @@ function controls_bind() {
         chip_draw();
     }).observe(element_get('lines'));
     window.addEventListener('storage', (event) => {
+        if (event.key === LOOK_KEY) {
+            // The look is the reader's, so a choice made in one tab shows in every other.
+            look_apply(look_parse(stored_read(localStorage, LOOK_KEY)));
+            if (state.bay === 'look') {
+                deck_draw();
+            }
+            return;
+        }
         if (event.key !== GRANT_KEY) {
             return;
         }
@@ -3372,6 +3435,7 @@ async function server_draw() {
  * Decide what to show when the page loads: the room, a pairing still waiting, or the sign-in view.
  */
 function page_start() {
+    look_apply(look_parse(stored_read(localStorage, LOOK_KEY)));
     element_get('serverName').textContent = window.location.host;
     void server_draw();
     controls_bind();

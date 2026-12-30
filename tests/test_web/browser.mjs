@@ -281,9 +281,50 @@ try {
     await click('#rail');
     report.gutterBack = await js(`document.getElementById('frame').dataset.gutter ?? 'shown'`);
 
+    // The look is the reader's own. Nothing changes until a choice is pressed, each press shows at once, and the
+    // choice is kept for the next visit. A tinted block is a wash of the speaker's own hue under words left bright.
+    const lookOption = (choice, label) =>
+        `[...document.querySelectorAll('#bay .look-choice[data-choice="${choice}"] .pill')].find((each) => each.textContent === ${JSON.stringify(label)})`;
+    const lookShown = `(() => {
+        const rows = [...document.querySelectorAll('.line:not([data-alive])')];
+        const lead = (author) => rows.find((row) => row.dataset.author === author && row.dataset.run === 'leads');
+        const root = document.documentElement;
+        return {
+            set: [root.dataset.lookSpeakers, root.dataset.lookSpace, root.dataset.lookFace, root.dataset.lookSize],
+            pressed: [...document.querySelectorAll('#bay .look-choice .pill[aria-pressed="true"]')].map((each) => each.textContent),
+            wash: getComputedStyle(lead('muse')).backgroundColor,
+            washOther: getComputedStyle(lead('dot')).backgroundColor,
+            words: getComputedStyle(lead('muse').querySelector('.line-text')).color,
+            gap: getComputedStyle(lead('dot')).marginTop,
+            face: getComputedStyle(lead('muse').querySelector('.line-text')).fontFamily.split(',')[0].replaceAll(/['"]/g, ''),
+            size: getComputedStyle(document.body).fontSize,
+            kept: localStorage.getItem('musings.spark.look'),
+        };
+    })()`;
+    const lookRoom = await js(`document.getElementById('title').textContent`);
+    await admin(`/rooms/${lookRoom}/messages`, { author: 'muse', content: '[spark] a line to look at' });
+    await admin(`/rooms/${lookRoom}/messages`, { author: 'dot', content: '[spark] and one from another speaker' });
+    await until('two speakers to look at', `['muse', 'dot'].every((author) => [...document.querySelectorAll('.line')].some((row) => row.dataset.author === author && row.dataset.run === 'leads'))`);
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/look').click()`);
+    await until('the choices of look', `document.querySelectorAll('#bay .look-choice').length === 4`);
+    report.lookAtFirst = await js(lookShown);
+    for (const [choice, label] of [['speakers', 'tinted block'], ['space', 'roomy'], ['face', 'plain'], ['size', 'large']]) {
+        await js(`${lookOption(choice, label)}.click()`);
+    }
+    await js('document.fonts.ready.then(() => true)');
+    report.lookChosen = await js(lookShown);
+    report.lookFaceLoaded = await js(`document.fonts.check('15px Roboto')`);
+
     await send('Page.reload');
     await until('the room again after a reload, with no new pairing', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('.line').length >= 1`);
     report.roomAfterReload = await js(`document.getElementById('title').textContent`);
+    report.lookAfterReload = await js(`(${lookShown}).set`);
+    // The size goes back to normal, so that what follows measures the page everyone starts with; the rest stays on,
+    // and the widths below are measured with a tinted, roomy, plain room.
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/look').click()`);
+    await until('the choices of look again', `document.querySelectorAll('#bay .look-choice').length === 4`);
+    await js(`${lookOption('size', 'normal')}.click()`);
+    report.lookSizeBack = await js(`getComputedStyle(document.body).fontSize`);
 
     report.overflow = {};
     for (const [width, height] of [[1280, 800], [1024, 768], [882, 790], [412, 900]]) {
@@ -324,7 +365,7 @@ try {
     await sleep(1200);
     report.stalledWhileUnseen = await js(`!document.getElementById('pairing').hidden`);
     await js(`window.setTimeout = window.timeoutKept; document.dispatchEvent(new Event('visibilitychange')); true`);
-    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 10`);
+    await until('the room as a manager', `!document.getElementById('viewRoom').hidden && document.querySelectorAll('#deckPills .pill').length === 11`);
     report.managerPills = await texts('#deckPills .pill');
     report.openAtFirst = await js(`document.querySelector('#deckPills .pill[aria-expanded="true"]').textContent`);
     report.gutterHoldsOnlyRooms = await js(`document.querySelectorAll('#tower .pill').length === 0`);
