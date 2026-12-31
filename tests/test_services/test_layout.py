@@ -238,6 +238,14 @@ def test_the_registry_makes_a_users_room_in_the_users_organisation(tmp_path: Pat
     assert again.orgs_open(tmp_path, "musings") == 2 and again.names_list() == ["reza", "sketches"]
 
 
+def test_a_room_cannot_take_the_name_kept_for_an_organisations_files(test_client: TestClient, auth_headers) -> None:
+    """Asking for the room files is refused, and is not answered with the main room as asking for main is."""
+    refused = test_client.post(f"{API}/rooms", json={"name": "files"}, headers=auth_headers)
+    assert refused.status_code == 422 and "files" in refused.json()["detail"]
+    assert test_client.post(f"{API}/rooms", json={"name": "main"}, headers=auth_headers).status_code == 200
+    assert [room["name"] for room in test_client.get(f"{API}/rooms", headers=auth_headers).json()] == ["main"]
+
+
 def served(base: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Build the real application over a base directory, as a new process would find it."""
     monkeypatch.setattr(settings_get(), "musingsBaseDir", base)

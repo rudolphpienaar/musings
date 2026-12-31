@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.40.1 -- done
+
+Asking for a room named `files` is refused. The name is kept for an organisation's files since v0.40.0, and the route that makes rooms answered the request with the main room, as it does when asked for `main`, where it should have said no. It now answers 422. Found while reading the route for the next stage; no room was ever made by it.
+
 == v0.40.0 -- done
 
 The disk says whose everything is. The base directory began flat: the rooms under `rooms`, one user's files under `users/NAME`, everyone else's files loose beside them, and the server's own records in among the lot. It is now laid out by organisation. An organisation is a folder under `orgs` that holds one folder for each of its rooms and one, `files`, for the files those rooms share. The organisation `musings` is the server's own and always exists; a user has an organisation of the user's name. So `orgs/musings/main/` is the main room, `orgs/musings/files/preview/` is what a client calls `preview/`, and `orgs/reza/files/` is what was `users/reza/`. The server's records (`pairing-grants.json`, `oauth-clients.json`, `connector/`) stay at the top, where the tools that read them look.

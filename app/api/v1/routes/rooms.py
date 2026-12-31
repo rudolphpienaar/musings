@@ -271,7 +271,8 @@ async def room_create(
         The room, as a listing shows it.
 
     Raises:
-        HTTPException: 422 for a name that cannot be a directory name.
+        HTTPException: 422 for a name that cannot be a directory name,
+            or that is kept for an organisation's files.
 
     Example:
         >>> import asyncio
@@ -285,7 +286,9 @@ async def room_create(
     """
     try:
         store, made = registry.room_create(payload.name)
-    except RoomReservedError:
+    except RoomReservedError as error:
+        if payload.name != MAIN_ROOM_NAME:
+            raise HTTPException(history.NAME_REFUSED_STATUS, str(error)) from error
         store, made = main, False
     except RoomNameError as error:
         raise HTTPException(history.NAME_REFUSED_STATUS, str(error)) from error
