@@ -16,6 +16,8 @@
  * - line_say: post a line, showing it as under way until the server has it.
  * - status_fetch, status_draw: the server's own status, as readouts at the foot of the page.
  * - look_apply, look_build: the reader's own choice of how the room looks, kept in this browser.
+ * - controls_set: fold the room's commands out from behind its title, or away.
+ * - scale_draw: how much of the room's lines is in view, for the ruled edge of the page.
  * - page_start: decide what to show when the page loads.
  *
  * Typical usage: loaded by spark.html as a module; nothing is exported.
@@ -116,6 +118,8 @@ const FILES_KEY = `musings.spark.files${KEY_SUFFIX}`;
 const HUES_KEY = `musings.spark.hues${KEY_SUFFIX}`;
 /** Where the look this reader chose is kept. It is the reader's and not a page's, so every page in this browser shares it. */
 const LOOK_KEY = 'musings.spark.look';
+/** Where it is kept that the room's controls were left out. */
+const CONTROLS_KEY = 'musings.spark.controls';
 /** Renew this long before the access token runs out, in milliseconds. */
 const RENEW_MARGIN_MS = 60_000;
 const POLL_MS = 1500;
@@ -235,6 +239,7 @@ const state = {
     /** Whether a question about the pairing is on its way, and when the last one was put. */
     pairAsking: false,
     pairAskedAt: 0,
+    /** Whether the room's commands are out from behind its title. */
     sideOpen: false,
     askingSignOut: false,
     notice: '',
@@ -1434,6 +1439,7 @@ function edge_answer(edge) {
  * Draw the chip at the foot of the field: what lies below, or the way back to the top.
  */
 function chip_draw() {
+    scale_draw();
     const field = element_get('lines');
     const chip = element_get('chip');
     const text = element_get('chipText');
@@ -1509,6 +1515,46 @@ function seats_draw() {
         // The list of rooms in the panel carries the same counts as the seats.
         deck_draw();
     }
+}
+
+/**
+ * Fold the room's controls out from behind its title, or away again.
+ *
+ * The commands are what can be done to the room, so they are folded behind
+ * its page and come out when asked for: by a press on the title, or by a
+ * command typed. What a command answered stands beside the lines while they
+ * are out. The choice is kept in this browser.
+ *
+ * @param {boolean} out - True to bring them out.
+ * @param {boolean} [isChosen] - Whether the reader asked for this by a press on the title, and so it is kept; a command that brings them out is not.
+ */
+function controls_set(out, isChosen = false) {
+    state.sideOpen = out;
+    element_get('page').dataset.controls = out ? 'out' : 'in';
+    element_get('viewRoom').dataset.side = out ? 'open' : 'closed';
+    element_get('pageFold').setAttribute('aria-expanded', String(out));
+    if (isChosen) {
+        stored_write(localStorage, CONTROLS_KEY, out);
+    }
+    scale_draw();
+}
+
+/**
+ * Write on the page how much of the room's lines is in view, for the ruled edge of its title.
+ *
+ * A ruler is drawn only where it measures something: a room whose lines all fit has a plain edge.
+ */
+function scale_draw() {
+    const page = element_get('page');
+    const field = element_get('lines');
+    const held = field.scrollHeight;
+    if (state.browser.open || element_get('viewRoom').hidden || held <= field.clientHeight + 1) {
+        delete page.dataset.scale;
+        return;
+    }
+    page.dataset.scale = 'lines';
+    page.style.setProperty('--scale-from', `${((100 * field.scrollTop) / held).toFixed(2)}%`);
+    page.style.setProperty('--scale-to', `${((100 * (field.scrollTop + field.clientHeight)) / held).toFixed(2)}%`);
 }
 
 /**
@@ -1783,11 +1829,7 @@ function bay_open(name, text = '', tone = '') {
     state.bay = name;
     state.bayNote = text === '' ? null : { text, tone };
     state.bayAsk = null;
-    if (!state.sideOpen) {
-        state.sideOpen = true;
-        element_get('viewRoom').dataset.side = 'open';
-        foot_draw();
-    }
+    controls_set(true);
     if (name === 'files') {
         browser_open();
     }
@@ -1838,6 +1880,7 @@ function deck_draw() {
         return pill;
     });
     element_get('deckPills').replaceChildren(...pills);
+    element_get('lookEar').setAttribute('aria-expanded', String(state.bay === 'look'));
     const body = element_get('bay');
     const name = state.bay;
     body.hidden = name === null;
@@ -2673,9 +2716,7 @@ function browser_open() {
     state.browser.open = true;
     if (state.sideOpen && state.bayNote === null && window.matchMedia('(max-width: 960px)').matches) {
         // On a narrow page the commands and the files share one column, and the files are what was asked for.
-        state.sideOpen = false;
-        element_get('viewRoom').dataset.side = 'closed';
-        foot_draw();
+        controls_set(false);
     }
     listings_refresh();
     browser_draw();
@@ -3577,14 +3618,7 @@ function foot_draw() {
         return;
     }
     delete actions.dataset.asking;
-    const who = pill_make(state.sideOpen ? 'hide commands' : 'commands', () => {
-        state.sideOpen = !state.sideOpen;
-        element_get('viewRoom').dataset.side = state.sideOpen ? 'open' : 'closed';
-        foot_draw();
-    });
-    who.classList.add('narrow-only');
     actions.replaceChildren(
-        who,
         pill_make('sign out', () => {
             state.askingSignOut = true;
             foot_draw();
@@ -3726,6 +3760,10 @@ function controls_bind() {
             chip_draw();
         });
     });
+    window.addEventListener('resize', scale_draw);
+    element_get('pageFold').addEventListener('click', () => controls_set(!state.sideOpen, true));
+    element_get('lookEar').addEventListener('click', () => bay_press('look'));
+    controls_set(stored_read(localStorage, CONTROLS_KEY) === true);
     document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && state.browser.open) {
             bay_press('files');

@@ -182,6 +182,33 @@ try {
         return bar.right <= actions.left && bar.top < actions.bottom && actions.top < bar.bottom;
     })()`);
     report.unreadAtFirst = await texts('.seat-count');
+
+    // The room is one page, and its commands are folded behind its title until asked for.
+    const shown = (id) => `getComputedStyle(document.getElementById('${id}')).display !== 'none'`;
+    const folded = `({ controls: document.getElementById('page').dataset.controls, expanded: document.getElementById('pageFold').getAttribute('aria-expanded'), pills: ${shown('deckPills')}, answer: ${shown('side')} })`;
+    report.foldedAtRest = await js(folded);
+    report.plainEdgeInShortRoom = await js(`document.getElementById('page').dataset.scale === undefined`);
+    await click('#pageFold');
+    report.foldedOut = await js(folded);
+    report.keptOut = await js(`localStorage.getItem('musings.spark.controls')`);
+    await click('#pageFold');
+    report.foldedAway = await js(folded);
+    report.keptAway = await js(`localStorage.getItem('musings.spark.controls')`);
+    // A label is a word with a capital first letter; a command and a name keep the case they were written in.
+    report.labelCase = await js(`getComputedStyle(document.querySelector('#footActions .pill .chrome'), '::first-letter').textTransform`);
+    report.commandCase = await js(`getComputedStyle(document.querySelector('#deckPills .pill .chrome'), '::first-letter').textTransform`);
+    report.pillShape = await js(`getComputedStyle(document.querySelector('#footActions .pill')).clipPath.startsWith('polygon')`);
+    report.pageOutline = await js(`getComputedStyle(document.getElementById('page')).borderTopWidth`);
+    // How the lines look is folded behind the bottom right corner of the lines.
+    await click('#lookEar');
+    report.earOpens = await js(`({ command: document.getElementById('bay').dataset.command, expanded: document.getElementById('lookEar').getAttribute('aria-expanded'), controls: document.getElementById('page').dataset.controls })`);
+    await click('#lookEar');
+    report.earCloses = await js(`({ hidden: document.getElementById('bay').hidden, expanded: document.getElementById('lookEar').getAttribute('aria-expanded') })`);
+    await click('#pageFold');
+    // What a command brought out is not what the reader chose: the choice kept is still the last press on the title.
+    report.keptAfterCommand = await js(`localStorage.getItem('musings.spark.controls')`);
+    // Leave the page as it was found, with who is here as the open command.
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/who').click()`);
     report.sendPillWhenEmpty = await js(`document.querySelectorAll('#sayActions .pill').length`);
 
     await type('#sayText', 'typed in the browser');
@@ -455,10 +482,18 @@ try {
     await js(`${pillNamed('#deckPills', '/timer')}.click()`);
     await until('the timer form', `document.querySelectorAll('#bay input').length === 2`);
     report.timerPillBeforeText = await js(`document.querySelectorAll('#bay .pill[data-role="act"]').length`);
-    await js(`(() => { const input = document.querySelector('#bay .bay-seconds'); input.value = '90'; input.dispatchEvent(new Event('input')); })()`);
-    await type('#bay input:not(.bay-seconds)', 'still there?');
-    await until('the pill that sets the timer', `document.querySelector('#bay .pill[data-role="act"]') !== null`);
-    await click('#bay .pill[data-role="act"]');
+    // The page draws this form again when it learns the room's topic has changed, and the topic was changed a
+    // moment ago; a form drawn again is empty. So it is filled and pressed until a press lands on a filled one.
+    for (let tries = 0; tries < 5; tries++) {
+        await until('the timer form, again if it was drawn again', `document.querySelectorAll('#bay input').length === 2`);
+        await js(`(() => { const input = document.querySelector('#bay .bay-seconds'); input.value = '90'; input.dispatchEvent(new Event('input')); })()`);
+        await js(`(() => { const input = document.querySelector('#bay input:not(.bay-seconds)'); input.value = ''; input.dispatchEvent(new Event('input')); })()`);
+        await type('#bay input:not(.bay-seconds)', 'still there?');
+        const pressed = await js(`(() => { const pill = document.querySelector('#bay .pill[data-role="act"]'); if (pill === null) { return false; } pill.click(); return true; })()`);
+        if (pressed) {
+            break;
+        }
+    }
     await until('the timer set from the form', `${note} === 'The timer is set.'`);
 
     await command('/nonsense');
@@ -679,6 +714,20 @@ try {
     await until('the owner shown her rooms under her organisation', `[...document.querySelectorAll('.seat-org')].some((each) => each.textContent === '+reza')`);
     report.ownerOrgHeads = await texts('.seat-org');
     report.ownerSeatsGrouped = await texts('.seat-name');
+
+    // The top edge is a ruler once the lines run past the page: it says which part of them is in view.
+    for (let count = 1; count <= 70; count++) {
+        await admin('/rooms/main/messages', { author: 'muse', content: `[spark] line ${count} of a long room` });
+    }
+    const scale = `(() => { const page = document.getElementById('page'); return { on: page.dataset.scale, from: parseFloat(page.style.getPropertyValue('--scale-from')), to: parseFloat(page.style.getPropertyValue('--scale-to')) }; })()`;
+    await until('the long room measured', `document.getElementById('page').dataset.scale === 'lines'`);
+    await js(`(() => { const field = document.getElementById('lines'); field.scrollTop = field.scrollHeight; })()`);
+    await until('the foot of the room measured', `${scale}.to > 99.5`);
+    report.scaleAtFoot = await js(scale);
+    await js(`document.getElementById('lines').scrollTop = 0`);
+    await until('the top of the room measured', `${scale}.from === 0`);
+    report.scaleAtTop = await js(scale);
+    report.rulerDrawn = await js(`getComputedStyle(document.getElementById('pageTitle'), '::after').content !== 'none'`);
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {

@@ -163,6 +163,20 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
 
     assert "may not manage rooms" in report["commandNotice"]
     assert report["plainPills"] == ["/who", "/rooms", "/room", "/topic", "/timer", "/look", "/help"]
+    rest = {"controls": "in", "expanded": "false", "pills": False, "answer": False}
+    assert report["foldedAtRest"] == rest, "at rest there is the page; its commands are behind the title"
+    assert report["foldedOut"] == {"controls": "out", "expanded": "true", "pills": True, "answer": True}
+    assert report["keptOut"] == "true" and report["foldedAway"] == rest and report["keptAway"] == "false"
+    assert report["labelCase"] == "uppercase" and report["commandCase"] == "none"
+    assert report["pillShape"] is True and report["pageOutline"] == "1px"
+    assert report["earOpens"] == {"command": "look", "expanded": "true", "controls": "out"}
+    assert report["earCloses"] == {"hidden": True, "expanded": "false"}
+    assert report["keptAfterCommand"] == "false", "only a press on the title is kept as the reader's choice"
+    assert report["plainEdgeInShortRoom"] is True, "a ruler that measures nothing is not drawn"
+    assert report["scaleAtFoot"]["on"] == "lines" and report["scaleAtFoot"]["to"] > 99.5
+    assert 0 < report["scaleAtFoot"]["from"] < report["scaleAtFoot"]["to"]
+    assert report["scaleAtTop"]["from"] == 0 and report["scaleAtTop"]["to"] < 100
+    assert report["rulerDrawn"] is True
     assert report["plainBarred"] == [
         "/save NAME",
         "/history",
