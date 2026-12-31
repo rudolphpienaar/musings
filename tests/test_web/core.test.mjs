@@ -15,7 +15,14 @@ import {
     answers_derive,
     clock_format,
     day_format,
+    address_build,
+    address_checkIsValid,
+    address_find,
+    address_parse,
     line_parse,
+    roomPath_build,
+    roomsPath_build,
+    rooms_group,
     lines_merge,
     mention_checkHas,
     mentions_split,
@@ -46,6 +53,42 @@ test('a message with the marker is a line, and anything else is not', () => {
     for (const broken of [null, 'text', 7, {}, { messageId: 1, author: 'a', content: '[spark] x' }, { messageId: 'm', content: '[spark] x' }]) {
         assert.equal(line_parse(broken), null);
     }
+});
+
+test('a room is one word: its name alone where that cannot mislead, and org/name elsewhere', () => {
+    assert.equal(address_build('musings', 'main'), 'main');
+    assert.equal(address_build('reza', 'reza'), 'reza');
+    assert.equal(address_build('reza', 'studio'), 'reza/studio');
+    assert.deepEqual(address_parse('reza/studio'), { org: 'reza', name: 'studio' });
+    assert.deepEqual(address_parse('sketches'), { org: null, name: 'sketches' });
+    assert.deepEqual(['studio', 'reza/studio', 'a/b/c', '/x', 'reza/', 'Re.za/x', ''].map(address_checkIsValid), [true, true, false, false, false, false, false]);
+    assert.equal(roomPath_build('sketches'), '/rooms/sketches');
+    assert.equal(roomPath_build('reza/studio'), '/orgs/reza/rooms/studio');
+    assert.equal(roomsPath_build('studio'), '/rooms');
+    assert.equal(roomsPath_build('reza/studio'), '/orgs/reza/rooms');
+});
+
+test('a line says which room it is in by that word, and a server without organisations reads as before', () => {
+    const said = { messageId: 'm1', author: 'muse', content: '[spark] hi', createdAt: '2026-12-27T21:16:23Z' };
+    assert.equal(line_parse({ ...said, room: 'studio', org: 'reza' }).room, 'reza/studio');
+    assert.equal(line_parse({ ...said, room: 'reza', org: 'reza' }).room, 'reza');
+    assert.equal(line_parse({ ...said, room: 'dharma', org: 'musings' }).room, 'dharma');
+    assert.equal(line_parse({ ...said, room: 'reza' }).room, 'reza');
+});
+
+test('a typed word finds the room it means, and rooms gather by organisation in the order they came', () => {
+    const rooms = ['main', 'dharma', 'films/dharma', 'reza', 'reza/studio'];
+    assert.equal(address_find(rooms, 'reza/studio'), 'reza/studio');
+    assert.equal(address_find(rooms, 'studio'), 'reza/studio');
+    assert.equal(address_find(rooms, 'dharma'), 'dharma');
+    assert.equal(address_find(['films/dharma', 'lab/dharma'], 'dharma'), null);
+    assert.equal(address_find(rooms, 'nowhere'), null);
+    assert.deepEqual(rooms_group(rooms, { main: 'musings', dharma: 'musings', reza: 'reza' }), [
+        { org: 'musings', rooms: ['main', 'dharma'] },
+        { org: 'films', rooms: ['films/dharma'] },
+        { org: 'reza', rooms: ['reza', 'reza/studio'] },
+    ]);
+    assert.deepEqual(rooms_group(['main', 'reza'], {}), [{ org: 'musings', rooms: ['main', 'reza'] }]);
 });
 
 test('a line calls on a participant only by a whole @name, or @all', () => {

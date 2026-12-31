@@ -41,7 +41,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from client.spark import SPARK_MARKER
+from client.spark import HOUSE_ORG, SPARK_MARKER, address_build
 
 EXIT_LINES: int = 0
 EXIT_FAILED: int = 1
@@ -67,6 +67,8 @@ class _FeedMessage(BaseModel):
         content: Its text, with spark's marker if it is a line of a room.
         createdAt: When the server stored it.
         room: The room it was posted in.
+        org: The organisation the room is in. A server from before
+            organisations does not say, and every room is then its own.
         seq: Its place in the server's order of all messages.
     """
 
@@ -74,6 +76,7 @@ class _FeedMessage(BaseModel):
     content: str
     createdAt: datetime
     room: str = "main"
+    org: str = HOUSE_ORG
     seq: int = 0
 
 
@@ -105,6 +108,7 @@ class AwaitedLine:
         author: Who said it.
         text: What was said, without spark's marker.
         createdAt: When the server stored it, timezone-aware.
+        org: The organisation the room is in.
 
     Example:
         >>> from datetime import timezone
@@ -116,6 +120,12 @@ class AwaitedLine:
     author: str
     text: str
     createdAt: datetime
+    org: str = HOUSE_ORG
+
+    @property
+    def address(self) -> str:
+        """The room as one word, which ``spark --room`` takes: its name, with its organisation where needed."""
+        return address_build(self.org, self.room)
 
 
 @dataclass(frozen=True)
@@ -275,6 +285,7 @@ def _lines_pick(feed: _Feed, name: str) -> list[AwaitedLine]:
             author=message.author,
             text=message.content[len(SPARK_MARKER) :],
             createdAt=message.createdAt,
+            org=message.org,
         )
         for message in feed.messages
         if message.content.startswith(SPARK_MARKER) and message.author != name
@@ -357,15 +368,20 @@ def awaited_render(lines: list[AwaitedLine]) -> str:
         with the time in UTC, so a reader in any zone reads the same
         thing. Empty for no lines. A line break inside what was said is
         written as a space, so that one line said is one line printed.
+        The room is the word ``spark --room`` takes to answer there:
+        its name, or ``org/name`` for a room of an organisation other
+        than the server's own that is not a user's own room.
 
     Example:
         >>> from datetime import timezone
         >>> said = datetime(2026, 12, 27, 23, 7, 47, tzinfo=timezone.utc)
         >>> awaited_render([AwaitedLine("main", "rudolph", "@duet are you there?", said)])
         '23:07:47Z #main rudolph> @duet are you there?'
+        >>> awaited_render([AwaitedLine("studio", "reza", "ready", said, "reza")])
+        '23:07:47Z #reza/studio reza> ready'
     """
     return "\n".join(
-        f"{line.createdAt:%H:%M:%S}Z #{line.room} {line.author}> {' '.join(line.text.splitlines())}"
+        f"{line.createdAt:%H:%M:%S}Z #{line.address} {line.author}> {' '.join(line.text.splitlines())}"
         for line in lines
     )
 

@@ -55,7 +55,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from client.env import env_load
-from client.spark import SPARK_MARKER
+from client.spark import HOUSE_ORG, SPARK_MARKER, address_build
 from client.transport import proxy_resolve, tlsOptions_build
 
 POLL_FLOOR_SECONDS: int = 3
@@ -82,7 +82,7 @@ SCOPE_NAMES: tuple[str, ...] = (
     FILES_WRITE_SCOPE,
 )
 ADMIN_COMMANDS: frozenset[str] = frozenset(
-    {"approve", "deny", "pending", "grants", "grant", "revoke", "client"}
+    {"approve", "deny", "pending", "grants", "grant", "revoke", "client", "org"}
 )
 FILE_COMMANDS: frozenset[str] = frozenset({"ls", "get", "put"})
 ENTRY_HEADER: str = "X-Musings-Entry"
@@ -989,7 +989,7 @@ def files_run(session: PairSession, arguments: argparse.Namespace) -> None:
 
 
 def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
-    """Run ``approve``, ``deny``, ``grants``, ``revoke`` or ``client`` with the service token.
+    """Run ``approve``, ``deny``, ``grants``, ``revoke``, ``client`` or ``org`` with the service token.
 
     Args:
         client: An open pairing client.
@@ -1050,6 +1050,8 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
         print(response.json()["status"])
     elif arguments.command == "client":
         _clients_run(client, arguments, headers)
+    elif arguments.command == "org":
+        _orgs_run(client, arguments, headers)
     else:
         response = client.get("pairing/grants", headers=headers)
         _reply_check(response, "Listing grants")
@@ -1061,6 +1063,60 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
                 f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}"
                 f"  until {until}{via}{home}"
             )
+
+
+def _orgs_run(client: httpx.Client, arguments: argparse.Namespace, headers: dict[str, str]) -> None:
+    """Run ``org list``, ``org add`` or ``org move``.
+
+    Args:
+        client: An open pairing client.
+        arguments: Parsed command line.
+        headers: The service token, as a bearer header.
+
+    Raises:
+        PairingFailure: When the server refuses, or ``org move`` is given
+            a room that is not there or that more than one organisation has.
+    """
+    if arguments.action == "add":
+        response = client.post("orgs", json={"name": arguments.name}, headers=headers)
+        _reply_check(response, "Making the organisation")
+        made: str = "made" if response.status_code == httpx.codes.CREATED else "already there:"
+        print(f"{made} +{response.json()['name']}")
+    elif arguments.action == "move":
+        response = client.get("rooms", headers=headers)
+        _reply_check(response, "Listing the rooms")
+        found: list[dict[str, object]] = [
+            room
+            for room in response.json()
+            if arguments.room
+            in (address_build(room["org"], room["name"]), f"{room['org']}/{room['name']}")
+        ]
+        if len(found) != 1:
+            raise PairingFailure(
+                f"No room is written {arguments.room}; musings-pair org list shows how each is."
+            )
+        response = client.post(
+            f"orgs/{found[0]['org']}/rooms/{found[0]['name']}/move",
+            json={"to": arguments.to},
+            headers=headers,
+        )
+        _reply_check(response, "Moving the room")
+        moved = response.json()
+        now: str = address_build(moved["org"], moved["name"])
+        print(f"moved {arguments.room} to +{moved['org']}; it is now {now}")
+    else:
+        response = client.get("rooms", headers=headers)
+        _reply_check(response, "Listing the rooms")
+        rooms: list[dict[str, object]] = response.json()
+        response = client.get("orgs", headers=headers)
+        _reply_check(response, "Listing the organisations")
+        for org in response.json():
+            kind: str = "  the server's own" if org["house"] else ""
+            print(f"+{org['name']}{kind}")
+            for room in rooms:
+                if room.get("org", HOUSE_ORG) == org["name"]:
+                    address: str = address_build(org["name"], room["name"])
+                    print(f"    {address:<28} {room['message_count']:>5} messages")
 
 
 def _clients_run(
@@ -1213,6 +1269,18 @@ def _parser_build() -> argparse.ArgumentParser:
     actions.add_parser("list", help="list the registered clients")
     remove = actions.add_parser("remove", help="remove a client and revoke its grants")
     remove.add_argument("clientId", metavar="CLIENT_ID", help="the client's id, from add or list")
+    orgs = commands.add_parser("org", help="admin: list and make organisations, and move rooms")
+    orgActions = orgs.add_subparsers(dest="action", required=True)
+    orgActions.add_parser("list", help="list the organisations and the rooms of each")
+    orgAdd = orgActions.add_parser(
+        "add", help="make an organisation that is no user's, such as one for a project"
+    )
+    orgAdd.add_argument("name", metavar="NAME", help="the organisation's name")
+    orgMove = orgActions.add_parser(
+        "move", help="move a room to another organisation, with all that was said in it"
+    )
+    orgMove.add_argument("room", metavar="ROOM", help="the room, as org list writes it")
+    orgMove.add_argument("to", metavar="ORG", help="the organisation to move it to")
     widen = commands.add_parser(
         "grant", help="admin: add permissions to a grant that already exists"
     )

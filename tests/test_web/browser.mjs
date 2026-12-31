@@ -637,9 +637,28 @@ try {
     await js(`${pillNamed('#deckPills', '/files')}.click()`);
     await until('the folder of the user', `[...document.querySelectorAll('.tree-name')].some((each) => each.textContent === 'for-reza.txt')`);
     report.userTree = (await texts('.tree-name')).filter((each) => !each.endsWith('/'));
+    // A user owns an organisation: she makes a room in it with no leave to manage rooms, and it is hers.
+    await js(`${pillNamed('#deckPills', '/files')}.click()`);
+    await until('the files put away', `document.querySelector('.tree-name') === null`);
+    await type('#sayText', '/room studio');
+    await enter();
+    await until('the room she made', `document.getElementById('title').textContent === 'reza/studio'`);
+    report.userMadeSeats = await texts('.seat-name');
+    report.userOrgHeads = await texts('.seat-org');
+    await type('#sayText', 'in the studio');
+    await enter();
+    await until('her line in the room she made', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'in the studio')`);
+    await type('#sayText', '/room reza');
+    await enter();
+    await until('back in her first room by its name alone', `document.getElementById('title').textContent === 'reza'`);
+    report.userBackLines = await texts('.line-text');
     await send('Page.navigate', { url: `${origin}/spark` });
     await until('the owner still signed in beside it', `!document.getElementById('viewRoom').hidden && document.getElementById('title').textContent === 'main'`);
     report.ownerSeatsAfter = await texts('.seat-name');
+    report.ownerSeatsAfter = await texts('.seat-name');
+    await until('the owner shown her rooms under her organisation', `[...document.querySelectorAll('.seat-org')].some((each) => each.textContent === '+reza')`);
+    report.ownerOrgHeads = await texts('.seat-org');
+    report.ownerSeatsGrouped = await texts('.seat-name');
 } catch (error) {
     problems.push(String(error?.stack ?? error));
 } finally {

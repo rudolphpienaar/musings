@@ -27,7 +27,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.config import API_PREFIX, CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME, USERS_DIR_NAME
-from app.core.security import message_verify
+from app.api.v1.routes.rooms import confine_read, org_check, room_resolve
+from app.core.security import caller_resolve, message_verify
 from app.models.file import (
     DirectoryListing,
     FileLinkIssued,
@@ -54,7 +55,7 @@ from app.services.file_tickets import (
     TicketUnknownError,
     file_tickets_get,
 )
-from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
+from app.services.message_store import MessageStore
 from app.services.oauth_clients import CLIENTS_FILE_NAME
 from app.services.pairing_store import GRANTS_FILE_NAME, Grant
 from app.services.room_registry import RoomRegistry, room_registry_get
@@ -518,33 +519,137 @@ async def file_get(
 
 
 def roomRoot_find(
-    room: str,
+    messages: MessageStore = Depends(room_resolve),
     store: FileStore = Depends(file_store_get),
-    main: MessageStore = Depends(message_store_get),
-    registry: RoomRegistry = Depends(room_registry_get),
 ) -> str:
     """Find the folder a room's files are saved under (FastAPI dependency).
 
+    The room is found as every room route finds it, so a grant confined
+    to an organisation reaches the files of its own rooms only.
+
     Args:
-        room: The room's name, from the path.
+        messages: The room's store, which knows the organisation it is in.
         store: File store.
-        main: The main room's store.
-        registry: The other rooms.
 
     Returns:
-        The folder relative to the base directory: ``users/NAME`` for a
-        user's room, empty, the shared tree, for any other.
+        The folder as the file routes spell it: ``users/NAME`` for a
+        room of the organisation ``NAME``, and empty, the shared tree,
+        for a room of the server's own.
 
     Raises:
         HTTPException: 404 when there is no room of that name.
     """
-    if room != MAIN_ROOM_NAME and registry.room_get(room) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
-    return store.roomFolder_find(room)
+    return store.roomHome_find(messages.org, messages.roomName)
+
+
+def orgRoot_find(
+    org: str,
+    store: FileStore = Depends(file_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
+    caller: Grant | None = Depends(caller_resolve),
+) -> str:
+    """Find the folder of an organisation's files (FastAPI dependency).
+
+    Args:
+        org: The organisation, from the path.
+        store: File store.
+        registry: The rooms, which know the organisations there are.
+        caller: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The folder as the file routes spell it: empty, the shared tree,
+        for the server's own organisation, and ``users/NAME`` for any
+        other.
+
+    Raises:
+        HTTPException: 404 when there is no such organisation, or it is
+            not the one the caller is confined to.
+    """
+    org_check(org, confine_read(caller), registry)
+    return store.orgFolder_find(org)
+
+
+@router.put(
+    "/orgs/{org}/files/{filePath:path}",
+    response_model=FileStoredResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def orgFile_put(
+    filePath: str,
+    request: Request,
+    root: str = Depends(orgRoot_find),
+    store: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("files:write")),
+    ifNoneMatch: str | None = Header(default=None, alias="If-None-Match"),
+    declared: str | None = Header(default=None, alias=AGENT_HEADER),
+) -> FileStoredResponse:
+    """Store the request body as a file of an organisation.
+
+    This is the address in full of what ``PUT /files`` reaches by the
+    older spelling: ``/orgs/musings/files/a`` is ``/files/a``, and
+    ``/orgs/reza/files/a`` is ``/files/users/reza/a``.
+
+    Args:
+        filePath: Target path relative to the organisation's files.
+        request: The incoming request, whose body is the file content.
+        root: The organisation's folder.
+        store: File store.
+        grant: None for the service token; the grant of a paired agent.
+        ifNoneMatch: ``*`` to refuse if a file is already there.
+        declared: The name a holder of the service token gives itself.
+
+    Returns:
+        The stored path, relative to the organisation's files, with the
+        byte count and SHA-256 digest.
+
+    Raises:
+        HTTPException: As ``PUT /files``; and 404 for an unknown organisation.
+    """
+    return await upload_store(
+        store,
+        filePath,
+        request.stream(),
+        grant is not None,
+        saver_resolve(grant, declared),
+        ifNoneMatch == CREATE_ONLY,
+        root,
+    )
+
+
+@router.get("/orgs/{org}/files", response_model=None)
+@router.get("/orgs/{org}/files/{filePath:path}", response_model=None)
+async def orgFile_get(
+    filePath: str = "",
+    root: str = Depends(orgRoot_find),
+    store: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("files:read")),
+) -> FileResponse | JSONResponse:
+    """Return a file of an organisation, or a listing when the path is a directory.
+
+    Args:
+        filePath: Path relative to the organisation's files; empty lists
+            the folder itself.
+        root: The organisation's folder.
+        store: File store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The file as a raw byte response, or the directory listing, whose
+        path is relative to the organisation's files.
+
+    Raises:
+        HTTPException: As ``GET /files``; and 404 for an unknown organisation.
+    """
+    return entry_answer(store, filePath, grant is not None, root)
 
 
 @router.put(
     "/rooms/{room}/files/{filePath:path}",
+    response_model=FileStoredResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+@router.put(
+    "/orgs/{org}/rooms/{room}/files/{filePath:path}",
     response_model=FileStoredResponse,
     status_code=status.HTTP_201_CREATED,
 )
@@ -594,6 +699,8 @@ async def roomFile_put(
 
 @router.get("/rooms/{room}/files", response_model=None)
 @router.get("/rooms/{room}/files/{filePath:path}", response_model=None)
+@router.get("/orgs/{org}/rooms/{room}/files", response_model=None)
+@router.get("/orgs/{org}/rooms/{room}/files/{filePath:path}", response_model=None)
 async def roomFile_get(
     filePath: str = "",
     root: str = Depends(roomRoot_find),

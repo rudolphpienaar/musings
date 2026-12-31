@@ -71,7 +71,7 @@ from app.api.v1.routes.files import (
     target_checkIsWritable,
     upload_store,
 )
-from app.api.v1.routes.rooms import room_resolve
+from app.api.v1.routes.rooms import address_resolve
 from app.core.config import (
     CONNECTOR_KEY_DIR_NAME,
     CONNECTOR_KEY_FILE_NAME,
@@ -318,7 +318,7 @@ async def messages_list(
     Raises:
         HTTPException: 404 when there is no room of that name.
     """
-    messages: list[Message] = await room_resolve(room, main, registry).message_list()
+    messages: list[Message] = await address_resolve(room, main, registry).message_list()
     start: int = 0
     cursorKnown: bool = True
     if afterId is not None:
@@ -361,7 +361,7 @@ async def message_post(
         HTTPException: 404 when there is no room of that name. A post
             does not make a room.
     """
-    store: MessageStore = room_resolve(payload.room, main, registry)
+    store: MessageStore = address_resolve(payload.room, main, registry)
     message: Message = await store.message_post(
         MessageCreate(content=SPARK_MARKER + payload.content, author=grant.agent)
     )
@@ -388,7 +388,7 @@ async def rooms_list(
         Each room's name, how many messages it holds, when the newest
         was posted, its topic and the folder its files are saved under.
     """
-    return await rooms.rooms_list(main, registry, grant, files)
+    return await rooms.rooms_list(None, main, registry, grant, files)
 
 
 @router.get("/feed", response_model=RoomFeed)
@@ -417,7 +417,7 @@ async def feed_read(
     Raises:
         HTTPException: 404 when a named room does not exist.
     """
-    return await rooms.feed_read(after, roomNames, limit, main, registry, _grant)
+    return await rooms.feed_read(None, after, roomNames, limit, main, registry, _grant)
 
 
 @router.get("/files", response_model=None)

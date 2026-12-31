@@ -194,6 +194,29 @@ class RoomTimers:
         """
         return self.timers.pop(room, None) is not None
 
+    def timer_move(self, room: str, moved: str) -> bool:
+        """Keep a room's timer under the word the room is now known by.
+
+        Args:
+            room: The word the room was known by.
+            moved: The word it is known by now.
+
+        Returns:
+            True if it had a timer.
+
+        Example:
+            >>> timers = RoomTimers()
+            >>> made = timers.timer_set("dharma", 300, "anyone?", "rudolph", 5)
+            >>> timers.timer_move("dharma", "films/dharma"), timers.timer_get("films/dharma").room
+            (True, 'films/dharma')
+        """
+        timer: RoomTimer | None = self.timers.pop(room, None)
+        if timer is None:
+            return False
+        timer.room = moved
+        self.timers[moved] = timer
+        return True
+
     async def timers_run(
         self,
         room_find: Callable[[str], MessageStore | None],

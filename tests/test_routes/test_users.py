@@ -141,8 +141,9 @@ def test_a_confined_grant_sees_its_own_room_and_no_other(
             headers=reza,
         )
         assert answer.status_code == 404, (method, path, answer.status_code)
+    # Since 0.41.0 a user owns an organisation and may make rooms in it; before, this was refused.
     made = test_client.post(f"{API}/rooms", json={"name": "mine"}, headers=reza)
-    assert made.status_code == 403 and "may not make rooms" in made.json()["detail"]
+    assert made.status_code == 201 and made.json()["org"] == "reza"
     assert [
         line["content"]
         for line in test_client.get(f"{API}/rooms/main/messages", headers=auth_headers).json()

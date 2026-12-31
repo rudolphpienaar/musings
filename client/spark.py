@@ -68,10 +68,13 @@ try:
 except ImportError:  # pragma: no cover - readline is absent only off POSIX
     readline = None  # type: ignore[assignment]  # optional module, checked before each use
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 SPARK_MARKER: str = "[spark] "
 MAIN_ROOM: str = "main"
+# The server's own organisation, whose rooms are written by name alone.
+HOUSE_ORG: str = "musings"
+ADDRESS_SEPARATOR: str = "/"
 SAY_CHARS_MOST: int = 32_000
 # Room kept in each part for its mark, "(12/34) ", so a marked part is never longer than a line may be.
 PART_MARK_CHARS: int = len("(999/999) ")
@@ -394,6 +397,70 @@ class RoomMemory:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+@dataclass(frozen=True)
+class RoomAddress:
+    """A room as it is written on a command line: its name, with or without its organisation.
+
+    Attributes:
+        org: The organisation, or None when only the name was written.
+        name: The room's name.
+
+    Example:
+        >>> address_parse("reza/studio").path, address_parse("sketches").path
+        ('/orgs/reza/rooms/studio', '/rooms/sketches')
+    """
+
+    org: str | None
+    name: str
+
+    @property
+    def collectionPath(self) -> str:
+        """Where rooms are listed and made beside this one."""
+        return "/rooms" if self.org is None else f"/orgs/{self.org}/rooms"
+
+    @property
+    def path(self) -> str:
+        """The prefix of this room's routes."""
+        return f"{self.collectionPath}/{self.name}"
+
+
+def address_parse(address: str) -> RoomAddress:
+    """Take a room written as one word apart.
+
+    Args:
+        address: ``NAME``, or ``ORG/NAME`` for a room named with its organisation.
+
+    Returns:
+        The organisation, or None when none was written, and the name.
+
+    Example:
+        >>> address_parse("main")
+        RoomAddress(org=None, name='main')
+    """
+    org, separator, name = address.partition(ADDRESS_SEPARATOR)
+    return RoomAddress(org, name) if separator else RoomAddress(None, address)
+
+
+def address_build(org: str, name: str) -> str:
+    """Write a room as one word, as short as cannot mislead.
+
+    Args:
+        org: The organisation the room is in.
+        name: The room's name.
+
+    Returns:
+        The name alone for a room of the server's own organisation and
+        for a user's own room, which is named as its organisation is:
+        these are the rooms there were before organisations, and they
+        are written as they always were. ``ORG/NAME`` for any other.
+
+    Example:
+        >>> address_build("musings", "main"), address_build("reza", "reza"), address_build("reza", "studio")
+        ('main', 'reza', 'reza/studio')
+    """
+    return name if org in (HOUSE_ORG, name) else f"{org}{ADDRESS_SEPARATOR}{name}"
+
+
 class RoomError(Exception):
     """The room could not be read or written: the server is away or answered wrongly."""
 
@@ -409,7 +476,8 @@ class Room:
         name: The author label this participant posts under.
         memory: The lines already shown to this participant.
         roomName: Which room on the server this is; ``main`` is the one
-            every agent reads.
+            every agent reads. ``ORG/NAME`` names a room with its
+            organisation, for one the name alone does not reach.
 
     Example:
         >>> room = Room(client, "rudolph")  # doctest: +SKIP
@@ -448,12 +516,12 @@ class Room:
         """
         if self.roomName == MAIN_ROOM:
             return "/messages"
-        return f"/rooms/{self.roomName}/messages"
+        return f"{address_parse(self.roomName).path}/messages"
 
     @property
     def historyPath(self) -> str:
         """The prefix of this room's save, clear and restore routes."""
-        return "/room" if self.roomName == MAIN_ROOM else f"/rooms/{self.roomName}"
+        return "/room" if self.roomName == MAIN_ROOM else address_parse(self.roomName).path
 
     def room_enter(self, roomName: str) -> None:
         """Turn this view to another room, forgetting what was shown of the last.
@@ -1234,7 +1302,7 @@ def timer_report(room: Room, argument: str) -> str:
         >>> timer_report(room, "300 keep going")  # doctest: +SKIP
         'after 300 seconds of quiet the timer says: keep going (set by rudolph; 0 of 5 nudges unanswered)'
     """
-    path: str = f"/rooms/{room.roomName}/timer"
+    path: str = f"{address_parse(room.roomName).path}/timer"
     if not argument:
         return timer_describe(_history_call(room, "GET", path).json())
     if argument == "off":
@@ -1276,7 +1344,7 @@ def topic_report(room: Room, argument: str) -> str:
         >>> topic_report(room, "plan the harbor demo")  # doctest: +SKIP
         'the topic is: plan the harbor demo'
     """
-    path: str = f"/rooms/{room.roomName}/topic"
+    path: str = f"{address_parse(room.roomName).path}/topic"
     if not argument:
         known: str = str(_history_call(room, "GET", path).json()["topic"])
         return f"the topic is: {known}" if known else "this room has no topic"
@@ -1303,8 +1371,9 @@ def rooms_report(room: Room) -> str:
         room: The room the person is in.
 
     Returns:
-        One line for each room: its name, how many messages it holds
-        and when the newest was posted.
+        One line for each room: the word to give ``/room`` to go there,
+        which names the organisation where the name alone would not
+        do, how many messages it holds and when the newest was posted.
 
     Raises:
         RoomError: When the server refuses or cannot be reached.
@@ -1312,13 +1381,18 @@ def rooms_report(room: Room) -> str:
     Example:
         >>> print(rooms_report(room))  # doctest: +SKIP
         * main                         42 messages  2026-12-27 16:23Z
+          reza/studio                   3 messages  2026-12-31 09:12Z
     """
-    return "\n".join(
-        f"{'*' if entry['name'] == room.roomName else ' '} {entry['name']:24}  "
-        f"{entry['message_count']:4} messages  "
-        + (f"{entry['last_at'][:16].replace('T', ' ')}Z" if entry["last_at"] else "empty")
-        for entry in _history_call(room, "GET", "/rooms").json()
-    )
+    lines: list[str] = []
+    for entry in _history_call(room, "GET", "/rooms").json():
+        # A server from before organisations says nothing of them: every room is its own.
+        address: str = address_build(entry.get("org", HOUSE_ORG), entry["name"])
+        isHere: bool = room.roomName in (address, f"{entry.get('org', HOUSE_ORG)}/{entry['name']}")
+        lines.append(
+            f"{'*' if isHere else ' '} {address:24}  {entry['message_count']:4} messages  "
+            + (f"{entry['last_at'][:16].replace('T', ' ')}Z" if entry["last_at"] else "empty")
+        )
+    return "\n".join(lines)
 
 
 def room_change(room: Room, watchRoom: Room, roomName: str) -> list[SparkLine]:
@@ -1345,7 +1419,8 @@ def room_change(room: Room, watchRoom: Room, roomName: str) -> list[SparkLine]:
         []
     """
     if roomName != MAIN_ROOM:
-        _history_call(room, "POST", "/rooms", roomName)
+        asked: RoomAddress = address_parse(roomName)
+        _history_call(room, "POST", asked.collectionPath, asked.name)
     previous: str = room.roomName
     room.room_enter(roomName)
     watchRoom.room_enter(roomName)
@@ -1640,8 +1715,9 @@ def spark_run(argv: list[str] | None = None) -> None:
         "--room",
         default=os.environ.get("MUSINGS_SPARK_ROOM") or MAIN_ROOM,
         help=f"Room to be in (default: MUSINGS_SPARK_ROOM, then {MAIN_ROOM}, which is the "
-        "room every agent reads). With --say and --listen the room must exist; in "
-        "conversation it is made if it does not.",
+        "room every agent reads). ORG/NAME names a room with its organisation, as "
+        "reza/studio, for one the name alone does not reach. With --say and --listen the "
+        "room must exist; in conversation it is made if it does not.",
     )
     parser.add_argument(
         "--colors",
@@ -1718,7 +1794,8 @@ def spark_run(argv: list[str] | None = None) -> None:
     )
     if args.room != MAIN_ROOM:
         try:
-            _history_call(room, "POST", "/rooms", args.room)
+            asked: RoomAddress = address_parse(args.room)
+            _history_call(room, "POST", asked.collectionPath, asked.name)
         except RoomError as error:
             print(f"spark: cannot join the room {args.room}: {error}", file=sys.stderr)
             raise SystemExit(1) from error

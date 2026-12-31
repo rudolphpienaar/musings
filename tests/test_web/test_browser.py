@@ -264,6 +264,13 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert (userFiles_get(tmp_path, "reza") / "for-reza.txt").read_text() == "made for reza"
     rezaLines = [each for each in Room(admin, "muse", roomName="reza").lines_list()]
     assert [(each.author, each.text) for each in rezaLines] == [("reza", "hello from reza")]
+    assert report["userMadeSeats"] == ["reza", "studio"], "an owner makes a room without leave to manage rooms"
+    assert report["userOrgHeads"] == [], "one who sees a single organisation is not shown its name over the rooms"
+    assert report["userBackLines"] == ["hello from reza"], "the room on show is hers again, with its own lines only"
+    assert report["ownerOrgHeads"] == ["+musings", "+reza"]
+    assert report["ownerSeatsGrouped"][-2:] == ["reza", "studio"], "her rooms stand together, last"
+    studioLines = [each for each in Room(admin, "muse", roomName="reza/studio").lines_list()]
+    assert [(each.author, each.text) for each in studioLines] == [("reza", "in the studio")]
     from app import __version__ as serverVersion
 
     assert report["serverShown"].endswith(f"  v{serverVersion}")

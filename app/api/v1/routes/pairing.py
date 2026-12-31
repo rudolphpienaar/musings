@@ -87,7 +87,7 @@ from app.services import pairing_store
 from app.services.file_store import FileStore, file_store_get
 from app.services.layout import FILES_DIR_NAME, HOUSE_ORG_NAME
 from app.services.message_store import MAIN_ROOM_NAME, RoomNameError, name_check
-from app.services.room_registry import RoomRegistry, room_registry_get
+from app.services.room_registry import RoomRef, RoomRegistry, room_registry_get
 from app.services.oauth_clients import (
     ClientCredentials,
     ClientError,
@@ -608,7 +608,7 @@ def _refreshToken_redeem(
 
 
 @router.post("/pairing/approve", response_model=PairStatus)
-def pairing_approve(
+async def pairing_approve(
     payload: PairApproval,
     response: Response,
     store: PairingStore = Depends(pairing_store_get),
@@ -618,10 +618,13 @@ def pairing_approve(
 ) -> PairStatus:
     """Administrator: approve the request a device is showing the code for.
 
-    With ``home`` the agent becomes a user: a room and a folder of its
-    own name are made if they are not there, and the grant is confined
-    to them. Approving a second device for the same user gives it the
-    same room and folder.
+    With ``home`` the agent becomes a user: an organisation of its own
+    name is made if it is not there, with a room of that name and a
+    folder of files, and the grant is confined to the organisation. A
+    room of the user's name that the server's own organisation already
+    had is moved into the user's, with all that was said in it.
+    Approving a second device for the same user gives it the same
+    organisation.
 
     Args:
         payload: The code, and the agent and scopes being granted.
@@ -653,6 +656,10 @@ def pairing_approve(
     except PairingMismatchError as error:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     if payload.home:
+        registry.org_create(payload.agent)
+        earlier = RoomRef(registry.house, payload.agent)
+        if earlier in registry.rooms and RoomRef(payload.agent, payload.agent) not in registry.rooms:
+            await registry.room_move(earlier, payload.agent)
         registry.room_create(payload.agent, payload.agent)
         files.userFolder_make(payload.agent)
     return PairStatus(status="approved")

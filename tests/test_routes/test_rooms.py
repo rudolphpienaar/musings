@@ -54,7 +54,9 @@ def test_a_new_room_is_separate_from_the_main_room(test_client: TestClient, auth
     """What is said in one room is not seen in another."""
     made = test_client.post(ROOMS, json={"name": "sketches"}, headers=auth_headers)
     assert made.status_code == 201
-    assert made.json() == {"name": "sketches", "message_count": 0, "last_at": None, "topic": "", "files_home": ""}
+    assert made.json() == {
+        "name": "sketches", "message_count": 0, "last_at": None, "topic": "", "files_home": "", "org": "musings",
+    }
     again = test_client.post(ROOMS, json={"name": "sketches"}, headers=auth_headers)
     assert again.status_code == 200
 

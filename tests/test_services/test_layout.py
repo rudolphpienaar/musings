@@ -26,7 +26,7 @@ from app.services.layout import (
 )
 from app.services.message_store import MessageStore
 from app.services.pairing_store import PairingStore, pairing_store_get
-from app.services.room_registry import RoomDuplicateError, RoomRegistry
+from app.services.room_registry import RoomRegistry
 from tests.test_routes.test_users import ALL, API, user_pair
 
 # A base directory as the server kept it before the layout: what lies where, and what it holds.
@@ -216,12 +216,16 @@ def test_a_clients_path_and_its_place_on_disk_are_each_found_from_the_other(tmp_
     assert layout.place_find(("users",)) is None and layout.place_find(("rooms",)) is None
 
 
-def test_one_room_name_in_two_organisations_stops_the_server_starting(tmp_path: Path) -> None:
-    """Rooms are found by name alone, so the registry will not choose between two."""
-    for org in ("musings", "reza"):
+def test_two_organisations_may_each_have_a_room_of_one_name(tmp_path: Path) -> None:
+    """Rooms are known by organisation and name since 0.41.0, so the same name twice is two rooms."""
+    for org in ("films", "reza"):
         (tmp_path / org / "sketches").mkdir(parents=True)
-    with pytest.raises(RoomDuplicateError, match="sketches"):
-        RoomRegistry().orgs_open(tmp_path, "musings")
+    registry = RoomRegistry()
+    assert registry.orgs_open(tmp_path, "musings") == 2
+    assert [ref.address for ref in registry.refs_list()] == ["films/sketches", "reza/sketches"]
+    with pytest.raises(rr.RoomAmbiguousError, match="films, reza"):
+        registry.room_find("sketches")
+    assert registry.room_find("sketches", prefer="reza") == rr.RoomRef("reza", "sketches")
 
 
 def test_the_registry_makes_a_users_room_in_the_users_organisation(tmp_path: Path) -> None:
