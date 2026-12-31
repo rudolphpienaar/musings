@@ -38,7 +38,18 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Scope = Literal["messages:read", "messages:post", "rooms:manage", "files:read", "files:write"]
+Scope = Literal[
+    "messages:read", "messages:post", "rooms:manage", "files:read", "files:write", "server:admin"
+]
+# What a device may ask for, and an approval give: every scope but the administrator's.
+AskScope = Literal["messages:read", "messages:post", "rooms:manage", "files:read", "files:write"]
+# The scope of one who administers the server from a paired device: makes organisations,
+# moves rooms, and admits agents anywhere. No device may ask for it and no approval gives
+# it; the holder of the service token adds it to a grant that exists.
+ADMIN_SCOPE: Scope = "server:admin"
+# What the owner of an organisation may give an agent it admits, and no more.
+AGENT_SCOPES: tuple[Scope, ...] = ("messages:read", "messages:post")
+AGENT_FILE_SCOPES: tuple[Scope, ...] = ("files:read", "files:write")
 
 AGENT_PATTERN: str = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 # A user's name is an agent's name with no dot in it, so that it can follow
@@ -120,7 +131,7 @@ class PairRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     agent: str = Field(pattern=AGENT_PATTERN)
-    scopes: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES))
+    scopes: frozenset[AskScope] = Field(min_length=1, max_length=len(ALL_SCOPES))
 
 
 class PairApproval(PairRequest):
@@ -133,6 +144,8 @@ class PairApproval(PairRequest):
         userCode: The verification code the device displayed.
         home: Make the agent a user: give it a room and a folder of its
             own name, and confine the grant to them.
+        admin: Let the device administer the server: its grant carries
+            ``server:admin`` beside the scopes approved. Not with ``home``.
 
     Example:
         >>> PairApproval(agent="dot", scopes=["messages:read"], user_code="0A1B2C3D4E").userCode
@@ -141,6 +154,7 @@ class PairApproval(PairRequest):
 
     userCode: str = Field(pattern=USER_CODE_PATTERN, alias="user_code")
     home: bool = False
+    admin: bool = False
 
 
 class PairPoll(BaseModel):
@@ -255,8 +269,10 @@ class PairGrant(BaseModel):
             for a paired device.
         resource: The resource the grant's tokens are for, or None for a
             paired device.
-        home: The user the grant is confined to, or None for a grant
-            that sees the whole server.
+        home: The organisation the grant is confined to, or None for a
+            grant that sees the whole server.
+        rooms: The rooms an admitted agent is held to, or None.
+        admittedBy: Who admitted the agent, for one an owner admitted.
 
     Example:
         >>> grant = PairGrant(grantId="g1", agent="dot", scopes=["messages:read"], renewableUntil=9.0)
@@ -273,6 +289,8 @@ class PairGrant(BaseModel):
     clientId: str | None = Field(default=None, serialization_alias="client_id")
     resource: str | None = None
     home: str | None = None
+    rooms: list[str] | None = None
+    admittedBy: str | None = Field(default=None, serialization_alias="admitted_by")
 
 
 class PairPending(BaseModel):
@@ -328,7 +346,7 @@ class GrantWidening(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    add: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES))
+    add: frozenset[Scope] = Field(min_length=1, max_length=len(ALL_SCOPES) + 1)
 
 
 class UserKnown(BaseModel):

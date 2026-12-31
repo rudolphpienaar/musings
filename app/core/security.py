@@ -26,7 +26,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import API_PREFIX, settings_get
-from app.models.pairing import Scope
+from app.models.pairing import ADMIN_SCOPE, Scope
 from app.services.pairing_store import (
     Grant,
     PairingStore,
@@ -164,6 +164,55 @@ def message_verify(scope: Scope, owner: bool = False) -> Callable[..., Grant | N
         return grant
 
     return grant_resolve
+
+
+def grant_checkIsAdmin(grant: Grant | None) -> bool:
+    """Say whether a caller administers the server.
+
+    Args:
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        True for the service token, and for a grant that sees the whole
+        server and has been given the administrator's scope.
+
+    Example:
+        >>> grant_checkIsAdmin(None)
+        True
+        >>> grant_checkIsAdmin(Grant("g1", "dot", ["messages:read"], "a", 1.0, "r", 2.0))
+        False
+    """
+    return grant is None or (grant.home is None and ADMIN_SCOPE in grant.scopes)
+
+
+def admin_verify(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    store: PairingStore = Depends(pairing_store_get),
+) -> Grant | None:
+    """Guard a route that is the administrator's (FastAPI dependency).
+
+    Args:
+        credentials: The parsed ``Authorization`` header.
+        store: Pairing store.
+
+    Returns:
+        None for the service token; the grant of a paired administrator.
+
+    Raises:
+        HTTPException: 401 for a missing, unknown or expired token; 403
+            for a grant that does not administer the server.
+
+    Example:
+        >>> try:
+        ...     admin_verify(None, PairingStore())
+        ... except HTTPException as error:
+        ...     print(error.status_code)
+        401
+    """
+    grant: Grant | None = caller_resolve(credentials, store)
+    if not grant_checkIsAdmin(grant):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an administrator may do that.")
+    return grant
 
 
 def caller_resolve(

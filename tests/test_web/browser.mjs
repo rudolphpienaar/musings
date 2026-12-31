@@ -648,6 +648,26 @@ try {
     await type('#sayText', 'in the studio');
     await enter();
     await until('her line in the room she made', `[...document.querySelectorAll('.line:not([data-alive]) .line-text')].some((each) => each.textContent === 'in the studio')`);
+    // She lets her own agent in, to the one room she names. The agent paired as any device does and showed a code.
+    const form = new URLSearchParams({ client_id: 'sol', scope: 'messages:read messages:post rooms:manage files:read' });
+    const asked = await (await fetch(`${API}/oauth/device_authorization`, { method: 'POST', body: form })).json();
+    await type('#sayText', `/admit ${asked.user_code.toLowerCase()} sol studio`);
+    await enter();
+    await until('told the agent was admitted', `document.getElementById('bay').textContent.includes('Admitted sol to studio')`);
+    const collect = new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: asked.device_code });
+    const agentTokens = await (await fetch(`${API}/oauth/token`, { method: 'POST', body: collect })).json();
+    const asAgent = { Authorization: `Bearer ${agentTokens.access_token}` };
+    report.agentScope = agentTokens.scope;
+    report.agentRooms = (await (await fetch(`${API}/rooms`, { headers: asAgent })).json()).map((room) => `${room.org}/${room.name}`);
+    report.agentOutside = (await fetch(`${API}/rooms/reza/messages`, { headers: asAgent })).status;
+    await type('#sayText', '/agents');
+    await enter();
+    await until('her agent listed', `[...document.querySelectorAll('#bay .bay-name')].some((each) => each.textContent === 'sol')`);
+    report.agentRow = await js(`document.querySelector('#bay .bay-row').textContent`);
+    await type('#sayText', '/dismiss sol');
+    await enter();
+    await until('told the agent was dismissed', `document.getElementById('bay').textContent.includes('Dismissed sol')`);
+    report.agentAfter = (await fetch(`${API}/rooms`, { headers: asAgent })).status;
     await type('#sayText', '/room reza');
     await enter();
     await until('back in her first room by its name alone', `document.getElementById('title').textContent === 'reza'`);

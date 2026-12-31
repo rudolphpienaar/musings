@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings_get
-from app.services import room_timers
+from app.services import pairing_store, room_timers
 from app.services.pairing_store import pairing_store_get
 from tests.test_routes.test_users import ALL, API, user_pair
 from tests.test_services.test_layout import served
@@ -53,10 +53,12 @@ def test_every_route_that_names_a_room_or_an_organisation_is_closed_to_a_confine
         if "{room}" not in path and "{org}" not in path:
             continue
         asked = path.replace("{org}", "films").replace("{room}", "sketches").replace("{filePath}", "x.txt")
+        asked = asked.replace("{grantId}", "0" * 32)
         assert "{" not in asked, f"{path} has a part this sweep does not know how to fill"
         for method in methods:
             answer = test_client.request(method.upper(), asked, json={}, headers=reza)
-            expected = 401 if path.endswith("/move") else 404
+            # Moving a room is the administrator's: refused as such before the room is even looked for.
+            expected = 403 if path.endswith("/move") else 404
             assert answer.status_code == expected, (method, path, answer.status_code, answer.text)
             assert test_client.request(method.upper(), asked, json={}).status_code == 401, (method, path)
             swept.append(f"{method} {path}")
@@ -142,7 +144,7 @@ def test_a_confined_grant_is_held_to_its_organisation_by_every_spelling(
         assert answer.status_code == 404, (path, answer.status_code, answer.text)
     for method, path in (("POST", "/orgs"), ("POST", "/orgs/reza/rooms/sketches/move")):
         answer = test_client.request(method, API + path, json=body, headers=reza)
-        assert answer.status_code == 401, (method, path, answer.status_code)
+        assert answer.status_code == 403, (method, path, answer.status_code)
 
     feed = test_client.get(f"{API}/rooms/feed?after=0", headers=reza).json()["messages"]
     assert {(line["org"], line["room"]) for line in feed} == {("reza", "sketches")}
@@ -364,3 +366,241 @@ def test_a_client_that_knows_nothing_of_organisations_loses_nothing(
         waiting = client.get(f"{API}/rooms/feed?after={cursor}", headers=again).json()
         assert [line["author"] for line in waiting["messages"]] == ["topic"]
         assert lines_read(client, again, "/rooms/reza") == ["in reza"]
+
+
+def device_begin(client: TestClient, name: str, scopes: list[str]) -> dict[str, str]:
+    """Start a device pairing as an agent would, and return its two codes."""
+    begun = client.post(f"{API}/oauth/device_authorization", data={"client_id": name, "scope": " ".join(scopes)})
+    assert begun.status_code == 200, begun.text
+    return begun.json()
+
+
+def device_collect(client: TestClient, begun: dict[str, str]) -> dict[str, str]:
+    """Collect the tokens of an approved pairing, as a bearer header."""
+    tokens = client.post(
+        f"{API}/oauth/token",
+        data={"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": begun["device_code"]},
+    )
+    assert tokens.status_code == 200, tokens.text
+    return {"Authorization": f"Bearer {tokens.json()['access_token']}"}
+
+
+def agent_admit(
+    client: TestClient, owner: dict[str, str], org: str, name: str, **more: object
+) -> dict[str, str]:
+    """Pair an agent and have an owner admit it; return the agent's bearer header."""
+    begun = device_begin(client, name, ALL)
+    body = {"user_code": begun["user_code"], "agent": name} | more
+    admitted = client.post(f"{API}/orgs/{org}/admit", json=body, headers=owner)
+    assert admitted.status_code == 201, admitted.text
+    return device_collect(client, begun)
+
+
+def test_an_owner_admits_an_agent_which_is_held_to_the_organisation_and_given_little(
+    test_client: TestClient, auth_headers, paired
+) -> None:
+    """The agent asked for everything; it gets reading and posting, in her rooms, and none of her powers."""
+    test_client.post(f"{API}/rooms", json={"name": "sketches"}, headers=auth_headers)
+    reza = user_pair(test_client, auth_headers, "reza", USER_SCOPES)
+    test_client.post(f"{API}/rooms", json={"name": "studio"}, headers=reza)
+    sol = agent_admit(test_client, reza, "reza", "sol")
+
+    listed = test_client.get(f"{API}/orgs/reza/agents", headers=reza).json()
+    assert [(each["agent"], each["scopes"], each["rooms"], each["admitted_by"]) for each in listed] == [
+        ("sol", ["messages:post", "messages:read"], None, "reza")
+    ]
+    assert [(room["org"], room["name"]) for room in test_client.get(f"{API}/rooms", headers=sol).json()] == [
+        ("reza", "reza"), ("reza", "studio"),
+    ]  # fmt: skip
+    assert line_post(test_client, sol, "/rooms/studio", "sol here") == 201
+    said = test_client.get(f"{API}/rooms/studio/messages", headers=reza).json()
+    assert [(line["author"], line["org"]) for line in said] == [("sol", "reza")]
+
+    body = {"content": "x", "text": "x", "name": "x", "seconds": 60}
+    admit = {"user_code": "0A1B2C3D4E", "agent": "x"}
+    for method, path, status in (
+        ("GET", "/rooms/main/messages", 404), ("GET", "/rooms/sketches/messages", 404),
+        ("GET", "/orgs/musings/rooms", 404), ("GET", "/messages", 404),
+        ("POST", "/rooms", 403), ("POST", "/orgs/reza/rooms", 403), ("PUT", "/rooms/studio/topic", 403),
+        ("POST", "/orgs/reza/admit", 403), ("GET", "/orgs/reza/agents", 403),
+        ("DELETE", f"/orgs/reza/agents/{listed[0]['grant_id']}", 403),
+        ("GET", "/files", 403), ("PUT", "/files/x.txt", 403), ("POST", "/orgs", 403),
+        ("POST", "/orgs/reza/rooms/studio/move", 403),
+    ):  # fmt: skip
+        sent = admit if path.endswith("/admit") else {"name": "x"} if path.endswith(("/rooms", "/orgs")) else body
+        answer = test_client.request(method, API + path, json=sent, headers=sol)
+        assert answer.status_code == status, (method, path, answer.status_code, answer.text)
+    assert test_client.get(f"{API}/orgs", headers=sol).json()[0]["mine"] is False
+
+    dismissed = test_client.delete(f"{API}/orgs/reza/agents/{listed[0]['grant_id']}", headers=reza)
+    assert dismissed.status_code == 200 and dismissed.json()["agent"] == "sol"
+    assert test_client.get(f"{API}/rooms", headers=sol).status_code == 401
+    assert test_client.get(f"{API}/orgs/reza/agents", headers=reza).json() == []
+    assert test_client.get(f"{API}/rooms", headers=reza).status_code == 200, "her own grant is not an agent's"
+
+
+def test_an_agent_held_to_named_rooms_sees_no_other_room_of_the_organisation(
+    test_client: TestClient, auth_headers, paired
+) -> None:
+    """Rooms listed, the feed, and every spelling of a room: the ones named, and nothing else of hers."""
+    reza = user_pair(test_client, auth_headers, "reza", ALL)
+    for name in ("studio", "private"):
+        test_client.post(f"{API}/rooms", json={"name": name}, headers=reza)
+        assert line_post(test_client, reza, f"/rooms/{name}", f"in {name}") == 201
+    begun = device_begin(test_client, "sol", ALL)
+    body = {"user_code": begun["user_code"], "agent": "sol", "rooms": ["studio", "nowhere"], "files": True}
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body, headers=reza).status_code == 404
+    sol = agent_admit(test_client, reza, "reza", "sol", rooms=["studio"], files=True)
+
+    assert [room["name"] for room in test_client.get(f"{API}/rooms", headers=sol).json()] == ["studio"]
+    feed = test_client.get(f"{API}/rooms/feed?after=0", headers=sol).json()["messages"]
+    assert [line["room"] for line in feed] == ["studio"]
+    for path in (
+        "/rooms/private/messages", "/orgs/reza/rooms/private/messages", "/rooms/reza/messages",
+        "/rooms/feed?rooms=private", "/rooms/feed?rooms=reza/private", "/rooms/private/files",
+        "/rooms/private/topic", "/rooms/private/timer",
+    ):  # fmt: skip
+        assert test_client.get(API + path, headers=sol).status_code == 404, path
+    assert line_post(test_client, sol, "/rooms/private", "x") == 404
+    assert line_post(test_client, sol, "/orgs/reza/rooms/studio", "allowed") == 201
+    # Files are the organisation's and not a room's: with leave for files it has all of hers, and only hers.
+    assert test_client.put(f"{API}/rooms/studio/files/a.txt", content=b"made", headers=sol).status_code == 201
+    assert test_client.get(f"{API}/files/a.txt", headers=sol).content == b"made"
+    assert test_client.get(f"{API}/orgs/musings/files", headers=sol).status_code == 404
+    listed = test_client.get(f"{API}/orgs/reza/agents", headers=reza).json()
+    assert listed[0]["rooms"] == ["studio"]
+    assert listed[0]["scopes"] == ["files:read", "files:write", "messages:post", "messages:read"]
+
+
+def test_who_may_admit_and_whom(test_client: TestClient, auth_headers, paired, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the owner, an administrator or the service token; never under a name in use, and only so many."""
+    monkeypatch.setattr(settings_get(), "orgAgentsMax", 2)
+    # This test starts many pairings from one address; the limits on that are not what it is about.
+    for limit in ("MAX_PENDING_PER_ADDRESS", "MAX_STARTS_PER_ADDRESS_MINUTE", "MAX_STARTS_PER_MINUTE"):
+        monkeypatch.setattr(pairing_store, limit, 64)
+    reza = user_pair(test_client, auth_headers, "reza", USER_SCOPES)
+    ana = user_pair(test_client, auth_headers, "ana", USER_SCOPES)
+    manager = user_pair(test_client, auth_headers, "rudolph", ALL, home=False)
+    user_pair(test_client, auth_headers, "dot", ["messages:read"], home=False)
+
+    begun = device_begin(test_client, "sol", ALL)
+    body = {"user_code": begun["user_code"], "agent": "sol"}
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body, headers=ana).status_code == 404
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body, headers=manager).status_code == 403
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body).status_code == 401
+    assert test_client.post(f"{API}/orgs/musings/admit", json=body, headers=auth_headers).status_code == 403
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body | {"agent": "other"}, headers=reza).status_code == 400
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body | {"user_code": "0A1B2C3D4E"}, headers=reza).status_code == 404
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body, headers=reza).status_code == 201
+    assert test_client.post(f"{API}/orgs/reza/admit", json=body, headers=reza).status_code == 409
+    device_collect(test_client, begun)
+
+    # A name someone else on the server speaks under cannot be brought in: not an agent's, a user's or her own.
+    for taken in ("dot", "rudolph", "ana", "reza"):
+        begun = device_begin(test_client, taken, ALL)
+        refused = test_client.post(
+            f"{API}/orgs/reza/admit", json={"user_code": begun["user_code"], "agent": taken}, headers=reza
+        )
+        assert refused.status_code == 400, (taken, refused.status_code, refused.text)
+    # The same name in another owner's organisation is also taken: one name, one speaker.
+    begun = device_begin(test_client, "sol", ALL)
+    again = test_client.post(f"{API}/orgs/ana/admit", json={"user_code": begun["user_code"], "agent": "sol"}, headers=ana)
+    assert again.status_code == 400 and "already spoken under" in again.json()["detail"]
+    # A second device for her own agent is the same agent; a third agent is one too many.
+    agent_admit(test_client, reza, "reza", "sol")
+    agent_admit(test_client, auth_headers, "reza", "luna")
+    begun = device_begin(test_client, "third", ALL)
+    full = test_client.post(f"{API}/orgs/reza/admit", json={"user_code": begun["user_code"], "agent": "third"}, headers=reza)
+    assert full.status_code == 400 and "as many as it may" in full.json()["detail"]
+    # A user's own page, which asked to be a user, is not an agent to be admitted.
+    asked = test_client.post(
+        f"{API}/oauth/device_authorization", data={"client_id": "mia", "scope": "messages:read", "home": "true"}
+    ).json()
+    page = test_client.post(f"{API}/orgs/reza/admit", json={"user_code": asked["user_code"], "agent": "mia"}, headers=reza)
+    assert page.status_code == 400
+
+
+def test_an_administrators_grant_does_the_work_of_organisations_and_no_more(
+    test_client: TestClient, auth_headers, paired
+) -> None:
+    """The scope is added to a grant by the service token; no device can ask for it, and it does not approve pairings."""
+    asked = test_client.post(
+        f"{API}/oauth/device_authorization", data={"client_id": "rudolph", "scope": "messages:read server:admin"}
+    )
+    assert asked.status_code == 400 and asked.json()["error"] == "invalid_scope"
+    rudolph = user_pair(test_client, auth_headers, "rudolph", ALL, home=False)
+    reza = user_pair(test_client, auth_headers, "reza", USER_SCOPES)
+    assert test_client.post(f"{API}/orgs", json={"name": "films"}, headers=rudolph).status_code == 403
+
+    grants = {each["agent"]: each["grant_id"] for each in test_client.get(f"{API}/pairing/grants", headers=auth_headers).json()}
+    held = test_client.post(f"{API}/pairing/grants/{grants['reza']}/scopes", json={"add": ["server:admin"]}, headers=auth_headers)
+    assert held.status_code == 400, "a confined grant cannot administer the server"
+    widened = test_client.post(
+        f"{API}/pairing/grants/{grants['rudolph']}/scopes", json={"add": ["server:admin"]}, headers=auth_headers
+    )
+    assert widened.status_code == 200 and "server:admin" in widened.json()["scopes"]
+
+    assert test_client.post(f"{API}/orgs", json={"name": "films"}, headers=rudolph).status_code == 201
+    assert test_client.post(f"{API}/rooms", json={"name": "dharma"}, headers=rudolph).status_code == 201
+    moved = test_client.post(f"{API}/orgs/musings/rooms/dharma/move", json={"to": "films"}, headers=rudolph)
+    assert moved.status_code == 200 and moved.json()["org"] == "films"
+    assert test_client.post(f"{API}/orgs/reza/rooms", json={"name": "studio"}, headers=rudolph).status_code == 201
+    assert all(org["mine"] for org in test_client.get(f"{API}/orgs", headers=rudolph).json())
+    sol = agent_admit(test_client, rudolph, "reza", "sol")
+    assert line_post(test_client, sol, "/rooms/studio", "admitted by the administrator") == 201
+    assert test_client.get(f"{API}/orgs/reza/agents", headers=rudolph).json()[0]["admitted_by"] == "rudolph"
+
+    # Approval can give it in one step; a user's own page, confined, can never have it.
+    begun = device_begin(test_client, "laptop", ["messages:read", "messages:post"])
+    approval = {"user_code": begun["user_code"], "agent": "laptop", "scopes": ["messages:read", "messages:post"]}
+    both = test_client.post(f"{API}/pairing/approve", json=approval | {"admin": True, "home": True}, headers=auth_headers)
+    assert both.status_code == 400
+    assert test_client.post(f"{API}/pairing/approve", json=approval | {"admin": True}, headers=auth_headers).status_code == 200
+    laptop = device_collect(test_client, begun)
+    assert test_client.post(f"{API}/orgs", json={"name": "lab"}, headers=laptop).status_code == 201
+
+    # What gives everything else out stays with the service token.
+    begun = device_begin(test_client, "eve", ["messages:read"])
+    approve = {"user_code": begun["user_code"], "agent": "eve", "scopes": ["messages:read"]}
+    for method, path, body in (
+        ("POST", "/pairing/approve", approve), ("GET", "/pairing/grants", None), ("GET", "/pairing/pending", None),
+        ("DELETE", f"/pairing/grants/{grants['reza']}", None),
+        ("POST", f"/pairing/grants/{grants['reza']}/scopes", {"add": ["rooms:manage"]}),
+        ("GET", "/files/pairing-grants.json", None),
+    ):  # fmt: skip
+        answer = test_client.request(method, API + path, json=body, headers=rudolph)
+        assert answer.status_code in (401, 403, 404), (method, path, answer.status_code)
+    assert test_client.get(f"{API}/rooms", headers=reza).status_code == 200
+
+
+def test_agents_survive_a_restart_held_as_they_were_and_an_older_server_can_read_the_grants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_headers
+) -> None:
+    """What 0.42.0 added is kept beside the grants file, which keeps the shape a 0.41 server reads."""
+    with served(tmp_path, monkeypatch) as client:
+        reza = user_pair(client, auth_headers, "reza", ALL)
+        for name in ("studio", "private"):
+            client.post(f"{API}/rooms", json={"name": name}, headers=reza)
+        sol = agent_admit(client, reza, "reza", "sol", rooms=["studio"])
+        dot = user_pair(client, auth_headers, "dot", ["messages:read"], home=False)
+
+    main = json.loads((tmp_path / "pairing-grants.json").read_text())
+    known = {"grantId", "agent", "scopes", "accessDigest", "accessExpires", "refreshDigest",
+             "refreshExpires", "spentDigest", "clientId", "resource", "home"}  # fmt: skip
+    assert all(set(record) <= known for record in main), "nothing a 0.41 server would refuse"
+    assert {(record["agent"], record.get("home")) for record in main} == {("reza", "reza"), ("sol", "reza"), ("dot", None)}
+    more = json.loads((tmp_path / "pairing-grants-more.json").read_text())
+    assert list(more.values()) == [{"rooms": ["studio"], "admittedBy": "reza"}]
+    assert (tmp_path / "pairing-grants-more.json").stat().st_mode & 0o777 == 0o600
+
+    with served(tmp_path, monkeypatch) as client:
+        assert [room["name"] for room in client.get(f"{API}/rooms", headers=sol).json()] == ["studio"]
+        assert client.get(f"{API}/rooms/private/messages", headers=sol).status_code == 404
+        assert client.get(f"{API}/rooms/main/messages", headers=dot).status_code == 200
+
+    # If what holds an agent to its rooms cannot be read, the agent is dropped, not let further in.
+    (tmp_path / "pairing-grants-more.json").write_text("{ not json")
+    with served(tmp_path, monkeypatch) as client:
+        assert client.get(f"{API}/rooms", headers=sol).status_code == 401
+        assert client.get(f"{API}/rooms", headers=reza).status_code == 200
+        assert client.get(f"{API}/rooms/main/messages", headers=dot).status_code == 200

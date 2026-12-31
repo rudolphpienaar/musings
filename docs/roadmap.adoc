@@ -181,6 +181,18 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.42.0 -- done
+
+A user's own agents, and an administrator who is not at a shell. The owner of an organisation admits an agent by the code its device shows: `/admit CODE sol` on the owner's page, `POST /orgs/ORG/admit` beneath it. The agent is confined to the organisation, and to the rooms the owner names if any. It reads and posts, has the organisation's files if the owner says so, and has none of the owner's powers. `/agents` lists them and `/dismiss` ends one.
+
+This is what organisations were for. A collaborator arrived with an assistant of her own and there was no way to let it in but for the server's owner to approve it into everything. Now the choice is hers and it reaches only what is hers. The pairing itself is unchanged, the device grant of RFC 8628 (Denniss et al., 2019, https://www.rfc-editor.org/rfc/rfc8628); only the approver is new.
+
+An owner cannot crowd anyone else. An agent's name must be free everywhere outside the organisation, so nobody is impersonated; an organisation has at most `MUSINGS_ORG_AGENTS_MAX` agents; and an owner approves only a code shown to them, never a list of who is waiting.
+
+`server:admin` is a sixth scope, given by the holder of the service token (`musings-pair approve --admin`, or `grant --add server:admin`) and never asked for. A device that holds it makes organisations, moves rooms and admits agents anywhere, from the web client (`/org`, `/move`). Approving pairings stays with the service token.
+
+Every earlier grant and client is unchanged. The grants file keeps the shape a 0.41 server reads, with the two new facts about an agent in a file beside it, so stepping back a version loses no grant. One limit is stated plainly in the API reference: a 0.41 server does not know of the room restriction. A connector's sign-in still cannot be confined, so an agent that comes by a connector is not yet one an owner can admit.
+
 == v0.41.0 -- done
 
 Organisations, as something a user sees. Since v0.40.0 the disk has been laid out by organisation; now the API is too. A room is known by two names, its organisation's and its own, so two organisations may each have a room `sketches`. A user owns the organisation of the user's name and makes rooms in it, which until now a user could not do at all. The holder of the service token makes organisations that are no user's (`musings-pair org add films`) and moves a room from one to another with all that was said in it (`musings-pair org move dharma films`).
@@ -191,7 +203,7 @@ Every address from before still answers, which was the condition of doing this a
 
 A grant confined to an organisation is held there twice: by the shape of the path where its token is checked, and by every room route finding its room in that organisation alone. A test reads the routes from the API's own description and sends a confined stranger down each one, so a route added later is covered without being named. Owning an organisation is leave to make rooms in it, up to `MUSINGS_ORG_ROOMS_MAX` (20), and nothing more: topic, timer, save, clear and restore still need `rooms:manage`, as for anyone. Other grants make rooms in the server's organisation as before and in no one else's.
 
-A user's own agents, admitted by the user and held to the rooms the user names, are the next stage.
+A user's own agents, admitted by the user and held to the rooms the user names, came next, in v0.42.0.
 
 == v0.40.1 -- done
 

@@ -19,6 +19,7 @@ import {
     address_checkIsValid,
     address_find,
     address_parse,
+    admit_parse,
     line_parse,
     roomPath_build,
     roomsPath_build,
@@ -89,6 +90,12 @@ test('a typed word finds the room it means, and rooms gather by organisation in 
         { org: 'reza', rooms: ['reza', 'reza/studio'] },
     ]);
     assert.deepEqual(rooms_group(['main', 'reza'], {}), [{ org: 'musings', rooms: ['main', 'reza'] }]);
+});
+
+test('an admit is a code and a name, with rooms after if any, and the word files for files', () => {
+    assert.deepEqual(admit_parse('9ba80bc393 sol'), { code: '9BA80BC393', agent: 'sol', rooms: null, files: false });
+    assert.deepEqual(admit_parse(' 9BA80BC393  sol studio  files  lab '), { code: '9BA80BC393', agent: 'sol', rooms: ['studio', 'lab'], files: true });
+    assert.deepEqual(['', '9BA80BC393', 'sol 9BA80BC393', '9BA80BC39 sol', '9BA80BC393 So.l', '9BA80BC393 sol a/b'].map(admit_parse), [null, null, null, null, null, null]);
 });
 
 test('a line calls on a participant only by a whole @name, or @all', () => {

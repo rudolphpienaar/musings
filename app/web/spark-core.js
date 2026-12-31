@@ -12,6 +12,7 @@
  * - address_build, address_parse, address_find: a room as one word, `name` or `org/name`.
  * - roomPath_build, roomsPath_build: the routes of a room, and of the rooms beside it.
  * - rooms_group: the rooms gathered by organisation.
+ * - admit_parse: what a typed `/admit` asks for.
  * - mention_checkHas: whether a line calls on a participant.
  * - mentions_split: a line's text, split at the names it calls out.
  * - paths_split: split a line's text at the paths of saved files it names.
@@ -710,11 +711,48 @@ export const COMMANDS = [
     { name: 'clear', argument: '', manages: true, files: false, pill: true, help: 'empty this room; what it held is archived first' },
     { name: 'topic', argument: 'TEXT | off', manages: false, files: false, pill: true, help: 'say what this room is for, at its head and to all who read it; a manager sets and clears it' },
     { name: 'timer', argument: '300 [TEXT] | off', manages: false, files: false, pill: true, help: 'say TEXT, or speak of the topic, whenever this room has been quiet that long; a manager sets and stops it' },
+    { name: 'agents', argument: '', manages: false, files: false, pill: false, help: 'for the owner of an organisation: list the agents admitted to it' },
+    { name: 'admit', argument: 'CODE NAME [ROOM ...] [files]', manages: false, files: false, pill: false, help: 'for the owner: let your own agent in by the code it shows, to every room or to those named' },
+    { name: 'dismiss', argument: 'NAME', manages: false, files: false, pill: false, help: 'for the owner: end an agent\'s grant' },
+    { name: 'org', argument: 'NAME', manages: false, files: false, pill: false, help: 'for an administrator: make an organisation' },
+    { name: 'move', argument: 'ORG', manages: false, files: false, pill: false, help: 'for an administrator: move this room to another organisation' },
     { name: 'files', argument: 'PATH', manages: false, files: true, pill: true, help: 'browse the files agents have saved on the server, and open one' },
     { name: 'look', argument: '', manages: false, files: false, pill: true, help: 'choose how the room looks to you: speakers, spacing, typeface and size' },
     { name: 'help', argument: '', manages: false, files: false, pill: true, help: 'list these commands' },
     { name: 'quit', argument: '', manages: false, files: false, pill: false, help: 'sign this browser out' },
 ];
+
+/**
+ * What a typed `/admit` asks for.
+ *
+ * @typedef {object} AdmitRequest
+ * @property {string} code - The verification code the agent's device shows, in capitals.
+ * @property {string} agent - The name the agent paired under.
+ * @property {string[] | null} rooms - The rooms to hold it to, or null for every room of the organisation.
+ * @property {boolean} files - Whether it may also read and write the organisation's files.
+ */
+
+/**
+ * Take the argument of `/admit` apart.
+ *
+ * @param {string} argument - What followed the command.
+ * @returns {AdmitRequest | null} The request, or null if it is not a code and a name, with rooms after if any.
+ *
+ * @example
+ * ```js
+ * admit_parse('9ba80bc393 sol studio files');
+ * // { code: '9BA80BC393', agent: 'sol', rooms: ['studio'], files: true }
+ * ```
+ */
+export function admit_parse(argument) {
+    const [code = '', agent = '', ...rest] = argument.split(/\s+/).filter((each) => each !== '');
+    // No room can be named files, so the word is free to mean the organisation's files.
+    const rooms = rest.filter((each) => each !== 'files');
+    if (!/^[0-9A-Fa-f]{10}$/.test(code) || !USER_NAME_PATTERN.test(agent) || !rooms.every((room) => ROOM_NAME_PATTERN.test(room))) {
+        return null;
+    }
+    return { code: code.toUpperCase(), agent, rooms: rooms.length > 0 ? rooms : null, files: rest.includes('files') };
+}
 
 /**
  * A typed command, taken apart.
