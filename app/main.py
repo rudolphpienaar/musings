@@ -80,7 +80,7 @@ from app.services.layout import (
     layout_migrate,
 )
 from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
-from app.services.room_registry import room_registry_get
+from app.services.room_registry import address_parse, room_registry_get
 from app.services.room_timers import room_timers_get
 from app.services.rush_store import rush_store_get
 from client.transport import client_build
@@ -208,15 +208,18 @@ TIMERS_LOOK_SECONDS = 1.0
 
 
 def _room_find(name: str) -> MessageStore | None:
-    """Return a room's store by name, the main room's included.
+    """Return a room's store by the one word its timer is kept under.
 
     Args:
-        name: The room's name.
+        name: The room's name, or ``ORG/NAME``.
 
     Returns:
         Its store, or None if there is no such room.
     """
-    return message_store_get() if name == MAIN_ROOM_NAME else room_registry_get().room_get(name)
+    if name == MAIN_ROOM_NAME:
+        return message_store_get()
+    asked = address_parse(name)
+    return room_registry_get().room_get(asked.name, asked.org)
 
 
 async def room_timers_loop() -> None:

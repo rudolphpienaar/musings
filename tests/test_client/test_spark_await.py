@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from client import spark
+from client import spark, spark_await
 from client.spark import Room, spark_run
 from client.spark_await import (
     EXIT_FAILED,
@@ -281,3 +281,50 @@ def test_spark_await_as_a_process_blocks_and_then_exits_with_the_line(
     out, err = process.communicate(timeout=15)
     assert process.returncode == EXIT_LINES, err
     assert out.strip().endswith("Z #main rudolph> @duet wake up")
+
+
+def test_a_room_of_another_organisation_is_named_with_it_and_can_be_answered_by_that_word(
+    live_server: LiveServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A wait names the room by the word --room takes; the rooms there were before organisations keep theirs."""
+    client = live_server.client()
+    for org in ("films", "reza"):
+        assert client.post("/orgs", json={"name": org}).status_code == 201
+    for path, name in (("/orgs/films/rooms", "dharma"), ("/orgs/reza/rooms", "reza"), ("/rooms", "sketches")):
+        assert client.post(path, json={"name": name}).status_code == 201
+    start = lines_await(client, "duet", None, timeout=0.0, interval=0.1).cursor
+    for address in ("films/dharma", "reza", "sketches", "main"):
+        Room(client, "muse", roomName=address).line_say(f"said in {address}")
+    awaited = lines_await(client, "duet", start, timeout=5.0, interval=0.1, settle=0.2)
+    assert [(each.org, each.room, each.address) for each in awaited.lines] == [
+        ("films", "dharma", "films/dharma"), ("reza", "reza", "reza"),
+        ("musings", "sketches", "sketches"), ("musings", "main", "main"),
+    ]  # fmt: skip
+    assert [line.split()[1] for line in awaited_render(awaited.lines).splitlines()] == [
+        "#films/dharma", "#reza", "#sketches", "#main",
+    ]  # fmt: skip
+
+    monkeypatch.setattr("client.spark.transport.client_build", live_server.client)
+    with pytest.raises(SystemExit) as said:
+        spark_run(["--name", "duet", "--room", "films/dharma", "--say", "answering there"])
+    assert said.value.code in (0, None)
+    assert [line["content"] for line in client.get("/orgs/films/rooms/dharma/messages").json()] == [
+        "[spark] said in films/dharma", "[spark] answering there",
+    ]  # fmt: skip
+    room = Room(client, "duet", roomName="films/dharma")
+    assert spark.topic_report(room, "the reel").startswith("the topic is")
+    assert client.get("/orgs/films/rooms/dharma/topic").json()["topic"] == "the reel"
+    listing = spark.rooms_report(room).splitlines()
+    assert [line[:2] + line[2:26].strip() for line in listing] == [
+        "  main", "  sketches", "* films/dharma", "  reza",
+    ]  # fmt: skip
+
+
+def test_a_feed_from_a_server_that_knows_no_organisations_reads_as_it_always_did() -> None:
+    """Without the field, every room is the server's own, and its line is written as before."""
+    feed = spark_await._Feed.model_validate(
+        {"messages": [{"author": "muse", "content": "[spark] hi", "createdAt": "2026-12-27T23:07:47Z", "room": "reza", "seq": 3}], "cursor": 3}
+    )
+    lines = spark_await._lines_pick(feed, "duet")
+    assert [(each.org, each.address) for each in lines] == [("musings", "reza")]
+    assert awaited_render(lines) == "23:07:47Z #reza muse> hi"

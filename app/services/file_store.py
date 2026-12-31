@@ -575,6 +575,44 @@ class FileStore:
             return ""
         return f"{USERS_DIR_NAME}/{room}" if self.layout.filesDir_get(room).is_dir() else ""
 
+    def orgFolder_find(self, org: str) -> str:
+        """Say where the files of an organisation's rooms are saved, as the file routes spell it.
+
+        Args:
+            org: The organisation.
+
+        Returns:
+            ``users/ORG`` for an organisation that has a folder of files
+            of its own; empty, the shared tree, for the server's own
+            organisation and for one with no such folder.
+
+        Example:
+            >>> from pathlib import Path
+            >>> FileStore(Path("/nonexistent")).orgFolder_find("musings")
+            ''
+        """
+        return self.roomFolder_find(org)
+
+    def roomHome_find(self, org: str, room: str) -> str:
+        """Say where files saved through a room go, as the file routes spell it.
+
+        Args:
+            org: The organisation the room is in.
+            room: The room's name.
+
+        Returns:
+            The folder of the room's organisation. For a room of the
+            server's own organisation that is the shared tree, empty,
+            with one exception kept from before organisations: a room
+            there that is named as a user saves to that user's files.
+
+        Example:
+            >>> from pathlib import Path
+            >>> FileStore(Path("/nonexistent")).roomHome_find("musings", "main")
+            ''
+        """
+        return self.roomFolder_find(room) if org == HOUSE_ORG_NAME else self.orgFolder_find(org)
+
     def userFolder_make(self, name: str) -> None:
         """Make the folder of a user's files, which is what makes a name a user's.
 

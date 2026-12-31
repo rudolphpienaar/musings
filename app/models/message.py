@@ -34,6 +34,8 @@ class Message(BaseModel):
         createdAt: When the message was posted.
         room: The room it was posted in; ``main`` is the room behind
             ``/messages``.
+        org: The organisation the room is in; ``musings`` is the
+            server's own, where every room was before 0.41.0.
         seq: Its place in the order of everything posted on this server,
             in any room. Later messages have larger numbers, and a
             reader that remembers the largest it has seen can ask the
@@ -46,6 +48,7 @@ class Message(BaseModel):
     author: str
     createdAt: datetime
     room: str = "main"
+    org: str = "musings"
     seq: int = 0
 
 

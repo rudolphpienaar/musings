@@ -6,6 +6,15 @@ compares the ``Authorization: Bearer <token>`` header against the
 The message routes alone also accept an access token from a device
 pairing grant (see ``app.services.pairing_store``), when pairing is
 switched on. Every other protected route takes the service token only.
+
+A grant may be confined to one organisation, which the grant calls its
+``home``. Such a grant is held there twice over: ``home_check`` refuses
+every path that is not a room route, its own organisation's routes or a
+file route, and the routes themselves find its rooms and files in its
+own organisation and nowhere else. The grant whose agent is named as
+the organisation is that organisation's owner, and may make rooms in it
+whether or not it carries the scope for managing rooms. Everything else
+that scope allows, an owner needs the scope for like anyone.
 """
 
 from __future__ import annotations
@@ -27,6 +36,28 @@ from app.services.pairing_store import (
 )
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+# What an owner must be able to do before owning counts for anything: say something.
+OWNER_NEEDS_SCOPE: Scope = "messages:post"
+
+
+def grant_checkIsOwner(grant: Grant | None) -> bool:
+    """Say whether a caller owns the organisation it is confined to.
+
+    Args:
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        True for a grant confined to the organisation named as its
+        agent is, which is a user's own grant. False for the service
+        token, which is confined to nothing and may do everything.
+
+    Example:
+        >>> owner = Grant("g1", "reza", ["messages:post"], "a", 1.0, "r", 2.0, home="reza")
+        >>> grant_checkIsOwner(owner), grant_checkIsOwner(None)
+        (True, False)
+    """
+    return grant is not None and grant.home is not None and grant.home == grant.agent
 
 
 def token_verify(
@@ -61,7 +92,7 @@ def token_verify(
     return credentials.credentials
 
 
-def message_verify(scope: Scope) -> Callable[..., Grant | None]:
+def message_verify(scope: Scope, owner: bool = False) -> Callable[..., Grant | None]:
     """Build the dependency that guards one message route.
 
     The message routes are the only ones a paired agent may use. Each
@@ -70,6 +101,9 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
 
     Args:
         scope: The scope a paired agent must hold for the route.
+        owner: Whether the owner of an organisation is let through
+            without the scope, so long as it may post. The route that
+            makes a room asks for this, and no other.
 
     Returns:
         A FastAPI dependency. It yields None for the service token, whose
@@ -98,9 +132,9 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
 
         Raises:
             HTTPException: 401 for a missing, unknown or expired token;
-                403 for a paired token without the scope, or for a
-                confined grant that asks to make a room; 404 for a
-                confined grant outside its home.
+                403 for a paired token without the scope, unless the
+                route lets an owner through and the grant owns its
+                organisation; 404 for a confined grant outside its home.
         """
         if credentials is None or credentials.scheme.lower() != "bearer":
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token.")
@@ -114,7 +148,14 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
         try:
             grant: Grant = store.grant_verify(credentials.credentials, scope)
         except ScopeMissingError as error:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
+            # An owner makes rooms in its own organisation, where the check below holds it.
+            asking: Grant = store.grant_inspect(credentials.credentials)
+            isAdmitted: bool = (
+                owner and grant_checkIsOwner(asking) and OWNER_NEEDS_SCOPE in asking.scopes
+            )
+            if not isAdmitted:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
+            grant = asking
         except TokenInvalidError as error:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
         if grant.home is not None:
@@ -125,29 +166,79 @@ def message_verify(scope: Scope) -> Callable[..., Grant | None]:
     return grant_resolve
 
 
+def caller_resolve(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    store: PairingStore = Depends(pairing_store_get),
+) -> Grant | None:
+    """Say who is asking, whatever the route needs of them (FastAPI dependency).
+
+    The routes that find a room ask this, so that a confined grant's
+    rooms are looked for in its own organisation. It checks the token
+    and no scope: the route's own ``message_verify`` does that.
+
+    Args:
+        credentials: The parsed ``Authorization`` header.
+        store: Pairing store.
+
+    Returns:
+        None for the service token; the grant for a paired agent.
+
+    Raises:
+        HTTPException: 401 for a missing, unknown or expired token.
+
+    Example:
+        >>> try:
+        ...     caller_resolve(None, PairingStore())
+        ... except HTTPException as error:
+        ...     print(error.status_code)
+        401
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token.")
+    settings = settings_get()
+    if secrets.compare_digest(
+        credentials.credentials.encode("utf-8"), settings.musingsToken.encode("utf-8")
+    ):
+        return None
+    if not settings.pairingEnabled:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid bearer token.")
+    try:
+        return store.grant_inspect(credentials.credentials)
+    except TokenInvalidError as error:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
+
+
 def home_check(home: str, method: str, path: str) -> None:
     """Hold a confined grant to its home, whatever route it has reached.
 
     Every route a grant may use passes through ``message_verify``, so
     this one check covers them all, and a route added later is closed to
     a confined grant until it is named here. What is allowed: the list
-    of rooms and the feed, which their routes cut down to the one room;
-    anything under the grant's own room; the file routes, which take its
-    paths as lying under its own folder; and asking for a link to one of
-    those files.
+    of rooms and the feed, which their routes cut down to its
+    organisation; making a room, which its route allows an owner; any
+    route of one room, whose room is looked for in its organisation
+    alone; the list of organisations, cut down likewise; anything under
+    its own organisation; the file routes, which take its paths as lying
+    under its own folder; and asking for a link to one of those files.
+
+    The room routes are let through on their shape, not on the room's
+    name, since an organisation may now have several rooms. What keeps
+    them to the organisation is that each finds its room through
+    ``room_resolve``, which a test holds every one of them to.
 
     Args:
-        home: The user the grant is confined to.
+        home: The organisation the grant is confined to.
         method: The request's method.
         path: The request's path, with the API's prefix.
 
     Raises:
-        HTTPException: 403 when it asks to make a room; 404 for anything
-            else outside its home, as if it were not there.
+        HTTPException: 404 for anything outside its home, as if it were
+            not there.
 
     Example:
-        >>> home_check("reza", "GET", "/api/v1/rooms/reza/messages")
-        >>> home_check("reza", "GET", "/api/v1/rooms/main/messages")
+        >>> home_check("reza", "GET", "/api/v1/rooms/studio/messages")
+        >>> home_check("reza", "GET", "/api/v1/orgs/reza/rooms")
+        >>> home_check("reza", "GET", "/api/v1/orgs/musings/rooms")
         Traceback (most recent call last):
         ...
         fastapi.exceptions.HTTPException: 404: Not found.
@@ -156,16 +247,19 @@ def home_check(home: str, method: str, path: str) -> None:
         path.removeprefix(API_PREFIX).strip("/").split("/") if path.startswith(API_PREFIX) else []
     )
     isRooms: bool = parts[:1] == ["rooms"]
-    if isRooms and len(parts) == 1 and method == "GET":
+    isOrgs: bool = parts[:1] == ["orgs"]
+    if isRooms and len(parts) == 1 and method in ("GET", "POST"):
         return
     if isRooms and parts[1:] == ["feed"]:
         return
-    if isRooms and len(parts) >= 3 and parts[1] == home:
+    if isRooms and len(parts) >= 3:
+        return
+    if isOrgs and len(parts) == 1 and method == "GET":
+        return
+    if isOrgs and len(parts) >= 2 and parts[1] == home:
         return
     if parts[:1] in (["files"], ["save"]):
         return
     if parts == ["links"] and method == "POST":
         return
-    if isRooms and len(parts) == 1:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "This grant may not make rooms.")
     raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")

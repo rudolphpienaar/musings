@@ -42,13 +42,17 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.api.v1.routes import room as history
-from app.core.security import message_verify
+from app.api.v1.routes.pairing import userName_checkIsValid
+from app.core.config import settings_get
+from app.core.security import caller_resolve, grant_checkIsOwner, message_verify, token_verify
 from app.models.message import Message, MessageCreate
 from app.models.pairing import AGENT_PATTERN
 from app.models.room import (
     RoomCleared,
     RoomFeed,
+    OrgInfo,
     RoomInfo,
+    RoomMove,
     RoomName,
     RoomRecord,
     RoomRestored,
@@ -69,9 +73,14 @@ from app.services.message_store import (
 from app.services.pairing_store import Grant
 from app.services.room_timers import RoomTimer, RoomTimers, room_timers_get
 from app.services.room_registry import (
+    RoomAmbiguousError,
+    RoomLimitError,
+    RoomRef,
     RoomRegistry,
     RoomReservedError,
     RoomSummary,
+    RoomTakenError,
+    address_parse,
     room_registry_get,
     room_summarize,
 )
@@ -79,7 +88,10 @@ from app.services.room_registry import (
 FEED_LIMIT_DEFAULT: int = 200
 FEED_LIMIT_MAX: int = 500
 
-router = APIRouter(prefix="/rooms")
+# The room routes are written once and served twice: under /rooms, where a room is named
+# alone, and under /orgs/{org}/rooms, where its organisation is named too.
+roomRouter = APIRouter()
+router = APIRouter()
 
 
 def _info_build(summary: RoomSummary, files: FileStore | None = None) -> RoomInfo:
@@ -98,19 +110,69 @@ def _info_build(summary: RoomSummary, files: FileStore | None = None) -> RoomInf
         messageCount=summary.messageCount,
         lastAt=summary.lastAt,
         topic=summary.topic,
-        filesHome="" if files is None else files.roomFolder_find(summary.name),
+        filesHome="" if files is None else files.roomHome_find(summary.org, summary.name),
+        org=summary.org,
     )
 
 
-def room_resolve(
-    room: str,
-    main: MessageStore = Depends(message_store_get),
-    registry: RoomRegistry = Depends(room_registry_get),
-) -> MessageStore:
-    """Find the store behind a room name in a path (FastAPI dependency).
+def confine_read(caller: Grant | None) -> str | None:
+    """Say which organisation a caller is confined to.
 
     Args:
-        room: The name from the path.
+        caller: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The organisation, or None for a caller that sees them all.
+
+    Example:
+        >>> confine_read(None) is None
+        True
+    """
+    return None if caller is None else caller.home
+
+
+def org_check(org: str | None, confine: str | None, registry: RoomRegistry) -> str | None:
+    """Settle which organisation a request is about.
+
+    Args:
+        org: The organisation the request named, or None.
+        confine: The organisation the caller is confined to, or None.
+        registry: The rooms, which know the organisations there are.
+
+    Returns:
+        The one organisation to look in, or None for all of them: the
+        caller's own if it is confined, otherwise the one named.
+
+    Raises:
+        HTTPException: 404 when the organisation named is not there, or
+            is not the one the caller is confined to.
+
+    Example:
+        >>> org_check(None, "reza", RoomRegistry()), org_check("musings", None, RoomRegistry())
+        ('reza', 'musings')
+    """
+    if confine is not None and org not in (None, confine):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    only: str | None = confine or org
+    if org is not None and org not in registry.orgs:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No organisation is named {org!r}.")
+    return only
+
+
+def room_locate(
+    name: str,
+    org: str | None,
+    confine: str | None,
+    main: MessageStore,
+    registry: RoomRegistry,
+) -> MessageStore:
+    """Find the store behind a room's name.
+
+    Args:
+        name: The room's name.
+        org: The organisation it was named with, or None for the name alone.
+        confine: The organisation the caller is confined to, or None. A
+            confined caller's rooms are looked for there and nowhere else.
         main: The main room's store.
         registry: The other rooms.
 
@@ -118,62 +180,134 @@ def room_resolve(
         The room's store.
 
     Raises:
-        HTTPException: 404 when there is no room of that name.
+        HTTPException: 404 when there is no such room, or it is not in
+            the caller's organisation; 409 when the name alone could
+            mean rooms of more than one organisation.
 
     Example:
         >>> main = MessageStore()
-        >>> room_resolve("main", main, RoomRegistry()) is main
+        >>> room_locate("main", None, None, main, RoomRegistry()) is main
         True
     """
-    if room == MAIN_ROOM_NAME:
-        return main
-    store: MessageStore | None = registry.room_get(room)
-    if store is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
-    return store
+    missing = HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {name!r}.")
+    if confine is not None and org not in (None, confine):
+        raise missing
+    where: str | None = confine or org
+    if name == MAIN_ROOM_NAME:
+        if where in (None, registry.house):
+            return main
+        raise missing
+    try:
+        ref: RoomRef | None = registry.room_find(name, where)
+    except RoomAmbiguousError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    if ref is None:
+        raise missing
+    return registry.rooms[ref]
 
 
-@router.get("", response_model=list[RoomInfo])
+def room_resolve(
+    room: str,
+    org: str | None = None,
+    main: MessageStore = Depends(message_store_get),
+    registry: RoomRegistry = Depends(room_registry_get),
+    caller: Grant | None = Depends(caller_resolve),
+) -> MessageStore:
+    """Find the store behind a room name in a path (FastAPI dependency).
+
+    Every route of one room finds it through here, which is what holds a
+    confined grant to the rooms of its own organisation.
+
+    Args:
+        room: The name from the path.
+        org: The organisation from the path, under ``/orgs/{org}``; None
+            under ``/rooms``, where the room is named alone.
+        main: The main room's store.
+        registry: The other rooms.
+        caller: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The room's store.
+
+    Raises:
+        HTTPException: 404 when there is no room of that name, or it is
+            not one this caller may see; 409 when the name alone could
+            mean rooms of more than one organisation.
+
+    Example:
+        >>> main = MessageStore()
+        >>> room_resolve("main", None, main, RoomRegistry(), None) is main
+        True
+    """
+    return room_locate(room, org, confine_read(caller), main, registry)
+
+
+def address_read(store: MessageStore) -> str:
+    """Give the one word a room is known by, which its timer is kept under.
+
+    Args:
+        store: The room's store.
+
+    Returns:
+        The name alone for a room of the server's organisation and for
+        a user's own room; ``ORG/NAME`` for any other.
+
+    Example:
+        >>> address_read(MessageStore())
+        'main'
+    """
+    return RoomRef(store.org, store.roomName).address
+
+
+@roomRouter.get("", response_model=list[RoomInfo])
 async def rooms_list(
+    org: str | None = None,
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
     grant: Grant | None = Depends(message_verify("messages:read")),
     files: FileStore = Depends(file_store_get),
 ) -> list[RoomInfo]:
-    """List the rooms, the main one first and the rest by name.
+    """List the rooms: the main one first, then the server's own, then each organisation's.
 
     Args:
+        org: The organisation whose rooms to list, under
+            ``/orgs/{org}/rooms``; None, under ``/rooms``, lists every
+            room the caller may see.
         main: The main room's store.
         registry: The other rooms.
         grant: None for the service token; the grant of a paired agent.
-            One confined to a user is told of that user's room only.
+            One confined to an organisation is told of its rooms only.
         files: The file store, to say where each room's files go.
 
     Returns:
-        Each room's name, how many messages it holds, when the newest
-        was posted, its topic, and the folder its files are saved under.
+        Each room's name and organisation, how many messages it holds,
+        when the newest was posted, its topic, and the folder its files
+        are saved under.
+
+    Raises:
+        HTTPException: 404 for an organisation that is not there, or is
+            not this caller's.
 
     Example:
         >>> import asyncio
         >>> from pathlib import Path
         >>> store = FileStore(Path("/nonexistent"))
-        >>> listing = rooms_list(MessageStore(), RoomRegistry(), None, store)
+        >>> listing = rooms_list(None, MessageStore(), RoomRegistry(), None, store)
         >>> [info.name for info in asyncio.run(listing)]
         ['main']
     """
-    home: str | None = None if grant is None else grant.home
+    only: str | None = org_check(org, confine_read(grant), registry)
     summaries: list[RoomSummary] = []
-    if home is None:
+    if only in (None, registry.house):
         summaries.append(await room_summarize(MAIN_ROOM_NAME, main))
-    for name in registry.names_list():
-        store: MessageStore | None = registry.room_get(name)
-        if store is not None and home in (None, name):
-            summaries.append(await room_summarize(name, store))
+    for ref in registry.refs_list(only):
+        summaries.append(await room_summarize(ref.name, registry.rooms[ref]))
     return [_info_build(summary, files) for summary in summaries]
 
 
-@router.get("/feed", response_model=RoomFeed)
+@roomRouter.get("/feed", response_model=RoomFeed)
 async def feed_read(
+    org: str | None = None,
     after: int = Query(default=0, ge=0),
     rooms: str | None = Query(default=None, max_length=1024),
     limit: int = Query(default=FEED_LIMIT_DEFAULT, ge=1, le=FEED_LIMIT_MAX),
@@ -196,14 +330,17 @@ async def feed_read(
     number that will not be reached for a long time.
 
     Args:
+        org: The organisation to read, under ``/orgs/{org}/rooms/feed``;
+            None, under ``/rooms/feed``, reads every one the caller may.
         after: The largest number already seen; 0 reads from the start.
-        rooms: Room names separated by commas, to read only those; None
-            reads every room.
+        rooms: Rooms separated by commas, to read only those, each a
+            name or ``ORG/NAME``; None reads every room.
         limit: The most messages to return.
         main: The main room's store.
         registry: The other rooms.
         grant: None for the service token; the grant of a paired agent.
-            For one confined to a user, every room is that user's room.
+            For one confined to an organisation, every room is every
+            room of that organisation.
 
     Returns:
         The messages after that number, oldest first, at most ``limit``,
@@ -215,24 +352,26 @@ async def feed_read(
 
     Example:
         >>> import asyncio
-        >>> feed = asyncio.run(feed_read(0, None, 200, MessageStore(), RoomRegistry(), None))
+        >>> feed = asyncio.run(feed_read(None, 0, None, 200, MessageStore(), RoomRegistry(), None))
         >>> feed.messages, feed.more
         ([], False)
     """
-    names: list[str] = (
-        [MAIN_ROOM_NAME, *registry.names_list()]
-        if rooms is None
-        else [name.strip() for name in rooms.split(",") if name.strip()]
-    )
-    if grant is not None and grant.home is not None:
-        if rooms is not None and any(name != grant.home for name in names):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such room.")
-        names = [grant.home]
+    confine: str | None = confine_read(grant)
+    only: str | None = org_check(org, confine, registry)
+    stores: list[MessageStore] = []
+    if rooms is None:
+        if only in (None, registry.house):
+            stores.append(main)
+        stores.extend(registry.rooms[ref] for ref in registry.refs_list(only))
+    else:
+        for address in (each.strip() for each in rooms.split(",")):
+            asked = address_parse(address)
+            if asked.name:
+                stores.append(room_locate(asked.name, asked.org or org, confine, main, registry))
     cursorKnown: bool = after <= main.sequence.last
     floor: int = after if cursorKnown else 0
     waiting: list[Message] = []
-    for name in dict.fromkeys(names):
-        store: MessageStore = room_resolve(name, main, registry)
+    for store in {id(each): each for each in stores}.values():
         waiting.extend(message for message in await store.message_list() if message.seq > floor)
     waiting.sort(key=lambda message: message.seq)
     page: list[Message] = waiting[:limit]
@@ -244,60 +383,86 @@ async def feed_read(
     )
 
 
-@router.post(
-    "",
-    response_model=RoomInfo,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(message_verify("rooms:manage"))],
-)
+@roomRouter.post("", response_model=RoomInfo, status_code=status.HTTP_201_CREATED)
 async def room_create(
     payload: RoomName,
     response: Response,
+    org: str | None = None,
     main: MessageStore = Depends(message_store_get),
     registry: RoomRegistry = Depends(room_registry_get),
     files: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("rooms:manage", owner=True)),
 ) -> RoomInfo:
     """Make a room. Asking for one that exists is not an error.
+
+    Under ``/rooms`` the room is made in the caller's own organisation:
+    a user's, for a grant confined to one, and the server's for any
+    other caller. Under ``/orgs/{org}/rooms`` it is made in the
+    organisation named. A grant confined to an organisation makes rooms
+    there only if it owns it, and an owner needs no scope for it beyond
+    the one for posting.
 
     Args:
         payload: The room's name.
         response: The answer, whose status is 200 when the room was
             already there and 201 when this call made it.
+        org: The organisation from the path, or None under ``/rooms``.
         main: The main room's store.
         registry: The other rooms.
         files: The file store, to say where the room's files go.
+        grant: None for the service token; the grant of a paired agent.
 
     Returns:
         The room, as a listing shows it.
 
     Raises:
         HTTPException: 422 for a name that cannot be a directory name,
-            or that is kept for an organisation's files.
+            or that is kept for an organisation's files; 403 for a
+            confined grant that does not own its organisation, and for
+            any other grant asking for a room in an organisation that
+            is not the server's own; 404 for
+            an organisation that is not there; 409 when the organisation
+            has as many rooms as it may, or the name alone already means
+            another room.
 
     Example:
         >>> import asyncio
         >>> from pathlib import Path
         >>> store = FileStore(Path("/nonexistent"))
         >>> made = room_create(
-        ...     RoomName(name="sketches"), Response(), MessageStore(), RoomRegistry(), store
+        ...     RoomName(name="sketches"), Response(), None, MessageStore(), RoomRegistry(), store, None
         ... )
         >>> asyncio.run(made).name
         'sketches'
     """
+    confine: str | None = confine_read(grant)
+    where: str | None = org_check(org, confine, registry)
+    if confine is not None and not grant_checkIsOwner(grant):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This grant may not make rooms.")
+    isHouse: bool = where in (None, registry.house)
+    if grant is not None and confine is None and not isHouse:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Only the owner of the organisation {where!r} may make rooms in it.",
+        )
     try:
-        store, made = registry.room_create(payload.name)
+        store, made = registry.room_create(
+            payload.name, where, None if isHouse else settings_get().orgRoomsMax
+        )
     except RoomReservedError as error:
-        if payload.name != MAIN_ROOM_NAME:
+        if payload.name != MAIN_ROOM_NAME or not isHouse:
             raise HTTPException(history.NAME_REFUSED_STATUS, str(error)) from error
         store, made = main, False
     except RoomNameError as error:
         raise HTTPException(history.NAME_REFUSED_STATUS, str(error)) from error
+    except (RoomLimitError, RoomTakenError, RoomAmbiguousError) as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     if not made:
         response.status_code = status.HTTP_200_OK
     return _info_build(await room_summarize(payload.name, store), files)
 
 
-@router.get(
+@roomRouter.get(
     "/{room}/messages",
     response_model=list[Message],
     dependencies=[Depends(message_verify("messages:read"))],
@@ -319,7 +484,7 @@ async def messages_list(store: MessageStore = Depends(room_resolve)) -> list[Mes
     return await store.message_list()
 
 
-@router.post("/{room}/messages", response_model=Message, status_code=status.HTTP_201_CREATED)
+@roomRouter.post("/{room}/messages", response_model=Message, status_code=status.HTTP_201_CREATED)
 async def message_post(
     payload: MessageCreate,
     store: MessageStore = Depends(room_resolve),
@@ -351,7 +516,7 @@ async def message_post(
     return message
 
 
-@router.post(
+@roomRouter.post(
     "/{room}/save",
     response_model=RoomRecord,
     status_code=status.HTTP_201_CREATED,
@@ -377,7 +542,7 @@ async def room_save(payload: RoomName, store: MessageStore = Depends(room_resolv
     return await history.room_save(payload, store)
 
 
-@router.get(
+@roomRouter.get(
     "/{room}/saved", response_model=list[RoomRecord], dependencies=[Depends(message_verify("rooms:manage"))]
 )
 async def saved_list(store: MessageStore = Depends(room_resolve)) -> list[RoomRecord]:
@@ -398,7 +563,7 @@ async def saved_list(store: MessageStore = Depends(room_resolve)) -> list[RoomRe
     return await history.rooms_list(store)
 
 
-@router.post(
+@roomRouter.post(
     "/{room}/restore", response_model=RoomRestored, dependencies=[Depends(message_verify("rooms:manage"))]
 )
 async def room_restore(
@@ -428,7 +593,7 @@ async def room_restore(
     return await history.room_restore(payload, store)
 
 
-@router.post("/{room}/clear", response_model=RoomCleared, dependencies=[Depends(message_verify("rooms:manage"))])
+@roomRouter.post("/{room}/clear", response_model=RoomCleared, dependencies=[Depends(message_verify("rooms:manage"))])
 async def room_clear(store: MessageStore = Depends(room_resolve)) -> RoomCleared:
     """Empty a room into its archive. As ``POST /room/clear``, for any room.
 
@@ -466,7 +631,7 @@ async def _topic_announce(store: MessageStore, doorbell: Doorbell, said: str) ->
     doorbell.message_notice(line)
 
 
-@router.get(
+@roomRouter.get(
     "/{room}/topic", response_model=RoomTopic, dependencies=[Depends(message_verify("messages:read"))]
 )
 async def topic_get(room: str, store: MessageStore = Depends(room_resolve)) -> RoomTopic:
@@ -487,7 +652,7 @@ async def topic_get(room: str, store: MessageStore = Depends(room_resolve)) -> R
     return RoomTopic(room=room, topic=store.topic)
 
 
-@router.put("/{room}/topic", response_model=RoomTopic)
+@roomRouter.put("/{room}/topic", response_model=RoomTopic)
 async def topic_set(
     room: str,
     payload: RoomTopicSet,
@@ -534,7 +699,7 @@ async def topic_set(
     return RoomTopic(room=room, topic=topic)
 
 
-@router.delete("/{room}/topic", response_model=RoomTopic)
+@roomRouter.delete("/{room}/topic", response_model=RoomTopic)
 async def topic_drop(
     room: str,
     store: MessageStore = Depends(room_resolve),
@@ -596,7 +761,7 @@ def timerInfo_build(room: str, timer: RoomTimer | None) -> RoomTimerInfo:
     )
 
 
-@router.put("/{room}/timer", response_model=RoomTimerInfo)
+@roomRouter.put("/{room}/timer", response_model=RoomTimerInfo)
 async def timer_set(
     room: str,
     payload: RoomTimerSet,
@@ -638,25 +803,27 @@ async def timer_set(
             "Give the timer a line to say, or set the room's topic first.",
         )
     setter: str = grant.agent if grant is not None else payload.setBy or TIMER_SETTER_DEFAULT
-    timer: RoomTimer = timers.timer_set(room, payload.seconds, payload.text, setter, payload.limit)
+    timer: RoomTimer = timers.timer_set(
+        address_read(store), payload.seconds, payload.text, setter, payload.limit
+    )
     return timerInfo_build(room, timer)
 
 
-@router.get(
+@roomRouter.get(
     "/{room}/timer",
     response_model=RoomTimerInfo,
     dependencies=[Depends(message_verify("messages:read"))],
 )
 async def timer_get(
     room: str,
-    _store: MessageStore = Depends(room_resolve),
+    store: MessageStore = Depends(room_resolve),
     timers: RoomTimers = Depends(room_timers_get),
 ) -> RoomTimerInfo:
     """Say whether a room has a timer, and what it is.
 
     Args:
         room: The room's name, from the path.
-        _store: The room's store; asked for so that an unknown room is a 404.
+        store: The room's store; an unknown room is a 404.
         timers: The timers of every room.
 
     Returns:
@@ -667,24 +834,24 @@ async def timer_get(
         >>> asyncio.run(timer_get("main", MessageStore(), RoomTimers())).active
         False
     """
-    return timerInfo_build(room, timers.timer_get(room))
+    return timerInfo_build(room, timers.timer_get(address_read(store)))
 
 
-@router.delete(
+@roomRouter.delete(
     "/{room}/timer",
     response_model=RoomTimerInfo,
     dependencies=[Depends(message_verify("rooms:manage"))],
 )
 async def timer_drop(
     room: str,
-    _store: MessageStore = Depends(room_resolve),
+    store: MessageStore = Depends(room_resolve),
     timers: RoomTimers = Depends(room_timers_get),
 ) -> RoomTimerInfo:
     """Stop a room's timer. Stopping a room that has none is not an error.
 
     Args:
         room: The room's name, from the path.
-        _store: The room's store; asked for so that an unknown room is a 404.
+        store: The room's store; an unknown room is a 404.
         timers: The timers of every room.
 
     Returns:
@@ -695,5 +862,210 @@ async def timer_drop(
         >>> asyncio.run(timer_drop("main", MessageStore(), RoomTimers())).active
         False
     """
-    timers.timer_drop(room)
+    timers.timer_drop(address_read(store))
     return timerInfo_build(room, None)
+
+
+def address_resolve(
+    address: str, main: MessageStore, registry: RoomRegistry, confine: str | None = None
+) -> MessageStore:
+    """Find the store behind a room written as one word.
+
+    This is for a caller that names a room in a body or an argument and
+    not in a path, as the connector's tools do.
+
+    Args:
+        address: The room's name, or ``ORG/NAME``.
+        main: The main room's store.
+        registry: The other rooms.
+        confine: The organisation the caller is confined to, or None.
+
+    Returns:
+        The room's store.
+
+    Raises:
+        HTTPException: As ``room_locate``.
+
+    Example:
+        >>> main = MessageStore()
+        >>> address_resolve("main", main, RoomRegistry()) is main
+        True
+    """
+    asked = address_parse(address)
+    return room_locate(asked.name, asked.org, confine, main, registry)
+
+
+def _org_describe(name: str, registry: RoomRegistry, files: FileStore, grant: Grant | None) -> OrgInfo:
+    """Describe one organisation for the wire.
+
+    Args:
+        name: The organisation.
+        registry: The rooms, to count its own.
+        files: The file store, to say where its files go.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The organisation as a listing shows it.
+    """
+    isHouse: bool = name == registry.house
+    return OrgInfo(
+        name=name,
+        house=isHouse,
+        # The main room is the server's own and is not among the registry's.
+        roomCount=len(registry.refs_list(name)) + (1 if isHouse else 0),
+        filesHome=files.orgFolder_find(name),
+        mine=grant is None or (grant_checkIsOwner(grant) and grant.home == name),
+    )
+
+
+@router.get("/orgs", response_model=list[OrgInfo])
+async def orgs_list(
+    registry: RoomRegistry = Depends(room_registry_get),
+    files: FileStore = Depends(file_store_get),
+    grant: Grant | None = Depends(message_verify("messages:read")),
+) -> list[OrgInfo]:
+    """List the organisations, the server's own first and the rest by name.
+
+    Args:
+        registry: The rooms, which know the organisations there are.
+        files: The file store, to say where each one's files go.
+        grant: None for the service token; the grant of a paired agent.
+            One confined to an organisation is told of that one only.
+
+    Returns:
+        Each organisation's name, whether it is the server's own, how
+        many rooms it holds, where its files go, and whether the caller
+        may make rooms in it.
+
+    Example:
+        >>> import asyncio
+        >>> from pathlib import Path
+        >>> listing = orgs_list(RoomRegistry(), FileStore(Path("/nonexistent")), None)
+        >>> [(org.name, org.house, org.roomCount) for org in asyncio.run(listing)]
+        [('musings', True, 1)]
+    """
+    confine: str | None = confine_read(grant)
+    names: list[str] = sorted(registry.orgs, key=lambda name: (name != registry.house, name))
+    return [
+        _org_describe(name, registry, files, grant) for name in names if confine in (None, name)
+    ]
+
+
+@router.post(
+    "/orgs",
+    response_model=OrgInfo,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(token_verify)],
+)
+async def org_create(
+    payload: RoomName,
+    response: Response,
+    registry: RoomRegistry = Depends(room_registry_get),
+    files: FileStore = Depends(file_store_get),
+) -> OrgInfo:
+    """Administrator: make an organisation. Asking for one that exists is not an error.
+
+    An organisation made here has no owner but the holder of the service
+    token. A user's organisation is made when the user is, by approving
+    a pairing.
+
+    Args:
+        payload: The organisation's name.
+        response: The answer, whose status is 200 when the organisation
+            was already there and 201 when this call made it.
+        registry: The rooms, which know the organisations there are.
+        files: The file store, for the organisation's folder of files.
+
+    Returns:
+        The organisation, as a listing shows it.
+
+    Raises:
+        HTTPException: 422 for a name an organisation cannot have.
+
+    Example:
+        >>> import asyncio, tempfile
+        >>> from pathlib import Path
+        >>> store = FileStore(Path(tempfile.mkdtemp()))
+        >>> made = org_create(RoomName(name="films"), Response(), RoomRegistry(), store)
+        >>> asyncio.run(made).filesHome
+        'users/films'
+    """
+    if payload.name != registry.house and not userName_checkIsValid(payload.name):
+        raise HTTPException(
+            history.NAME_REFUSED_STATUS, f"No organisation can be named {payload.name!r}."
+        )
+    if not registry.org_create(payload.name):
+        response.status_code = status.HTTP_200_OK
+    if payload.name != registry.house:
+        files.userFolder_make(payload.name)
+    return _org_describe(payload.name, registry, files, None)
+
+
+@router.post(
+    "/orgs/{org}/rooms/{room}/move",
+    response_model=RoomInfo,
+    dependencies=[Depends(token_verify)],
+)
+async def room_move(
+    org: str,
+    room: str,
+    payload: RoomMove,
+    registry: RoomRegistry = Depends(room_registry_get),
+    files: FileStore = Depends(file_store_get),
+    timers: RoomTimers = Depends(room_timers_get),
+) -> RoomInfo:
+    """Administrator: move a room to another organisation, with all that was said in it.
+
+    The room keeps its name, its messages, its saved copies, its topic
+    and its timer. Files saved through it before the move stay where
+    they are, since files are an organisation's and not a room's; files
+    saved through it afterwards go to the organisation it is now in.
+
+    Args:
+        org: The organisation the room is in.
+        room: The room's name.
+        payload: The organisation to move it to.
+        registry: The rooms.
+        files: The file store, to say where the room's files now go.
+        timers: The timers, so that the room's follows it.
+
+    Returns:
+        The room as a listing now shows it.
+
+    Raises:
+        HTTPException: 404 when there is no such room or no such
+            organisation; 409 when the organisation has a room of that
+            name, or the name alone would then mean two rooms; 422 for
+            the main room, which does not move.
+
+    Example:
+        >>> import asyncio
+        >>> from pathlib import Path
+        >>> registry = RoomRegistry()
+        >>> made = registry.room_create("dharma"), registry.org_create("films")
+        >>> moved = room_move(
+        ...     "musings", "dharma", RoomMove(to="films"), registry,
+        ...     FileStore(Path("/nonexistent")), RoomTimers(),
+        ... )
+        >>> asyncio.run(moved).org
+        'films'
+    """
+    if room == MAIN_ROOM_NAME:
+        raise HTTPException(history.NAME_REFUSED_STATUS, "The main room does not move.")
+    ref = RoomRef(org, room)
+    if ref not in registry.rooms:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
+    if payload.to not in registry.orgs:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"No organisation is named {payload.to!r}."
+        )
+    try:
+        moved: RoomRef = await registry.room_move(ref, payload.to)
+    except RoomTakenError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    timers.timer_move(ref.address, moved.address)
+    return _info_build(await room_summarize(room, registry.rooms[moved]), files)
+
+
+router.include_router(roomRouter, prefix="/rooms")
+router.include_router(roomRouter, prefix="/orgs/{org}/rooms")

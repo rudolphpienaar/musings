@@ -66,6 +66,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from app.models.message import Message, MessageCreate
+from app.services.layout import HOUSE_ORG_NAME
 
 CURRENT_NAME: str = "current.jsonl"
 TOPIC_NAME: str = "topic.txt"
@@ -296,7 +297,10 @@ def record_render(message: Message) -> str:
         >>> records_replay([record_render(stored)])[0].author
         'muse'
     """
-    return json.dumps({"op": OP_POST, "message": message.model_dump(mode="json")})
+    # The organisation is where the log lies, so a room that moves need not be rewritten.
+    return json.dumps(
+        {"op": OP_POST, "message": message.model_dump(mode="json", exclude={"org"})}
+    )
 
 
 class MessageStore:
@@ -307,6 +311,9 @@ class MessageStore:
         lock: Serializes every read and write of ``messages`` and the log.
         directory: Where the log is kept, or None for a store in memory only.
         roomName: The room this store is, written on each of its messages.
+        org: The organisation the room is in, written on each of its
+            messages as they are served. It is not what the log is
+            trusted for: a room that moves takes its log with it.
         sequence: The count its messages are numbered from.
 
     Example:
@@ -322,6 +329,7 @@ class MessageStore:
         directory: Path | None = None,
         roomName: str = MAIN_ROOM_NAME,
         sequence: Sequence | None = None,
+        org: str = HOUSE_ORG_NAME,
     ) -> None:
         """Initialize the store, replaying the log when a directory is given.
 
@@ -330,7 +338,9 @@ class MessageStore:
             roomName: The room this store is.
             sequence: The count to number messages from; None uses the
                 one shared by the whole process.
+            org: The organisation the room is in.
         """
+        self.org: str = org
         self.messages: list[Message] = []
         self.topic: str = ""
         self.lock = asyncio.Lock()
@@ -369,7 +379,7 @@ class MessageStore:
             self.sequence.floor_raise(max((m.seq for m in _log_read(kept)), default=0))
         loaded: list[Message] = _log_read(current)
         self.messages = [self._message_adopt(message) for message in loaded]
-        if self.messages != loaded:
+        if [(m.room, m.seq) for m in self.messages] != [(m.room, m.seq) for m in loaded]:
             # A log from before messages were numbered. Number them once,
             # in order, and write the numbers down so they never change.
             self._current_write(self.messages)
@@ -389,13 +399,30 @@ class MessageStore:
             message: A message as it was logged.
 
         Returns:
-            The message with this room's name, and with a number from
-            the count if the log gave it none.
+            The message with this room's name and organisation, and with
+            a number from the count if the log gave it none.
         """
         seq: int = message.seq if message.seq > 0 else self.sequence.number_take()
-        if seq == message.seq and message.room == self.roomName:
+        if (seq, message.room, message.org) == (message.seq, self.roomName, self.org):
             return message
-        return message.model_copy(update={"room": self.roomName, "seq": seq})
+        return message.model_copy(update={"room": self.roomName, "org": self.org, "seq": seq})
+
+    def org_set(self, org: str) -> None:
+        """Say the room is now in another organisation.
+
+        Called with the room's lock held, by the registry as it moves the room.
+
+        Args:
+            org: The organisation it is in now.
+
+        Example:
+            >>> store = MessageStore()
+            >>> store.org_set("films")
+            >>> store.org
+            'films'
+        """
+        self.org = org
+        self.messages = [message.model_copy(update={"org": org}) for message in self.messages]
 
     def _current_write(self, messages: list[Message]) -> None:
         """Replace the current log with one that holds exactly these messages.
@@ -473,6 +500,7 @@ class MessageStore:
                 author=payload.author,
                 createdAt=datetime.now(timezone.utc),
                 room=self.roomName,
+                org=self.org,
                 seq=self.sequence.number_take(),
             )
             self._line_append(record_render(message))

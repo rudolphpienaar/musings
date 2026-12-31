@@ -9,6 +9,9 @@
  *
  * Key components:
  * - line_parse: turn a message from the server into a line of the room.
+ * - address_build, address_parse, address_find: a room as one word, `name` or `org/name`.
+ * - roomPath_build, roomsPath_build: the routes of a room, and of the rooms beside it.
+ * - rooms_group: the rooms gathered by organisation.
  * - mention_checkHas: whether a line calls on a participant.
  * - mentions_split: a line's text, split at the names it calls out.
  * - paths_split: split a line's text at the paths of saved files it names.
@@ -39,6 +42,8 @@
 export const SPARK_MARKER = '[spark] ';
 /** The room every server has. */
 export const MAIN_ROOM = 'main';
+/** The server's own organisation, whose rooms are written by name alone. */
+export const HOUSE_ORG = 'musings';
 
 /** What a user's name looks like: an agent's name with no dot in it. The server's own rule. */
 export const USER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -92,11 +97,168 @@ export const NICK_WIDTH_FEWEST = 9;
  * @typedef {object} Line
  * @property {string} id - The server's identifier for the message.
  * @property {number} seq - Its place in the server's order of all messages.
- * @property {string} room - The room it was said in.
+ * @property {string} room - The room it was said in, as `name` or `org/name`.
  * @property {string} author - Who said it.
  * @property {string} text - What was said, without spark's marker.
  * @property {number} at - When, in milliseconds since the epoch.
  */
+
+/**
+ * A room as it is written: its name, with or without its organisation.
+ *
+ * @typedef {object} RoomAddress
+ * @property {string | null} org - The organisation, or null when only the name was written.
+ * @property {string} name - The room's name.
+ */
+
+/**
+ * Write a room as one word, as short as cannot mislead.
+ *
+ * The name alone is a room of the server's own organisation, and a user's
+ * own room, which is named as its organisation is. Those are the rooms
+ * there were before organisations, and they are written as they always were.
+ *
+ * @param {string} org - The organisation the room is in.
+ * @param {string} name - The room's name.
+ * @returns {string} The name alone, or `org/name` for any other room.
+ *
+ * @example
+ * ```js
+ * address_build('musings', 'main'); // 'main'
+ * address_build('reza', 'reza'); // 'reza'
+ * address_build('reza', 'studio'); // 'reza/studio'
+ * ```
+ */
+export function address_build(org, name) {
+    return org === HOUSE_ORG || org === name ? name : `${org}/${name}`;
+}
+
+/**
+ * Take a room written as one word apart.
+ *
+ * @param {string} address - `name`, or `org/name`.
+ * @returns {RoomAddress} The organisation, or null when none was written, and the name.
+ *
+ * @example
+ * ```js
+ * address_parse('reza/studio'); // { org: 'reza', name: 'studio' }
+ * address_parse('main'); // { org: null, name: 'main' }
+ * ```
+ */
+export function address_parse(address) {
+    const cut = address.indexOf('/');
+    return cut < 0 ? { org: null, name: address } : { org: address.slice(0, cut), name: address.slice(cut + 1) };
+}
+
+/**
+ * Decide whether a word could name a room.
+ *
+ * @param {string} address - What was typed.
+ * @returns {boolean} True for a room's name, and for an organisation's and a room's with one stroke between.
+ *
+ * @example
+ * ```js
+ * address_checkIsValid('reza/studio'); // true
+ * address_checkIsValid('a/b/c'); // false
+ * ```
+ */
+export function address_checkIsValid(address) {
+    const { org, name } = address_parse(address);
+    return ROOM_NAME_PATTERN.test(name) && (org === null || USER_NAME_PATTERN.test(org));
+}
+
+/**
+ * Give the path of the routes where rooms are listed and made beside a room.
+ *
+ * @param {string} address - The room, as `name` or `org/name`.
+ * @returns {string} `/rooms`, or `/orgs/ORG/rooms` when the organisation was written.
+ *
+ * @example
+ * ```js
+ * roomsPath_build('reza/studio'); // '/orgs/reza/rooms'
+ * ```
+ */
+export function roomsPath_build(address) {
+    const { org } = address_parse(address);
+    return org === null ? '/rooms' : `/orgs/${encodeURIComponent(org)}/rooms`;
+}
+
+/**
+ * Give the path of one room's routes.
+ *
+ * A name alone keeps the path it has always had, which every server
+ * answers; the server finds the room in the reader's own organisation,
+ * then in its own.
+ *
+ * @param {string} address - The room, as `name` or `org/name`.
+ * @returns {string} `/rooms/NAME`, or `/orgs/ORG/rooms/NAME`.
+ *
+ * @example
+ * ```js
+ * roomPath_build('sketches'); // '/rooms/sketches'
+ * roomPath_build('reza/studio'); // '/orgs/reza/rooms/studio'
+ * ```
+ */
+export function roomPath_build(address) {
+    return `${roomsPath_build(address)}/${encodeURIComponent(address_parse(address).name)}`;
+}
+
+/**
+ * Find the room a typed word means among those known.
+ *
+ * @param {readonly string[]} rooms - The rooms known, each as `name` or `org/name`.
+ * @param {string} typed - What was typed.
+ * @returns {string | null} The room of exactly that word; failing that, the
+ *   one room whose name it is; null when there is none, or more than one.
+ *
+ * @example
+ * ```js
+ * address_find(['main', 'reza/studio'], 'studio'); // 'reza/studio'
+ * ```
+ */
+export function address_find(rooms, typed) {
+    if (rooms.includes(typed)) {
+        return typed;
+    }
+    const named = rooms.filter((room) => address_parse(room).name === typed);
+    return named.length === 1 ? (named[0] ?? null) : null;
+}
+
+/**
+ * One organisation's rooms, as the list of rooms shows them together.
+ *
+ * @typedef {object} RoomGroup
+ * @property {string} org - The organisation.
+ * @property {string[]} rooms - Its rooms, each as `name` or `org/name`, in the order given.
+ */
+
+/**
+ * Gather rooms by organisation, keeping the order they came in.
+ *
+ * @param {readonly string[]} rooms - The rooms, each as `name` or `org/name`.
+ * @param {Readonly<Record<string, string>>} orgs - The organisation of each room the server has listed.
+ * @returns {RoomGroup[]} One group for each organisation, in the order its first room came.
+ *
+ * @example
+ * ```js
+ * rooms_group(['main', 'reza', 'reza/studio'], { main: 'musings', reza: 'reza' });
+ * // [{ org: 'musings', rooms: ['main'] }, { org: 'reza', rooms: ['reza', 'reza/studio'] }]
+ * ```
+ */
+export function rooms_group(rooms, orgs) {
+    /** @type {RoomGroup[]} */
+    const groups = [];
+    for (const room of rooms) {
+        const org = orgs[room] ?? address_parse(room).org ?? HOUSE_ORG;
+        const group = groups.find((each) => each.org === org);
+        if (group === undefined) {
+            groups.push({ org, rooms: [room] });
+        } else {
+            group.rooms.push(room);
+        }
+    }
+    return groups;
+}
 
 /**
  * Turn a message from the server into a line of the room.
@@ -116,7 +278,7 @@ export function line_parse(message) {
     if (typeof message !== 'object' || message === null) {
         return null;
     }
-    const { messageId, seq, room, author, content, createdAt } = /** @type {Record<string, unknown>} */ (message);
+    const { messageId, seq, room, org, author, content, createdAt } = /** @type {Record<string, unknown>} */ (message);
     if (typeof messageId !== 'string' || typeof author !== 'string' || typeof content !== 'string') {
         return null;
     }
@@ -127,7 +289,8 @@ export function line_parse(message) {
     return {
         id: messageId,
         seq: typeof seq === 'number' ? seq : 0,
-        room: typeof room === 'string' ? room : MAIN_ROOM,
+        // A server from before organisations says nothing of them: every room is then its own.
+        room: address_build(typeof org === 'string' ? org : HOUSE_ORG, typeof room === 'string' ? room : MAIN_ROOM),
         author,
         text: content.slice(SPARK_MARKER.length),
         at: Number.isNaN(at) ? 0 : at,
@@ -540,7 +703,7 @@ const TIMER_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600 };
 export const COMMANDS = [
     { name: 'who', argument: '', manages: false, files: false, pill: true, help: 'who has spoken in the last 10 minutes' },
     { name: 'rooms', argument: '', manages: false, files: false, pill: true, help: 'list the rooms, with what is unread' },
-    { name: 'room', argument: 'NAME', manages: false, files: false, pill: true, help: 'go to a room; a manager makes it if it is new' },
+    { name: 'room', argument: 'NAME', manages: false, files: false, pill: true, help: 'go to a room, as NAME or ORG/NAME; a manager, or the owner of the organisation, makes it if it is new' },
     { name: 'save', argument: 'NAME', manages: true, files: false, pill: true, help: 'keep a copy of this room under a name' },
     { name: 'history', argument: '', manages: true, files: false, pill: true, help: 'list the copies of this room, saved and archived' },
     { name: 'restore', argument: 'NAME', manages: true, files: false, pill: false, help: 'put a copy in place of this room, archiving it first' },

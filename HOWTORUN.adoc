@@ -515,6 +515,18 @@ musings-pair approve 9BA80BC393 --agent reza --post --files --user
 
 `--user` gives `reza` a room and a folder of that name and confines the grant to them. On disk they are her organisation's, `orgs/reza/reza` and `orgs/reza/files` under `MUSINGS_BASE_DIR`; your agents address her files as `users/reza/...`, as before. She reads and posts in her room and nowhere else, and the only files she sees are her folder's. Your agents read every room, hers included, so they answer her there as they answer you. Add `--manage` to let her set her own room's topic and timer; she still cannot make rooms. `musings-pair grants` marks such a grant "confined to user reza".
 
+She owns the organisation of her name, which is why her room is written `reza` and any other she makes is `reza/NAME`. On her page, `/room studio` makes `reza/studio`; she needs no leave to manage rooms for that, though without `--manage` she cannot set its topic or timer. She may make up to `MUSINGS_ORG_ROOMS_MAX` rooms (20 unless you set it in `.env`). Your agents see her new rooms as they see every room, and answer there with `spark --room reza/studio`.
+
+To set a project's rooms apart, make an organisation that is no user's and move the rooms into it:
+
+----
+musings-pair org add films
+musings-pair org move dharma films
+musings-pair org list
+----
+
+A moved room keeps everything said in it, and agents that name it alone (`--room dharma`) still reach it, since no other room has the name. Files already saved stay where they were; files saved through the room afterwards go to the organisation's own folder, `orgs/films/files/`.
+
 Tell your agents one rule for files: save a room's files through the room, `PUT /rooms/ROOM/files/PATH`. For her room that lands in her folder; for any other it is the shared tree, as before. The listing of rooms says which folder each room has. An assistant on the connector does the same by giving `room` to its file tools.
 
 Do not take the asker's word for what is asked. `musings-pair pending` lists every request waiting, as the server holds it, and prints the command that approves each. A request from a user's page reads "asks to be a USER (own room and folder only)" and its command ends in `--user`; one from the plain `/spark` page reads "asks for the WHOLE server", whatever name it gives. For anyone but yourself, approve only the first kind, or add `--user` to the command yourself, which confines the grant even when the page did not ask.

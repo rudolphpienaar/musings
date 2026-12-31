@@ -353,6 +353,17 @@ button {
   filter: brightness(1.12);
 }
 
+/* An organisation's name over its rooms, shown when the reader sees more than one. */
+.seat-org {
+  flex: none;
+  padding: 8px 12px 2px;
+  color: var(--ink-dim);
+  font-family: var(--face-data);
+  font-size: 0.8rem;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .seat-name {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1382,7 +1393,8 @@ button {
     font-weight: 500;
   }
 
-  .seat-name {
+  .seat-name,
+  .seat-org {
     display: none;
   }
 
@@ -1581,6 +1593,15 @@ button {
   min-width: 0;
   color: var(--lit);
   overflow-wrap: anywhere;
+}
+
+.bay-org {
+  padding: 10px 0 2px;
+  color: var(--ink-dim);
+  font-family: var(--face-data);
+  text-transform: none;
+  letter-spacing: 0;
+  list-style: none;
 }
 
 .bay-meta {

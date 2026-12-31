@@ -51,6 +51,50 @@ class RoomName(BaseModel):
     name: str = Field(min_length=1, max_length=64)
 
 
+class RoomMove(BaseModel):
+    """A request to move a room to another organisation.
+
+    Attributes:
+        to: The organisation to move it to.
+
+    Example:
+        >>> RoomMove(to="films").to
+        'films'
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: str = Field(min_length=1, max_length=64)
+
+
+class OrgInfo(BaseModel):
+    """One organisation, as the listing of organisations shows it.
+
+    Attributes:
+        name: The organisation's name.
+        house: Whether it is the server's own, where a room named alone
+            is looked for and made.
+        roomCount: How many rooms it holds.
+        filesHome: The folder its rooms' files are saved under, as the
+            file routes spell it: empty, the shared tree, for the
+            server's own, and ``users/NAME`` for any other.
+        mine: Whether the caller may make rooms in it and manage them:
+            true for its owner and for the holder of the service token.
+
+    Example:
+        >>> OrgInfo(name="reza", house=False, roomCount=2, filesHome="users/reza", mine=True).name
+        'reza'
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    house: bool
+    roomCount: int = Field(alias="room_count")
+    filesHome: str = Field(default="", alias="files_home")
+    mine: bool = False
+
+
 class RoomRecord(BaseModel):
     """One saved or archived room.
 
@@ -85,13 +129,17 @@ class RoomInfo(BaseModel):
         messageCount: How many messages it holds now.
         lastAt: When its newest message was posted, or None when empty.
         topic: What the room is for, as its owner set it; empty if unset.
-        filesHome: The folder, under the base directory, that files saved
-            through this room land in: ``users/NAME`` for a user's room,
-            and empty, meaning the shared tree, for any other.
+        filesHome: The folder, as the file routes spell it, that files
+            saved through this room land in: ``users/NAME`` for a room
+            of the organisation ``NAME``, and empty, meaning the shared
+            tree, for a room of the server's own.
+        org: The organisation the room is in; ``musings`` is the
+            server's own, where every room was before 0.41.0.
 
     Example:
-        >>> RoomInfo(name="main", messageCount=0, lastAt=None).model_dump(by_alias=True)
-        {'name': 'main', 'message_count': 0, 'last_at': None, 'topic': '', 'files_home': ''}
+        >>> info = RoomInfo(name="main", messageCount=0, lastAt=None).model_dump(by_alias=True)
+        >>> info["name"], info["org"], info["files_home"]
+        ('main', 'musings', '')
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -101,6 +149,7 @@ class RoomInfo(BaseModel):
     lastAt: datetime | None = Field(alias="last_at")
     topic: str = ""
     filesHome: str = Field(default="", alias="files_home")
+    org: str = "musings"
 
 
 class RoomTopicSet(BaseModel):

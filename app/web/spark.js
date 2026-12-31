@@ -27,61 +27,69 @@
  */
 
 import {
-    COMMANDS,
-    FILES_SCOPE,
-    LOOK_CHOICES,
-    home_parse,
-    MAIN_ROOM,
-    MANAGE_SCOPE,
-    NAME_PATTERN,
-    ROOM_NAME_PATTERN,
-    SPARK_MARKER,
-    WINDOW_LINES,
+    address_build,
+    address_checkIsValid,
+    address_find,
+    address_parse,
     age_format,
     alive_derive,
     answers_derive,
+    bytes_format,
     clock_format,
     command_parse,
+    COMMANDS,
+    crumbs_build,
     day_format,
-    line_parse,
-    lines_merge,
+    file_classify,
+    filePath_encode,
+    FILES_SCOPE,
+    home_parse,
+    HOUSE_ORG,
     hue_assign,
+    line_parse,
+    LINE_THUMBS_MOST,
+    lines_merge,
+    link_parse,
+    LOOK_CHOICES,
     look_parse,
-    status_format,
-    status_parse,
+    MAIN_ROOM,
+    MANAGE_SCOPE,
+    markup_classify,
+    media_classify,
     mention_checkHas,
     mentions_split,
+    NAME_PATTERN,
     names_listRecent,
     nickWidth_derive,
-    bytes_format,
-    crumbs_build,
-    filePath_encode,
-    link_parse,
-    media_classify,
-    file_classify,
-    markup_classify,
-    target_resolve,
-    path_clean,
-    pills_choose,
-    scope_checkManages,
-    scope_checkReadsFiles,
-    LINE_THUMBS_MOST,
     parts_join,
     parts_split,
+    path_clean,
     path_part,
     paths_split,
+    pills_choose,
+    ROOM_NAME_PATTERN,
+    roomPath_build,
+    rooms_group,
+    roomsPath_build,
     SAY_CHARS_MOST,
     sayLength_judge,
+    scope_checkManages,
+    scope_checkReadsFiles,
+    SPARK_MARKER,
+    status_format,
+    status_parse,
+    target_resolve,
     THUMB_FETCH_BYTES,
     time_format,
-    took_format,
     timer_describe,
     timer_parse,
     TIMER_SECONDS_MAXIMUM,
     TIMER_SECONDS_MINIMUM,
+    took_format,
     TOPIC_AUTHOR,
     TOPIC_MAXIMUM,
     unread_count,
+    WINDOW_LINES,
     window_take,
 } from './spark-core.js';
 
@@ -193,6 +201,9 @@ const state = {
     /** @type {Grant | null} */ grant: null,
     /** @type {Pairing | null} */ pairing: null,
     /** @type {string[]} */ rooms: [HOME_ROOM],
+    /** The organisation of each room the server has listed, by the room's word. @type {Record<string, string>} */ orgs: {},
+    /** Whether the server has said this grant owns an organisation, and so may make rooms in it. */
+    owns: false,
     /** @type {Record<string, string>} */ topics: {},
     room: HOME_ROOM,
     /** @type {Line[]} */ lines: [],
@@ -895,12 +906,16 @@ async function feed_poll() {
 async function rooms_fetch() {
     const listed = await api_call('/rooms');
     state.roomsAt = Date.now();
-    const rooms = (Array.isArray(listed) ? listed : []).filter((room) => typeof room === 'object' && room !== null);
-    rooms_add(rooms.map((room) => room.name).filter((name) => typeof name === 'string'));
+    const rooms = (Array.isArray(listed) ? listed : [])
+        .filter((room) => typeof room === 'object' && room !== null && typeof room.name === 'string')
+        // A server from before organisations says nothing of them: every room is then its own.
+        .map((room) => ({ ...room, org: typeof room.org === 'string' ? room.org : HOUSE_ORG }))
+        .map((room) => ({ ...room, address: address_build(room.org, room.name) }));
+    state.orgs = Object.fromEntries(rooms.map((room) => [room.address, room.org]));
+    rooms_add(rooms.map((room) => room.address));
+    await owns_fetch();
     const before = topic_get();
-    state.topics = Object.fromEntries(
-        rooms.filter((room) => typeof room.name === 'string' && typeof room.topic === 'string').map((room) => [room.name, room.topic]),
-    );
+    state.topics = Object.fromEntries(rooms.filter((room) => typeof room.topic === 'string').map((room) => [room.address, room.topic]));
     topic_draw();
     // A form being filled in is not redrawn under the hand unless the topic it shows has changed.
     if (topic_get() !== before && (state.bay === 'topic' || state.bay === 'timer')) {
@@ -908,10 +923,27 @@ async function rooms_fetch() {
     }
     // A room that holds fewer messages than this page holds lines of it was cleared, or replaced, somewhere else.
     for (const room of rooms) {
-        const held = state.lines.filter((line) => line.room === room.name).length;
+        const held = state.lines.filter((line) => line.room === room.address).length;
         if (state.loaded && typeof room.message_count === 'number' && room.message_count < held) {
-            await room_reload(room.name);
+            await room_reload(room.address);
         }
+    }
+}
+
+/**
+ * Ask the server whether this grant owns an organisation, in which it may then make rooms.
+ *
+ * A server from before organisations has no such route; nothing is owned there.
+ */
+async function owns_fetch() {
+    try {
+        const listed = await api_call('/orgs');
+        state.owns = (Array.isArray(listed) ? listed : []).some((org) => typeof org === 'object' && org !== null && org.mine === true);
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            throw error;
+        }
+        state.owns = false;
     }
 }
 
@@ -924,7 +956,7 @@ async function rooms_fetch() {
  * @param {string} room - The room to read again.
  */
 async function room_reload(room) {
-    const listed = await api_call(`/rooms/${encodeURIComponent(room)}/messages`);
+    const listed = await api_call(`${roomPath_build(room)}/messages`);
     const fresh = (Array.isArray(listed) ? listed : []).map(line_parse).filter((line) => line !== null);
     state.lines = lines_merge(state.lines.filter((line) => line.room !== room), /** @type {Line[]} */ (fresh));
     if (room === state.room) {
@@ -1428,12 +1460,25 @@ function chip_draw() {
 function seats_draw() {
     const self = state.grant?.agent ?? '';
     const unread = state.loaded ? unread_count(state.lines, state.seen, self) : {};
-    const seats = state.rooms.map((room, index) => {
+    const groups = rooms_group(state.rooms, state.orgs);
+    const ordered = groups.flatMap((group) => group.rooms);
+    /** @type {HTMLElement[]} */
+    const seats = [];
+    for (const room of ordered) {
+        const group = groups.find((each) => each.rooms[0] === room);
+        if (group !== undefined && groups.length > 1) {
+            // With more than one organisation, each one's rooms stand under its name.
+            seats.push(element_make('div', 'seat-org', `+${group.org}`));
+        }
+        const index = ordered.indexOf(room);
         const seat = document.createElement('button');
         seat.type = 'button';
         seat.className = 'seat';
         const count = room === state.room && foot_checkIsAt() && !document.hidden ? 0 : (unread[room] ?? 0);
-        seat.append(element_make('span', 'seat-number', String(index + 1).padStart(2, '0')), element_make('span', 'seat-name', room));
+        seat.append(
+            element_make('span', 'seat-number', String(index + 1).padStart(2, '0')),
+            element_make('span', 'seat-name', address_parse(room).name),
+        );
         if (count > 0) {
             seat.append(element_make('span', 'seat-count', String(count)));
         }
@@ -1451,8 +1496,8 @@ function seats_draw() {
                 room_show(room);
             }
         });
-        return seat;
-    });
+        seats.push(seat);
+    }
     element_get('seats').replaceChildren(...seats);
     element_get('towerFoot').textContent = `${state.rooms.length} ${state.rooms.length === 1 ? 'room' : 'rooms'}`;
     const total = Object.values(unread).reduce((sum, count) => sum + count, 0);
@@ -1617,7 +1662,7 @@ async function line_post(room, text, agent) {
     field.append(row);
     field.scrollTop = field.scrollHeight;
     try {
-        const posted = line_parse(await api_call(`/rooms/${encodeURIComponent(room)}/messages`, {
+        const posted = line_parse(await api_call(`${roomPath_build(room)}/messages`, {
             method: 'POST',
             json: { content: SPARK_MARKER + text, author: agent },
         }));
@@ -1830,14 +1875,18 @@ function bay_build(name, manages) {
         }
         case 'rooms':
             return [rooms_build()];
-        case 'room':
+        case 'room': {
+            // One who owns an organisation makes rooms in it, with or without the leave to manage rooms.
+            const makes = manages || state.owns;
             return name_build({
-                lead: manages ? 'Go to a room. A name that is new makes the room, and everyone who reads the rooms will see it.' : 'Go to a room.',
+                lead: makes ? 'Go to a room. A name that is new makes the room, and everyone who reads the rooms will see it.' : 'Go to a room.',
                 label: 'name of the room',
-                press: (typed) => (state.rooms.includes(typed) ? { label: 'go', role: '' } : manages ? { label: 'make the room', role: 'act' } : null),
-                need: (typed) => (typed !== '' && !manages && ROOM_NAME_PATTERN.test(typed) ? 'There is no room of that name.' : ''),
+                valid: address_checkIsValid,
+                press: (typed) => (address_find(state.rooms, typed) !== null ? { label: 'go', role: '' } : makes ? { label: 'make the room', role: 'act' } : null),
+                need: (typed) => (typed !== '' && !makes && address_checkIsValid(typed) ? 'There is no room of that name.' : ''),
                 act: (typed) => void room_go(typed),
             });
+        }
         case 'save':
             return name_build({
                 lead: `Keep a copy of ${state.room} under a name. The room itself is left as it is.`,
@@ -1941,6 +1990,7 @@ function ask_build(question, label, act) {
  * @property {string} label - The input's name, read out.
  * @property {(typed: string) => { label: string, role: string } | null} press - The pill to offer for a good name, or null to offer none.
  * @property {(typed: string) => string} need - A reason no pill is offered, or empty for the usual one.
+ * @property {(typed: string) => boolean} [valid] - Whether what is typed could be the name; a plain name if not given.
  * @property {(typed: string) => void} act - What pressing the pill does.
  */
 
@@ -1961,7 +2011,8 @@ function name_build(form) {
     const actions = element_make('div', 'bay-actions');
     const draw = () => {
         const typed = input.value.trim();
-        const offer = ROOM_NAME_PATTERN.test(typed) ? form.press(typed) : null;
+        const isName = form.valid === undefined ? ROOM_NAME_PATTERN.test(typed) : form.valid(typed);
+        const offer = isName ? form.press(typed) : null;
         if (offer !== null) {
             actions.replaceChildren(pill_make(offer.label, () => form.act(typed), offer.role));
             return;
@@ -1988,7 +2039,12 @@ function name_build(form) {
 function rooms_build() {
     const unread = unread_count(state.lines, state.seen, state.grant?.agent ?? '');
     const list = element_make('ul', 'bay-list');
-    for (const room of state.rooms) {
+    const groups = rooms_group(state.rooms, state.orgs);
+    for (const room of groups.flatMap((group) => group.rooms)) {
+        const group = groups.find((each) => each.rooms[0] === room);
+        if (group !== undefined && groups.length > 1) {
+            list.append(element_make('li', 'bay-org chrome', `+${group.org}`));
+        }
         const row = element_make('li', 'bay-row');
         const count = unread[room] ?? 0;
         const where = room === state.room ? 'on show' : count === 0 ? 'nothing unread' : `${count} unread`;
@@ -2078,7 +2134,7 @@ async function copies_fetch() {
     }
     state.copiesBusy = room;
     try {
-        const listed = await api_call(`/rooms/${encodeURIComponent(room)}/saved`);
+        const listed = await api_call(`${roomPath_build(room)}/saved`);
         const records = (Array.isArray(listed) ? listed : []).filter((each) => typeof each === 'object' && each !== null);
         state.copies = { room, records, failed: false };
     } catch (error) {
@@ -2181,7 +2237,7 @@ async function timer_fetch() {
     }
     state.timerBusy = room;
     try {
-        const info = await api_call(`/rooms/${encodeURIComponent(room)}/timer`);
+        const info = await api_call(`${roomPath_build(room)}/timer`);
         state.timer = { room, info: /** @type {Record<string, unknown>} */ (typeof info === 'object' && info !== null ? info : {}), failed: false };
     } catch (error) {
         state.timer = { room, info: {}, failed: true };
@@ -2202,7 +2258,7 @@ async function timer_fetch() {
  */
 async function timer_do(request) {
     const room = state.room;
-    const path = `/rooms/${encodeURIComponent(room)}/timer`;
+    const path = `${roomPath_build(room)}/timer`;
     try {
         const info =
             request === null
@@ -2247,23 +2303,29 @@ function retry_build(again) {
 /**
  * Go to a room, making it first if it is not there.
  *
- * @param {string} name - The room.
+ * @param {string} name - The room, as `name` or `org/name`.
  */
 async function room_go(name) {
-    if (state.rooms.includes(name)) {
-        room_show(name);
+    const known = address_find(state.rooms, name);
+    if (known !== null) {
+        room_show(known);
         bay_open('rooms');
         return;
     }
+    let made;
     try {
-        await api_call('/rooms', { method: 'POST', json: { name } });
+        made = await api_call(roomsPath_build(name), { method: 'POST', json: { name: address_parse(name).name } });
     } catch (error) {
         refusal_show('room', error, 'Not made');
         return;
     }
-    rooms_add([name]);
-    room_show(name);
-    bay_open('rooms', `Made the room ${name}.`);
+    // The server says which organisation the room is in: the reader's own, for one who owns one.
+    const org = typeof made?.org === 'string' ? made.org : (address_parse(name).org ?? HOUSE_ORG);
+    const address = address_build(org, address_parse(name).name);
+    state.orgs[address] = org;
+    rooms_add([address]);
+    room_show(address);
+    bay_open('rooms', `Made the room ${address}.`);
 }
 
 /**
@@ -2274,7 +2336,7 @@ async function room_go(name) {
  */
 async function manage_do(act, name) {
     const room = state.room;
-    const path = `/rooms/${encodeURIComponent(room)}`;
+    const path = roomPath_build(room);
     try {
         if (act === 'save') {
             const saved = /** @type {Record<string, unknown>} */ (await api_call(`${path}/save`, { method: 'POST', json: { name } }));
@@ -2329,9 +2391,9 @@ async function command_run(command) {
         case 'room':
             if (argument === '') {
                 bay_open('room');
-            } else if (!named) {
+            } else if (!address_checkIsValid(argument)) {
                 bay_open('room', badName, 'bad');
-            } else if (state.rooms.includes(argument) || manages) {
+            } else if (address_find(state.rooms, argument) !== null || manages || state.owns) {
                 await room_go(argument);
             } else {
                 bay_open('rooms', `There is no room ${argument}, and this browser's grant may not make one.`, 'bad');
@@ -3197,7 +3259,7 @@ function topic_build(manages) {
  */
 async function topic_do(text) {
     const room = state.room;
-    const path = `/rooms/${encodeURIComponent(room)}/topic`;
+    const path = `${roomPath_build(room)}/topic`;
     try {
         const answer = /** @type {Record<string, unknown>} */ (
             text === null ? await api_call(path, { method: 'DELETE' }) : await api_call(path, { method: 'PUT', json: { text } })

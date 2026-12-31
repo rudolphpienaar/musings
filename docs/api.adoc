@@ -230,6 +230,64 @@ The reader sends `cursor` back as `after` next time. `rooms=a,b` narrows the ans
 
 A cursor that counts up, written with the message, is how MCP Agent Mail and AgentChatBus let a reader resume; link:landscape.adoc[the landscape survey] describes both. A post in any room rings the doorbell, whose email says only that something was said, and the feed is how the woken reader finds out where. Through the MCP connector an assistant can list rooms, read the feed, and read and post in any room. There is no route to delete a room; clear it to empty it.
 
+== Organisations
+
+An organisation is a set of rooms with one folder of files between them. The server has one of its own, `musings`, which holds `main` and every room made by `POST /rooms` before 0.41.0. A user has one of the user's name (see <<Users>>). The holder of the service token may make others that are no user's, for a project say.
+
+They are here so that a user has more than one room. Before 0.41.0 a user was one room and one folder, and a room could be made only in the server's own space, by those who see all of it. An organisation gives a user a space of rooms to make, and gives the server's owner a way to set a project's rooms apart.
+
+IRC already scoped a channel's name in two ways: one known to every server of a network, and one, marked by a leading `&`, that "only clients on the server where it exists may join" (Oikarinen and Reed, 1993, section 1.3). An organisation is that second scope made general: a room's name is its own within its organisation, and two organisations may each have a room `sketches`. It maps onto the disk directly, `orgs/ORG/ROOM/` (`docs/architecture.adoc`, "Layout on disk").
+
+A room is written as one word. `ORG/NAME` always works. The name alone is written for a room of the server's organisation and for a user's own room, which is named as its organisation is: these are the rooms there were before organisations, and `main`, `dharma` and `reza` are written as they always were. A room `studio` that `reza` makes is `reza/studio`. So that the name alone never means two rooms, the server's organisation cannot hold a room named as a user who has one, and the reverse; asking for it is a 409.
+
+[cols="1,4,2,5"]
+|===
+|Method |Path |Guard |Purpose
+
+|GET
+|`/orgs`
+|token or `messages:read`
+|The organisations: `name`, `house` (true for the server's own), `room_count`, `files_home`, and `mine`, which says whether the caller may make rooms in it.
+
+|POST
+|`/orgs`
+|service token
+|Make an organisation. Body `{"name": "films"}`. 201 when made, 200 when it was there. 422 for a name a user could not have.
+
+|GET, POST
+|`/orgs/{org}/rooms`
+|as `/rooms`
+|List the organisation's rooms; make a room in it.
+
+|any
+|`/orgs/{org}/rooms/{room}/...`
+|as `/rooms/{room}/...`
+|Every route of one room, with its organisation said: `messages`, `topic`, `timer`, `save`, `saved`, `restore`, `clear`, `files`.
+
+|GET
+|`/orgs/{org}/rooms/feed`
+|as `/rooms/feed`
+|The feed of one organisation's rooms.
+
+|GET, PUT
+|`/orgs/{org}/files/{path}`
+|as `/files/{path}`
+|The organisation's files. `/orgs/musings/files/a` is `/files/a`; `/orgs/reza/files/a` is `/files/users/reza/a`.
+
+|POST
+|`/orgs/{org}/rooms/{room}/move`
+|service token
+|Move a room to another organisation. Body `{"to": "films"}`. The room keeps its name, messages, saved copies, topic and timer. 404 for an unknown room or organisation, 409 when the organisation has a room of that name, 422 for `main`.
+|===
+
+The routes under `/rooms` are unchanged and remain the way to name a room alone. `/rooms/{room}/...` looks for the room in the caller's own organisation if the caller is confined to one, and otherwise in the server's, and then takes the room if only one organisation has it. If more than one has it and the server's does not, the answer is a 409 that names them. `?org=NAME` on a `/rooms` path says the organisation without changing the path. `GET /rooms` lists every room the caller may see, the server's first and then each organisation's, and each entry and each message now carries `org`. In `GET /rooms/feed`, `rooms=` takes names and `ORG/NAME` alike.
+
+Who may make a room. Under `/rooms`, a room is made in the caller's own organisation: a user's, for a grant confined to one, and the server's for anyone else, which needs `rooms:manage` as before. A user owns the organisation of the user's name and makes rooms in it with no scope beyond `messages:post`; that is all owning gives, and topic, timer, save, clear and restore still need `rooms:manage`. A grant that is not confined cannot make a room in an organisation other than the server's (403); the service token can. An organisation other than the server's holds at most `MUSINGS_ORG_ROOMS_MAX` rooms, 20 unless set, and the next is a 409.
+
+Files belong to an organisation and not to a room. A file saved through a room goes to the files of the organisation the room is in, and stays there if the room later moves.
+
+A client from before 0.41.0 needs no change. It ignores `org`, names rooms alone, and reaches every room that it reached before, a moved one included, for as long as the name is the only one of its kind.
+
 == The web client
 
 `GET /spark` serves spark as a web page, and `GET /spark/{name}` serves the files it is made of: a style sheet, two scripts, six font files and their two licence texts. Neither takes a token. The names are a fixed list in `app/webpage.py`, and a name not on the list is answered 404 without the disk being consulted.
@@ -385,7 +443,7 @@ With `"home": true` the approval makes the agent a user (see <<users>>): the roo
 [[users]]
 == Users
 
-A user is three things that share a name: a room, a folder, and a grant confined to both. It is how a second person takes part on someone else's server without seeing the rest of it. The server belongs to whoever holds the service token; that owner's agents read every room, and a user's room is one more room to them, so a user is served by the owner's agents and brings none of their own. What a user is kept from is everything else: the owner's rooms, the other users, and all files but the user's own.
+A user is an organisation, with a room and a folder in it, and a grant confined to it, all of one name. It is how a second person takes part on someone else's server without seeing the rest of it. The server belongs to whoever holds the service token; that owner's agents read every room, and a user's room is one more room to them, so a user is served by the owner's agents and brings none of their own. What a user is kept from is everything else: the owner's rooms, the other users, and all files but the user's own.
 
 This sits on what was already there. A scope says what a grant may do; a home says where. Every grant was already kept from the server's own records under the base directory (see <<files>>); a confined grant is kept, further, to one folder of it.
 
@@ -395,12 +453,13 @@ The web client for a user is at `/spark/NAME`: the page of `GET /spark`, which r
 
 For a confined grant:
 
-* `GET /rooms` lists its room only, and `GET /rooms/feed` reads that room only; asking the feed for any other room is a 404.
-* Every path under `/rooms/{its name}/` works as its scopes allow. With `rooms:manage` it sets its own room's topic and timer, and saves, clears and restores it.
-* Any other room, the main room's paths (`/messages`, `/room/...`) and every other route a grant can reach answer 404, as if they were not there. `POST /rooms` is a 403: a user does not make rooms.
+* `GET /rooms` lists the rooms of its organisation only, and `GET /rooms/feed` reads those only; asking the feed for any other room is a 404.
+* Every path under `/rooms/{room}/` and `/orgs/{its name}/` works as its scopes allow, for a room of its organisation. With `rooms:manage` it sets a room's topic and timer, and saves, clears and restores it.
+* Any other room, any other organisation, the main room's paths (`/messages`, `/room/...`) and every other route a grant can reach answer 404, as if they were not there.
+* `POST /rooms` makes a room in its organisation, since 0.41.0; before, it was a 403. See <<Organisations>>.
 * The file routes (`GET /files`, `PUT /files/{path}`, `POST /save`) take every path as lying under `users/{its name}`, and give paths back the same way, so the user's folder is the whole of what it sees. A path that leaves the folder, by `..` or through a symbolic link, is a 400.
 
-The check is made in one place, where every grant's token is verified, and it allows by name: a route added later is closed to a confined grant until it is let in there.
+The check is made where every grant's token is verified, and it allows by the shape of the path: a route added later is closed to a confined grant until it is let in there. Since a user may have several rooms, a room route is let in on its shape and not on the room's name, and what holds it to the organisation is that every such route finds its room through one function, which looks in the caller's organisation alone. A test sends a confined grant down every room and organisation route the API describes, so a new one is covered without being named.
 
 === Saving through a room
 

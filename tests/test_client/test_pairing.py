@@ -549,3 +549,27 @@ def test_pending_lists_what_waits_and_gives_the_command_that_approves_it(
     capsys.readouterr()
     assert pairing_run(["pending"]) == 0
     assert "nothing is waiting for approval" in capsys.readouterr().out
+
+
+def test_admin_makes_an_organisation_and_moves_a_room_into_it(pairing_server, capsys) -> None:
+    """``org add`` makes one, ``org move`` takes a room there by the word ``org list`` writes it."""
+    admin = pairing_server.client()
+    assert admin.post("/rooms", json={"name": "dharma"}).status_code == 201
+    assert pairing_run(["org", "add", "films"]) == 0
+    assert capsys.readouterr().out.strip() == "made +films"
+    assert pairing_run(["org", "add", "films"]) == 0
+    assert capsys.readouterr().out.strip() == "already there: +films"
+    assert pairing_run(["org", "add", "files"]) == 1
+    capsys.readouterr()
+    assert pairing_run(["org", "move", "dharma", "films"]) == 0
+    assert capsys.readouterr().out.strip() == "moved dharma to +films; it is now films/dharma"
+    assert pairing_run(["org", "list"]) == 0
+    listing = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert [line[0] for line in listing] == ["+musings", "main", "+films", "films/dharma"]
+    assert pairing_run(["org", "move", "films/dharma", "musings"]) == 0
+    assert capsys.readouterr().out.strip() == "moved films/dharma to +musings; it is now dharma"
+    for room, org in (("nowhere", "films"), ("dharma", "nowhere"), ("main", "films")):
+        assert pairing_run(["org", "move", room, org]) == 1, (room, org)
+    assert [(room["org"], room["name"]) for room in admin.get("/rooms").json()] == [
+        ("musings", "main"), ("musings", "dharma"),
+    ]  # fmt: skip

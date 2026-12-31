@@ -168,6 +168,9 @@ class MusingsSettings(BaseSettings):
             inherited by an embedded poller.
         clientKeyFile: Private key for ``clientCertFile``.
         pairingEnabled: Whether agents may pair for a message-only grant.
+        orgRoomsMax: The most rooms an organisation other than the
+            server's own may hold, so that no owner can fill the disk
+            with rooms.
         oauthIssuer: The server's public ``https`` origin. Setting it,
             with pairing on, switches on browser sign-in for connectors.
         connectorUrl: Loopback address of the ``musings-mcp`` process.
@@ -219,6 +222,7 @@ class MusingsSettings(BaseSettings):
     clientKeyFile: Path | None = Field(default=None, validation_alias="MUSINGS_CLIENT_KEY")
 
     pairingEnabled: bool = Field(default=False, validation_alias="MUSINGS_PAIRING_ENABLED")
+    orgRoomsMax: int = Field(default=20, ge=1, validation_alias="MUSINGS_ORG_ROOMS_MAX")
     oauthIssuer: str | None = Field(default=None, validation_alias="MUSINGS_OAUTH_ISSUER")
     connectorUrl: str | None = Field(default=None, validation_alias="MUSINGS_CONNECTOR_URL")
 
