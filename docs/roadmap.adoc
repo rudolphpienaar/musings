@@ -181,6 +181,14 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.42.1 -- done
+
+A paired client renews its access token before it lapses. The token answer has always said how long each token lasts and the client threw that away, so a token was renewed only after the server had refused it, and the refused request was whichever came next. The state file now keeps both times, and a request made with ten minutes or less left renews first. `musings-pair status` reports them.
+
+It came from an incident written up in issue #77: an agent's post met an expired token, the renewal that followed failed with a 400, and the agent was out of the room. The cause was in the agent's own wrapper, which had set a JSON content type on the whole HTTP client; httpx puts a client's header ahead of the one it would choose for a form, so the renewal went out as a form labelled JSON and the server refused it unread. The client now labels every OAuth call as a form itself, and a test holds a client made to speak JSON to that.
+
+The issue's second proposal, a grant that asks for its own replacement before its thirty days run out, is not built. It changes who may start a pairing and belongs with issue #50.
+
 == v0.42.0 -- done
 
 A user's own agents, and an administrator who is not at a shell. The owner of an organisation admits an agent by the code its device shows: `/admit CODE sol` on the owner's page, `POST /orgs/ORG/admit` beneath it. The agent is confined to the organisation, and to the rooms the owner names if any. It reads and posts, has the organisation's files if the owner says so, and has none of the owner's powers. `/agents` lists them and `/dismiss` ends one.

@@ -593,3 +593,74 @@ def test_admin_approves_a_device_to_administer_the_server(pairing_server, tmp_pa
     assert pairing_run(["grant", state_load(second).grantId[:8], "--add", "server:admin"]) == 0
     assert "server:admin" in capsys.readouterr().out
     assert admin.post("/orgs", json={"name": "lab"}, headers=later).status_code == 201
+
+
+def test_a_token_near_its_end_is_renewed_before_the_request_and_not_by_a_refusal(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """With under ten minutes left the client renews first, so no request meets a 401; with more, it does not."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    before = state_load(statePath)
+    assert before.accessExpiresAt is not None and before.refreshExpiresAt is not None
+    assert before.refreshExpiresAt > before.accessExpiresAt > time.time()
+    statuses: list[int] = []
+    with client_open(pairing_server.url) as client:
+        client.event_hooks["response"].append(lambda response: statuses.append(response.status_code))
+        session = PairSession(client, state_load(statePath), statePath)
+        early = time.time() + ps.ACCESS_SECONDS - pairing.RENEW_MARGIN_SECONDS - 60
+        monkeypatch.setattr(ps.time, "time", lambda: early)
+        assert session.request_send("GET").status_code == 200
+        assert state_load(statePath) == before, "not yet due: nothing renewed"
+
+        near = early + 120
+        monkeypatch.setattr(ps.time, "time", lambda: near)
+        assert session.request_send("POST", {"content": "said on time"}).status_code == 201
+        after = state_load(statePath)
+        assert after.refreshToken != before.refreshToken and after.grantId == before.grantId
+        assert after.accessExpiresAt == pytest.approx(near + ps.ACCESS_SECONDS)
+        assert 401 not in statuses, statuses
+        # A second run that loaded the old state takes up the renewal and sends nothing of its own.
+        other = PairSession(client, before, statePath)
+        assert other.path_send("GET", "messages").status_code == 200
+        assert other.state == after == state_load(statePath)
+
+
+def test_a_state_from_an_older_or_a_newer_client_still_loads(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """One without the expiry times is renewed the old way and then has them; one with a field unknown here loads."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    kept = json.loads(statePath.read_text())
+    old = {key: kept[key] for key in ("accessToken", "refreshToken", "agent", "scope", "grantId")}
+    statePath.write_text(json.dumps(old | {"somethingLater": 1}))
+    loaded = state_load(statePath)
+    assert loaded.accessExpiresAt is None and not loaded.renewal_checkIsDue(time.time() + 10**9)
+    assert pairing_run(["status", "--state", str(statePath)]) == 0
+    assert "expiry not recorded" in capsys.readouterr().out
+    later = time.time() + ps.ACCESS_SECONDS + 1
+    monkeypatch.setattr(ps.time, "time", lambda: later)
+    assert pairing_run(["read", "--state", str(statePath)]) == 0
+    capsys.readouterr()
+    assert state_load(statePath).accessExpiresAt == pytest.approx(later + ps.ACCESS_SECONDS)
+    assert pairing_run(["status", "--state", str(statePath)]) == 0
+    printed = capsys.readouterr().out
+    assert "access token: 60 minutes left" in printed and "grant: renewable for another" in printed
+    assert state_load(statePath).accessToken not in printed and state_load(statePath).refreshToken not in printed
+
+
+def test_a_client_made_to_speak_json_still_renews_as_a_form(
+    pairing_server, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """Issue #77: a JSON content type set on the whole client must not label the refresh, or the server refuses it."""
+    statePath = tmp_path / "dot.json"
+    device_pairFully(statePath, capsys)
+    before = state_load(statePath)
+    later = time.time() + ps.ACCESS_SECONDS + 1
+    monkeypatch.setattr(ps.time, "time", lambda: later)
+    with client_open(pairing_server.url) as client:
+        client.headers["Content-Type"] = "application/json"
+        session = PairSession(client, state_load(statePath), statePath)
+        assert session.request_send("POST", {"content": "after the hour"}).status_code == 201
+    assert state_load(statePath).refreshToken != before.refreshToken
