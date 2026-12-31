@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.43.2 -- done
+
+The folds of the web room are hinges. PHAROS names three folds (peel, hinge, pleat) and leaves the choice to the person; the web room offers no choice and had a plain wipe. It now has the hinge, at mise's angle and depth: the row of commands swings down on the edge under the room's name, and the panel swings in on the page's right edge, or up on its bottom edge where the page is narrow. Folding away is still not animated.
+
 == v0.43.1 -- done
 
 What a command answers in the web room is the page's bottom right fold. In 0.43.0 that panel simply appeared beside the lines, and the bottom right corner was a separate thing that opened `/look`. They are now one: the commands choose what the panel holds, a press on one brings it in from the right, and the corner folds it away and brings it back with what it last held. This follows PHAROS, where the bottom right corner holds what belongs to the thing shown and comes out as a column. It stretches the rule a little, since `/who` and `/help` are answers and not controls. The corner also moved to the page's edge, clear of the lines, where it had lain over the last line. The panel is drawn on the page's back colour, as the row of commands is and as mise draws a column that is out, so the two meet and wrap the lines; its text colours were chosen again for that ground, each at a contrast of 4.5 to 1 or better. What the page shows now ends on a line of its own, above the field to type in.
