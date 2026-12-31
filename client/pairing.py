@@ -48,7 +48,7 @@ import os
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -61,6 +61,13 @@ from client.transport import proxy_resolve, tlsOptions_build
 POLL_FLOOR_SECONDS: int = 3
 POLL_BACKOFF_SECONDS: int = 5
 LOCK_SUFFIX: str = ".lock"
+# An access token is renewed once it has this long or less to live, so that a request is
+# never sent on a token about to lapse and a write is never the request that finds it dead.
+RENEW_MARGIN_SECONDS: float = 600.0
+# Said on every OAuth call. httpx puts a header set on the whole client ahead of the one it
+# would choose for a form, so a caller that made its client speak JSON would otherwise send
+# a form labelled as JSON, which the server refuses before it looks at the token.
+FORM_HEADERS: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
 SEEN_SUFFIX: str = ".seen"
 WATCH_SECONDS: float = 300.0
 WATCH_INTERVAL_SECONDS: float = 3.0
@@ -126,6 +133,11 @@ class PairState:
         agent: Author name the server stamps on this device's posts.
         scope: Granted scopes, space separated.
         grantId: Public handle of the grant.
+        accessExpiresAt: Epoch seconds, by this machine's clock, at which
+            the access token lapses; None in a state kept by a client
+            from before 0.42.1, which did not record it.
+        refreshExpiresAt: Epoch seconds at which the grant lapses unless
+            renewed before then; None likewise.
 
     Example:
         >>> state = PairState("msg_secret", "rfr_secret", "dot", "messages:read", "g1")
@@ -138,6 +150,27 @@ class PairState:
     agent: str
     scope: str
     grantId: str
+    accessExpiresAt: float | None = None
+    refreshExpiresAt: float | None = None
+
+    def renewal_checkIsDue(self, now: float, margin: float = RENEW_MARGIN_SECONDS) -> bool:
+        """Report whether the access token should be renewed before it is used again.
+
+        Args:
+            now: Current epoch seconds.
+            margin: How long before its end a token is renewed, in seconds.
+
+        Returns:
+            True when the token has ``margin`` or less to live. False
+            when its end is not known, in which case it is renewed as
+            before: when the server refuses it.
+
+        Example:
+            >>> state = PairState("a", "r", "dot", "messages:read", "g", accessExpiresAt=1000.0)
+            >>> state.renewal_checkIsDue(300.0), state.renewal_checkIsDue(500.0)
+            (False, True)
+        """
+        return self.accessExpiresAt is not None and now >= self.accessExpiresAt - margin
 
     def scope_checkHas(self, scope: str) -> bool:
         """Report whether the grant carries a scope.
@@ -248,6 +281,21 @@ def _oauthError_read(response: httpx.Response) -> str:
         return ""
 
 
+def _expiry_read(lifetime: object, now: float) -> float | None:
+    """Turn a lifetime the server gave into a time by this machine's clock.
+
+    Args:
+        lifetime: Seconds from now, as ``expires_in`` gives them.
+        now: Current epoch seconds.
+
+    Returns:
+        The epoch second it ends, or None if the server gave no number.
+    """
+    if isinstance(lifetime, bool) or not isinstance(lifetime, int | float):
+        return None
+    return now + float(lifetime)
+
+
 def _state_parse(answer: dict[str, object]) -> PairState:
     """Read a token answer into a state.
 
@@ -260,6 +308,7 @@ def _state_parse(answer: dict[str, object]) -> PairState:
     Raises:
         PairingFailure: When a field is missing.
     """
+    now: float = time.time()
     try:
         return PairState(
             accessToken=str(answer["access_token"]),
@@ -267,6 +316,8 @@ def _state_parse(answer: dict[str, object]) -> PairState:
             agent=str(answer["agent"]),
             scope=str(answer["scope"]),
             grantId=str(answer["grant_id"]),
+            accessExpiresAt=_expiry_read(answer.get("expires_in"), now),
+            refreshExpiresAt=_expiry_read(answer.get("refresh_expires_in"), now),
         )
     except KeyError as error:
         raise PairingFailure("The server's token answer was incomplete.") from error
@@ -313,12 +364,73 @@ def state_load(path: Path) -> PairState:
         ...     print(failure)
         No pairing state at /nonexistent/dot.json; pair first.
     """
+    known: set[str] = {each.name for each in fields(PairState)}
     try:
-        return PairState(**json.loads(path.read_text(encoding="utf-8")))
+        kept: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        # A field this version does not know is passed over, so that a state a later
+        # client wrote is still a state.
+        return PairState(**{key: kept[key] for key in kept if key in known})  # type: ignore[arg-type]  # shape checked by the constructor
     except FileNotFoundError as error:
         raise PairingFailure(f"No pairing state at {path}; pair first.") from error
     except (OSError, ValueError, TypeError) as error:
         raise PairingFailure(f"The pairing state at {path} is unreadable.") from error
+
+
+def _span_render(seconds: float) -> str:
+    """Say a length of time in its largest whole unit.
+
+    Args:
+        seconds: The length, in seconds; not negative.
+
+    Returns:
+        Such as ``42 minutes`` or ``29 days``.
+    """
+    for unit, size in (("days", 86_400), ("hours", 3_600), ("minutes", 60)):
+        if seconds >= 2 * size:
+            return f"{int(seconds // size)} {unit}"
+    return f"{int(seconds)} seconds"
+
+
+def status_render(state: PairState, now: float) -> str:
+    """Describe a kept grant and when it lapses, with no token in it.
+
+    Args:
+        state: The kept tokens.
+        now: Current epoch seconds.
+
+    Returns:
+        Lines naming the agent, the grant, its scopes, and how long the
+        access token and the grant itself have left. Times are those
+        the server gave when the tokens were issued; a revocation since
+        is not known here.
+
+    Example:
+        >>> state = PairState("a", "r", "dot", "messages:read", "g1", 4000.0, 90000.0)
+        >>> print(status_render(state, 1000.0))
+        agent dot, grant g1
+        scopes: messages:read
+        access token: 50 minutes left; renewed on the next request once under 10 minutes
+        grant: renewable for another 24 hours; each renewal starts that count again
+    """
+    lines: list[str] = [f"agent {state.agent}, grant {state.grantId}", f"scopes: {state.scope}"]
+    if state.accessExpiresAt is None or state.refreshExpiresAt is None:
+        lines.append("expiry not recorded: this state was kept by a client from before 0.42.1,")
+        lines.append("and will record it at its next renewal")
+        return "\n".join(lines)
+    margin: str = _span_render(RENEW_MARGIN_SECONDS)
+    access: float = state.accessExpiresAt - now
+    grant: float = state.refreshExpiresAt - now
+    lines.append(
+        f"access token: {_span_render(access)} left; renewed on the next request once under {margin}"
+        if access > 0
+        else "access token: lapsed; renewed on the next request"
+    )
+    lines.append(
+        f"grant: renewable for another {_span_render(grant)}; each renewal starts that count again"
+        if grant > 0
+        else "grant: lapsed; pair again"
+    )
+    return "\n".join(lines)
 
 
 def scopes_list(
@@ -388,7 +500,9 @@ def device_pair(
     """
     scopes: list[str] = scopes_list(withPost, withManage, withFiles, withFilesWrite)
     response = client.post(
-        "oauth/device_authorization", data={"client_id": agent, "scope": " ".join(scopes)}
+        "oauth/device_authorization",
+        data={"client_id": agent, "scope": " ".join(scopes)},
+        headers=FORM_HEADERS,
     )
     _reply_check(response, "Starting the pairing")
     pending: dict[str, object] = response.json()
@@ -405,6 +519,7 @@ def device_pair(
                 "device_code": pending["device_code"],
                 "client_id": agent,
             },
+            headers=FORM_HEADERS,
         )
         waiting: str = _oauthError_read(response)
         if waiting == "authorization_pending":
@@ -443,7 +558,9 @@ def state_refresh(client: httpx.Client, state: PairState) -> PairState:
         >>> state = state_refresh(client, state)  # doctest: +SKIP
     """
     response = client.post(
-        "oauth/token", data={"grant_type": "refresh_token", "refresh_token": state.refreshToken}
+        "oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": state.refreshToken},
+        headers=FORM_HEADERS,
     )
     if _oauthError_read(response) == "invalid_grant":
         raise PairingFailure("The grant has lapsed or was revoked; pair again.")
@@ -486,6 +603,7 @@ class PairSession:
             >>> session.request_send("GET").status_code  # doctest: +SKIP
             200
         """
+        self._tokens_renewEarly()
         response: httpx.Response = self._messages_request(method, json)
         if response.status_code == 401:
             self._tokens_renew()
@@ -517,6 +635,7 @@ class PairSession:
             >>> session.path_send("GET", "files").status_code  # doctest: +SKIP
             200
         """
+        self._tokens_renewEarly()
         for attempt in (1, 2):
             response: httpx.Response = self.client.request(
                 method,
@@ -529,6 +648,21 @@ class PairSession:
                 break
             self._tokens_renew()
         return response
+
+    def _tokens_renewEarly(self) -> None:
+        """Renew the tokens before a request if the access token is near its end.
+
+        Without this a token is renewed only once the server has refused
+        it, so the request that finds it dead is whichever came next, a
+        post as readily as a read. Renewing first keeps a refusal out of
+        the way of the request. A state that does not say when its token
+        ends is left to the old way.
+
+        Raises:
+            PairingFailure: When renewal fails; see ``state_refresh``.
+        """
+        if self.state.renewal_checkIsDue(time.time()):
+            self._tokens_renew()
 
     def _tokens_renew(self) -> None:
         """Renew the tokens, letting only one run per state file do it.
@@ -1199,6 +1333,10 @@ def _parser_build() -> argparse.ArgumentParser:
     )
     device.add_argument("--write-files", action="store_true", help="ask also to save files")
     device.add_argument("--state", type=Path, help="keep the tokens in this file (mode 600)")
+    standing = commands.add_parser(
+        "status", help="say what a kept grant is and when it lapses, without calling the server"
+    )
+    standing.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
     read = commands.add_parser("read", help="print the inbox, using a kept grant")
     read.add_argument("--state", type=Path, required=True, help="the file device --state wrote")
     watch = commands.add_parser(
@@ -1361,6 +1499,9 @@ def pairing_run(argv: list[str] | None = None) -> int:
                 else:
                     _prompt_run(PairSession(client, state))
             else:
+                if arguments.command == "status":
+                    print(status_render(state_load(arguments.state), time.time()))
+                    return 0
                 session = PairSession(client, state_load(arguments.state), arguments.state)
                 if arguments.command in FILE_COMMANDS:
                     files_run(session, arguments)

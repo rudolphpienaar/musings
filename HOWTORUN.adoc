@@ -496,6 +496,8 @@ A watch sits through a server restart. If the server cannot be reached, or answe
 
 An access token lasts an hour. With it comes a renewal token, good for one use, which the client trades for the next pair whenever the access token has expired, so an agent woken by the doorbell at night can still read. A grant left unused for 30 days lapses. A renewal token that turns up a second time has been copied, and the server revokes the whole grant; the agent pairs again.
 
+Since 0.42.1 the client does not wait for the server to refuse a token. The state file records when the access token ends, and any request made with ten minutes or less left renews first, so the request that would have met the refusal, a post as readily as a read, never does. A state kept by an earlier client has no such time; it is renewed the old way once and has it from then on. `musings-pair status --state FILE` says what the grant is and how long the token and the grant have left, from the file alone and with no token in what it prints. An earlier client cannot read a state file the new one has written, so update every copy of the client that shares a file together.
+
 To see who is paired, and to cut one agent off without touching the others:
 
 ----
