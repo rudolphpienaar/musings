@@ -132,8 +132,9 @@ def home_check(home: str, method: str, path: str) -> None:
     this one check covers them all, and a route added later is closed to
     a confined grant until it is named here. What is allowed: the list
     of rooms and the feed, which their routes cut down to the one room;
-    anything under the grant's own room; and the file routes, which take
-    its paths as lying under its own folder.
+    anything under the grant's own room; the file routes, which take its
+    paths as lying under its own folder; and asking for a link to one of
+    those files.
 
     Args:
         home: The user the grant is confined to.
@@ -162,6 +163,8 @@ def home_check(home: str, method: str, path: str) -> None:
     if isRooms and len(parts) >= 3 and parts[1] == home:
         return
     if parts[:1] in (["files"], ["save"]):
+        return
+    if parts == ["links"] and method == "POST":
         return
     if isRooms and len(parts) == 1:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This grant may not make rooms.")

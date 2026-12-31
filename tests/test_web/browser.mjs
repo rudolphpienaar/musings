@@ -8,6 +8,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
 
 const [browserPath, profile, origin, token] = process.argv.slice(2);
@@ -529,8 +530,41 @@ try {
     report.pictureFrom = await js(`document.querySelector('#viewer img').src.slice(0, 5)`);
     await until('the tree opened down to the picture', `${current} === 'harbor/out/scene 1.png'`);
     report.trailToPicture = await js(`document.querySelector('#viewer .bay-trail').textContent`);
+    await treePress('harbor/out/pack.zip', '.tree-name');
+    await until('an archive is offered and not shown', `document.querySelector('#viewer .files-pane .bay-text')?.textContent.includes('has not been fetched')`);
+    report.archiveMeta = await js(`document.querySelector('#viewer .viewer-meta').textContent`);
+
+    // A film is played by the browser's own player through a link, and is not fetched by the page.
+    const film = `document.querySelector('#viewer video.viewer-video')`;
+    await treePress('harbor/out/clip.webm', '.tree-name');
+    await until('a film ready to play', `${film}?.readyState >= 1 && ${film}.videoWidth === 32`);
+    report.filmSource = await js(`new URL(${film}.src).pathname.replace(/links\\/[A-Za-z0-9_-]+\\//, 'links/SECRET/')`);
+    report.filmSeconds = await js(`Math.round(${film}.duration)`);
+    await js(`(() => { ${film}.muted = true; return ${film}.play().then(() => true); })()`);
+    await until('the film playing', `${film}.currentTime > 0.2`);
+    await js(`${film}.pause()`);
+    // The tree is drawn again by a press; the player must be the same one, not a new one starting over.
+    await js(`${film}.dataset.mark = 'kept'`);
+    await treePress('harbor/out', '.tree-twist');
+    await treePress('harbor/out', '.tree-twist');
+    await until('the tree drawn again with the film still chosen', `${film} !== null && ${current} === 'harbor/out/clip.webm'`);
+    report.filmKept = await js(`${film}.dataset.mark === 'kept' && ${film}.currentTime > 0.2`);
+
+    // A download is the browser's own: the page hands it a link and fetches nothing itself.
+    const downloads = `${profile}-downloads`;
+    mkdirSync(downloads, { recursive: true });
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+    await js(`[...document.querySelectorAll('#viewer .viewer-head .pill')].find((each) => each.textContent === 'download').click()`);
+    await until('the download handed to the browser', `document.querySelector('#viewer .need').textContent.startsWith('Handed to the browser')`);
+    for (let tries = 0; tries < 100 && !existsSync(`${downloads}/clip.webm`); tries++) {
+        await sleep(100);
+    }
+    report.downloadedBytes = existsSync(`${downloads}/clip.webm`) ? statSync(`${downloads}/clip.webm`).size : -1;
+
+    // A file named as a film that is not one: the player says so, and how to go on.
     await treePress('harbor/out/take3.mp4', '.tree-name');
-    await until('a film is offered and not shown', `document.querySelector('#viewer .files-pane .bay-text')?.textContent.includes('has not been fetched')`);
+    await until('a film that cannot be played says so', `document.querySelector('#viewer .viewer-player .bay-note')?.hidden === false`);
+    report.filmBroken = await js(`document.querySelector('#viewer .viewer-player .bay-note').textContent`);
     report.filmMeta = await js(`document.querySelector('#viewer .viewer-meta').textContent`);
     await send('Emulation.setDeviceMetricsOverride', { width: 412, height: 900, deviceScaleFactor: 1, mobile: true });
     await sleep(250);

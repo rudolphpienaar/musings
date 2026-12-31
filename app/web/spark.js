@@ -56,6 +56,8 @@ import {
     bytes_format,
     crumbs_build,
     filePath_encode,
+    link_parse,
+    media_classify,
     file_classify,
     markup_classify,
     target_resolve,
@@ -227,7 +229,7 @@ const state = {
     /** Whether the sign-in form asks for reading files as well. */
     joinFiles: false,
     /** @type {Browser} The file browser, and what it has learned of the tree. */
-    browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false },
+    browser: { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false, note: '' },
     /** @type {Viewed | null} The file on show beside the tree. */
     viewing: null,
     /** @type {Refs} What is known of the saved files that lines name. */
@@ -2390,6 +2392,7 @@ async function command_run(command) {
  * @property {string} selected - The folder or file on show beside the tree; empty for the top.
  * @property {'dir' | 'file'} selectedKind - Which of the two the selection is.
  * @property {'tree' | 'item'} narrowPane - On a narrow page, which of the tree and the selection is on show.
+ * @property {string} note - What was last said about a download of the selection; empty when nothing was.
  */
 
 /**
@@ -2398,8 +2401,9 @@ async function command_run(command) {
  * @typedef {object} Viewed
  * @property {string} path - The file, relative to the base.
  * @property {number} bytes - Its size.
- * @property {'fetching' | 'image' | 'text' | 'other' | 'failed'} kind - How it is shown.
- * @property {string} url - For an image, the address of the bytes held by this page; else empty.
+ * @property {'fetching' | 'image' | 'text' | 'video' | 'audio' | 'other' | 'failed'} kind - How it is shown.
+ * @property {string} url - For an image, the address of the bytes held by this page; for film or sound, the link it is played through; else empty.
+ * @property {HTMLMediaElement} [player] - For film or sound, the one player, kept so that drawing the page again does not start it over.
  * @property {string} text - For text, the text; for a failure, the reason; else empty.
  * @property {'markdown' | 'asciidoc' | 'none'} [markup] - For text, the markup it is written in.
  * @property {DocumentFragment | null} [laidOut] - For text in a markup, the document laid out; `null` if that failed.
@@ -2484,6 +2488,12 @@ function viewed_drop() {
  * @param {Viewed} viewed - The file.
  */
 function viewed_release(viewed) {
+    if (viewed.player !== undefined) {
+        // Stop what is playing and let go of what it has fetched; a player left with a source keeps the connection.
+        viewed.player.pause();
+        viewed.player.removeAttribute('src');
+        viewed.player.load();
+    }
     for (const url of [viewed.url, ...(viewed.pictures ?? [])]) {
         if (url !== '') {
             URL.revokeObjectURL(url);
@@ -2641,6 +2651,7 @@ function branch_toggle(path) {
  */
 function item_select(path, kind, bytes = 0) {
     viewed_drop();
+    state.browser.note = '';
     state.browser.selected = path;
     state.browser.selectedKind = kind;
     for (const crumb of crumbs_build(path).slice(0, kind === 'dir' ? undefined : -1)) {
@@ -2689,54 +2700,75 @@ async function path_open(path) {
 }
 
 /**
+ * Fetch a picture or a file that may be text, and say how it is to be shown.
+ *
+ * @param {string} path - The file, relative to the base.
+ * @param {'image' | 'text'} kind - What its name and size say it is.
+ * @returns {Promise<Viewed>} The picture, the text with its document laid out if it has a markup, or `other` if it is not text after all.
+ * @throws {GrantLost} If the grant can no longer be used.
+ * @throws {ServerRefusal} If the server answers with an error.
+ * @throws {TypeError} If the server cannot be reached.
+ */
+async function file_read(path, kind) {
+    const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
+    const blob = await response.blob();
+    if (kind === 'image') {
+        return { path, bytes: blob.size, kind: 'image', url: URL.createObjectURL(blob), text: '' };
+    }
+    // Text is whatever decodes as UTF-8 and holds no NUL; anything else is offered for download.
+    const text = await text_decode(blob);
+    if (text === null) {
+        return { path, bytes: blob.size, kind: 'other', url: '', text: '' };
+    }
+    /** @type {Viewed} */
+    const viewed = { path, bytes: blob.size, kind: 'text', url: '', text };
+    const markup = markup_classify(path);
+    if (text !== '' && markup !== 'none') {
+        viewed.markup = markup;
+        viewed.laidOut = null;
+        try {
+            viewed.laidOut = await doc_render(text, markup);
+            viewed.pictures = await doc_finish(viewed.laidOut, path);
+        } catch (error) {
+            if (error instanceof GrantLost) {
+                throw error;
+            }
+            // The text is still the file; it is shown as written, with a word on why.
+            viewed.laidOut = null;
+        }
+    }
+    return viewed;
+}
+
+/**
  * Fetch a file and show it beside the tree.
  *
- * A picture is shown as a picture and text as text. Anything else is not fetched at all until it is asked
- * for as a download, so that choosing a large film by mistake costs nothing.
+ * A picture is shown as a picture and text as text. Film and sound are played by the browser's own player
+ * through a link, a piece at a time, so the page fetches none of it. Anything else is not fetched at all until
+ * it is asked for as a download, so that choosing a large file by mistake costs nothing.
  *
  * @param {string} path - The file, relative to the base.
  * @param {number} bytes - Its size, as the listing gave it.
  */
 async function file_load(path, bytes) {
     const kind = file_classify(path, bytes);
-    state.viewing = { path, bytes, kind: kind === 'other' ? 'other' : 'fetching', url: '', text: '' };
+    const media = media_classify(path);
+    const isShown = kind !== 'other' || media !== 'none';
+    state.viewing = { path, bytes, kind: isShown ? 'fetching' : 'other', url: '', text: '' };
     browser_draw();
-    if (kind === 'other') {
+    if (!isShown) {
         return;
     }
     /** @type {Viewed} */
     let viewed;
     try {
-        const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
-        const blob = await response.blob();
-        if (kind === 'image') {
-            viewed = { path, bytes: blob.size, kind: 'image', url: URL.createObjectURL(blob), text: '' };
-        } else {
-            // Text is whatever decodes as UTF-8 and holds no NUL; anything else is offered for download.
-            const text = await text_decode(blob);
-            viewed = text === null ? { path, bytes: blob.size, kind: 'other', url: '', text: '' } : { path, bytes: blob.size, kind: 'text', url: '', text };
-            const markup = markup_classify(path);
-            if (text !== null && text !== '' && markup !== 'none') {
-                viewed.markup = markup;
-                viewed.laidOut = null;
-                try {
-                    viewed.laidOut = await doc_render(text, markup);
-                    viewed.pictures = await doc_finish(viewed.laidOut, path);
-                } catch (error) {
-                    if (error instanceof GrantLost) {
-                        throw error;
-                    }
-                    // The text is still the file; it is shown as written, with a word on why.
-                    viewed.laidOut = null;
-                }
-            }
-        }
+        viewed = media !== 'none' ? { path, bytes, kind: media, url: await link_ask(path), text: '' } : await file_read(path, /** @type {'image' | 'text'} */ (kind));
     } catch (error) {
         if (error instanceof GrantLost) {
             signOut_do('The grant has lapsed or was revoked; pair again');
             return;
         }
-        const why = error instanceof ServerRefusal ? error.message : 'The server could not be reached.';
+        const why = error instanceof ServerRefusal ? error.message : 'The server did not answer; the connection may have dropped.';
         viewed = { path, bytes, kind: 'failed', url: '', text: why };
     }
     if (state.viewing?.path !== path || !state.browser.open) {
@@ -2764,28 +2796,56 @@ async function text_decode(blob) {
 }
 
 /**
- * Fetch a file and hand it to the browser to save under its own name.
+ * Ask the server for a link to a file: an address that fetches that one file, with no grant, for a while.
  *
  * @param {string} path - The file, relative to the base.
- * @param {HTMLElement} status - Where to say that it is on its way, or why it did not come.
+ * @returns {Promise<string>} The address, from the root of the host.
+ * @throws {GrantLost} If the grant can no longer be used.
+ * @throws {ServerRefusal} If the server refuses, or its answer holds no address that can be used.
+ * @throws {TypeError} If the server cannot be reached.
  */
-async function file_download(path, status) {
-    status.textContent = 'Fetching…';
+async function link_ask(path) {
+    const url = link_parse(await api_call('/links', { method: 'POST', json: { path } }));
+    if (url === '') {
+        throw new ServerRefusal(502, 'the server gave no link to the file');
+    }
+    return url;
+}
+
+/**
+ * Hand a file to the browser to save under its own name.
+ *
+ * The page does not fetch the file. It asks for a link and gives that to the browser, whose own downloader then
+ * shows how far it has come, can be paused and taken up again, and holds nothing in memory. A file of any size
+ * is saved this way, on a phone as on a desk.
+ *
+ * @param {string} path - The file, relative to the base.
+ */
+async function file_download(path) {
+    /**
+     * Say how the download stands, beside the file's name.
+     *
+     * @param {string} text - What to say.
+     */
+    const note_say = (text) => {
+        if (state.browser.selected === path) {
+            state.browser.note = text;
+            browser_draw();
+        }
+    };
+    note_say('Asking for the file…');
     try {
-        const response = /** @type {Response} */ (await api_call(filePath_encode(path), { raw: true }));
-        const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
-        link.href = url;
+        link.href = `${await link_ask(path)}?download=1`;
         link.download = path.split('/').at(-1) ?? 'file';
         link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        status.textContent = 'Handed to the browser to save.';
+        note_say('Handed to the browser, whose own downloads show how far it has come.');
     } catch (error) {
         if (error instanceof GrantLost) {
             signOut_do('The grant has lapsed or was revoked; pair again');
             return;
         }
-        status.textContent = `Not fetched: ${error instanceof ServerRefusal ? error.message : 'the server could not be reached.'}`;
+        note_say(`Not started: ${error instanceof ServerRefusal ? error.message : 'the server did not answer; the connection may have dropped.'}`);
     }
 }
 
@@ -2935,6 +2995,31 @@ function file_build(viewed) {
         doc.append(viewed.laidOut.cloneNode(true));
         return doc;
     }
+    if (viewed.kind === 'video' || viewed.kind === 'audio') {
+        if (viewed.player === undefined) {
+            const player = document.createElement(viewed.kind);
+            player.className = `viewer-${viewed.kind}`;
+            player.controls = true;
+            player.preload = 'metadata';
+            player.src = viewed.url;
+            if (player instanceof HTMLVideoElement) {
+                player.playsInline = true;
+            }
+            viewed.player = player;
+        }
+        const player = viewed.player;
+        const why = element_make('p', 'bay-note');
+        why.dataset.tone = 'bad';
+        why.hidden = true;
+        // A link lapses, a file is removed, and a browser does not play every film: say which, and how to go on.
+        player.addEventListener('error', () => {
+            why.textContent = 'This could not be played here: the link may have lapsed, or this browser may not play this kind of file. Choose the file again, or download it.';
+            why.hidden = false;
+        });
+        const both = element_make('div', 'viewer-player');
+        both.append(player, why);
+        return both;
+    }
     if (viewed.kind === 'fetching') {
         return element_make('p', 'bay-text', 'Fetching…');
     }
@@ -2943,7 +3028,7 @@ function file_build(viewed) {
         why.dataset.tone = 'bad';
         return why;
     }
-    return element_make('p', 'bay-text', 'This is not a picture or text that can be shown here. It has not been fetched; download fetches it.');
+    return element_make('p', 'bay-text', 'This is not a picture, text, film or sound that can be shown here. It has not been fetched; download saves it.');
 }
 
 /**
@@ -2968,7 +3053,8 @@ function browser_draw() {
     pane.dataset.narrow = browser.narrowPane;
     const viewed = browser.selectedKind === 'file' ? state.viewing : null;
 
-    const status = element_make('span', 'need');
+    // What was last said about a download is kept with the browser, so that drawing it again does not unsay it.
+    const status = element_make('span', 'need', browser.note);
     status.setAttribute('role', 'status');
     const head = element_make('div', 'viewer-head');
     const trail = element_make('div', 'bay-trail');
@@ -2993,7 +3079,7 @@ function browser_draw() {
             turnSource.classList.add('doc-turn');
             head.append(turnSource);
         }
-        head.append(pill_make('download', () => void file_download(viewed.path, status), 'more'));
+        head.append(pill_make('download', () => void file_download(viewed.path), 'more'));
     } else {
         head.append(pill_make('reload', listings_refresh, 'more'));
     }
@@ -3279,7 +3365,7 @@ function signOut_do(reason) {
     state.statusAt = 0;
     status_draw();
     browser_close();
-    state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false };
+    state.browser = { open: false, expanded: new Set(), listings: new Map(), selected: '', selectedKind: 'dir', narrowPane: 'tree', asSource: false, note: '' };
     for (const url of state.refs.thumbs.values()) {
         URL.revokeObjectURL(url);
     }

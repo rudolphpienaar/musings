@@ -132,3 +132,42 @@ class FileTicketIssued(BaseModel):
     path: str
     method: Literal["PUT", "GET"]
     expiresIn: int
+
+
+class FileLinkRequest(BaseModel):
+    """A request for a link that fetches one file without a bearer token.
+
+    Attributes:
+        path: The file, as the caller's file paths are read: relative to
+            the base directory, or to a confined grant's own folder.
+
+    Example:
+        >>> FileLinkRequest(path="preview/reel.mp4").path
+        'preview/reel.mp4'
+    """
+
+    path: str = Field(min_length=1, max_length=1024)
+
+
+class FileLinkIssued(BaseModel):
+    """A link as it is handed to the one who asked.
+
+    Attributes:
+        url: The address that answers with the file, on this server,
+            beginning at the root of the host. It carries the link's
+            secret and the file's name, and needs no token.
+        path: The file it is for, as the request named it.
+        expiresIn: Seconds until it lapses.
+        plays: Whether the file is of a kind the link serves for showing
+            in place, as it does sound and film; any other is served
+            only for saving.
+
+    Example:
+        >>> FileLinkIssued(url="/api/v1/links/s/a.mp4", path="a.mp4", expiresIn=1800, plays=True).plays
+        True
+    """
+
+    url: str
+    path: str
+    expiresIn: int
+    plays: bool

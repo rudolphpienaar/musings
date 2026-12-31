@@ -1809,6 +1809,18 @@ button {
   height: auto;
 }
 
+.viewer-video {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  background-color: var(--ground);
+}
+
+.viewer-audio {
+  display: block;
+  width: min(100%, 520px);
+}
+
 .viewer-text {
   margin: 0;
   color: var(--ink);

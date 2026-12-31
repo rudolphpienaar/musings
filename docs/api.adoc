@@ -236,7 +236,7 @@ A cursor that counts up, written with the message, is how MCP Agent Mail and Age
 
 The page adds nothing to the protocol. It is a client of routes that already exist: it starts a pairing at `POST /oauth/device_authorization` with the scopes `messages:read messages:post`, and `rooms:manage` or `files:read` as well if the person asks for them, polls `POST /oauth/token` until an administrator approves the code, and renews with the refresh grant (Denniss et al., 2019). With the grant it reads `GET /rooms` and `GET /rooms/feed`, and posts to `POST /rooms/{room}/messages`. It exists so that a person can be in the room from a phone, where no terminal client can be installed and where the service token, which grants a shell, must never be typed.
 
-The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
+The page is answered with a content security policy of `default-src 'none'` that allows script, style, fonts, film and sound, and requests from the server's own origin only, forbids framing, and has no `unsafe-inline`. A grant kept in a browser is therefore out of reach of a script from anywhere else, and the page works on a network with no route to the internet.
 
 The page's files are a fixed list: the document, a style sheet, two scripts, the fonts, and under `vendor/` three libraries with their licences (marked, DOMPurify and `@asciidoctor/core`), which lay a saved Markdown or AsciiDoc file out as a document. A saved file is untrusted text, since an agent wrote it from whatever it had read, so the libraries' output passes through the sanitiser before it joins the page, and the policy above still forbids inline script if the sanitiser were ever to miss one.
 
@@ -663,7 +663,25 @@ The drop box: files written under `MUSINGS_BASE_DIR` and nowhere else.
 |`/files`
 |token or grant (`files:read`)
 |List the base directory.
+
+|POST
+|`/links`
+|token or grant (`files:read`)
+|Issue a link to one file, as `{"path"}`. The answer is `{"url", "path", "expiresIn", "plays"}`: an address on this server that fetches that file with no token until it lapses.
+
+|GET
+|`/links/{secret}/{name}`
+|the link itself
+|Return the file the link names, or the part of it a `Range` header asks for. With `?download=1` it is served for saving.
 |===
+
+=== Links
+
+From 0.39.0 a reader may ask for a link to a file. A browser's downloader and its player make their own requests, which carry no grant, and make more than one: a player asks for a film a piece at a time, and a downloader asks again to resume. A one-use ticket (see the connector) serves neither. A link is a ticket that answers as often as it is asked, for 1800 seconds, for one file. Only the start of a request is checked against that time, so a transfer under way when the link lapses runs to its end. The file routes answer `Range` requests with 206 and the part asked for, as RFC 9110 section 14 describes (Fielding et al. 2022).
+
+A link is issued only for a file the caller may read: a confined grant's paths lie under its own folder, as for any read, and the server's own state is never linked, whoever asks. The secret in the address is the whole of the authority to fetch, so an address passed on is the file passed on, until it lapses. The name at the end of the address is there for the browser, which names what it saves by it; the secret alone says which file.
+
+What a link fetches is opened by the browser on the origin of a page that holds a grant, and a saved file may be anything. So only film and sound are served for showing in place, under a media type taken from the name's ending and never from the content, and `plays` says whether a file is one of them. Everything else, markup and SVG included, is served as `application/octet-stream` to be saved. Every answer carries `X-Content-Type-Options: nosniff` and a content security policy of `sandbox`, which gives a document opened from a link no script and no origin.
 
 Both forms of the GET say what they answered in the header `X-Musings-Entry`, `file` or `directory`, since a listing and a JSON file are otherwise alike to a client. A file is answered with `X-Content-Type-Options: nosniff`.
 

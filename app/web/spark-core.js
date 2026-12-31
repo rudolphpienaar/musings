@@ -20,6 +20,7 @@
  * - lines_merge: add lines from the server to those already held.
  * - status_parse, status_format: the server's own status, as readouts to draw.
  * - window_take: the newest lines to draw, and how many are held back.
+ * - media_classify, link_parse: whether a file is film or sound to play in place, and the link it is played through.
  * - markup_classify, target_resolve: whether a text file is a document to lay out, and which saved file an
  *   address in it means.
  *
@@ -723,6 +724,55 @@ export function file_classify(name, bytes) {
         return 'other';
     }
     return 'text';
+}
+
+/** File name endings of film and of sound that the server serves for playing in place. */
+const FILM_ENDINGS = ['mp4', 'm4v', 'webm', 'mov'];
+const SOUND_ENDINGS = ['mp3', 'm4a', 'wav', 'ogg', 'oga', 'flac'];
+
+/**
+ * Decide whether a file is film or sound that can be played in the page, from its name alone.
+ *
+ * Such a file is never fetched by the page. The browser's own player fetches it through a link, a piece at a
+ * time, so its size does not matter here.
+ *
+ * @param {string} name - The file's name or path.
+ * @returns {'video' | 'audio' | 'none'} What kind of player it takes, or `none`.
+ *
+ * @example
+ * ```js
+ * media_classify('preview/reel-v7.MP4'); // 'video'
+ * media_classify('audio/narration.mp3'); // 'audio'
+ * media_classify('notes.md'); // 'none'
+ * ```
+ */
+export function media_classify(name) {
+    const base = name.split('/').at(-1) ?? '';
+    const ending = base.includes('.') ? (base.split('.').at(-1) ?? '').toLowerCase() : '';
+    if (FILM_ENDINGS.includes(ending)) {
+        return 'video';
+    }
+    return SOUND_ENDINGS.includes(ending) ? 'audio' : 'none';
+}
+
+/**
+ * Read the address of a link from the server's answer to a request for one.
+ *
+ * The address is used only if it is a path on this server's own link route, so that an answer cannot send the
+ * browser anywhere else.
+ *
+ * @param {unknown} answer - The parsed body of the answer.
+ * @returns {string} The address, from the root of the host; empty when the answer holds none that can be used.
+ *
+ * @example
+ * ```js
+ * link_parse({ url: '/api/v1/links/s3cret/reel.mp4', expiresIn: 1800 }); // '/api/v1/links/s3cret/reel.mp4'
+ * link_parse({ url: '//elsewhere.example/reel.mp4' }); // ''
+ * ```
+ */
+export function link_parse(answer) {
+    const url = typeof answer === 'object' && answer !== null ? /** @type {Record<string, unknown>} */ (answer).url : null;
+    return typeof url === 'string' && /^\/api\/v1\/links\/[A-Za-z0-9_-]+\/[^/?#]+$/.test(url) ? url : '';
 }
 
 /** File name endings of documents written in a markup that the page can lay out, and which markup each is. */
