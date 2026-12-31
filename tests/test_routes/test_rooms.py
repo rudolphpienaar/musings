@@ -312,7 +312,7 @@ def test_a_restarted_server_finds_every_room(tmp_path: Path, monkeypatch, auth_h
         first.post(ROOMS, json={"name": "sketches"}, headers=auth_headers)
         first.post(MESSAGES, json={"content": "main line"}, headers=auth_headers)
         first.post(f"{ROOMS}/sketches/messages", json={"content": "a sketch"}, headers=auth_headers)
-    assert (tmp_path / "rooms" / "sketches" / "current.jsonl").is_file()
+    assert (tmp_path / "orgs" / "musings" / "sketches" / "current.jsonl").is_file()
 
     monkeypatch.setattr(ms, "MESSAGE_STORE", MessageStore())
     monkeypatch.setattr(rr, "ROOM_REGISTRY", RoomRegistry())

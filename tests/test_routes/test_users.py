@@ -8,6 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings_get
+from app.services.layout import Layout
+from tests.conftest import houseFiles_get, userFiles_get
 
 ALL = ["messages:read", "messages:post", "rooms:manage", "files:read", "files:write"]
 API = "/api/v1"
@@ -45,9 +47,9 @@ def test_approving_a_user_makes_a_room_and_a_folder_and_says_so_in_the_listings(
     test_client: TestClient, auth_headers, tmp_path, paired
 ) -> None:
     """The approval is what creates the user; the room listing then names the room's folder."""
-    assert not (tmp_path / "users").exists()
+    assert Layout(tmp_path).users_list() == []
     reza = user_pair(test_client, auth_headers, "reza", ALL)
-    assert (tmp_path / "users" / "reza").is_dir()
+    assert (userFiles_get(tmp_path, "reza")).is_dir()
 
     rooms = {
         room["name"]: room["files_home"]
@@ -83,7 +85,7 @@ def test_a_name_that_cannot_be_a_users_is_refused_and_nothing_is_approved(
             test_client.post(f"{API}/pairing/approve", json=body, headers=auth_headers).status_code
             == 200
         ), "still pending"
-    assert not (tmp_path / "users").exists()
+    assert Layout(tmp_path).users_list() == []
 
 
 def test_a_confined_grant_sees_its_own_room_and_no_other(
@@ -186,24 +188,24 @@ def test_a_confined_grants_files_are_its_own_folder_and_nothing_else(
     test_client: TestClient, auth_headers, tmp_path, paired
 ) -> None:
     """Every path it gives lies under users/NAME, by every file route, and no spelling gets out."""
-    (tmp_path / "harbor").mkdir()
-    (tmp_path / "harbor" / "plan.md").write_text("the owner's")
+    (houseFiles_get(tmp_path) / "harbor").mkdir(parents=True)
+    (houseFiles_get(tmp_path) / "harbor" / "plan.md").write_text("the owner's")
     (tmp_path / "pairing-grants.json").write_text("{}")
     reza = user_pair(test_client, auth_headers, "reza", ALL)
     ana = user_pair(test_client, auth_headers, "ana", ALL)
-    (tmp_path / "users" / "ana" / "diary.txt").write_text("ana's")
+    (userFiles_get(tmp_path, "ana") / "diary.txt").write_text("ana's")
 
     assert test_client.get(f"{API}/files", headers=reza).json() == {"path": "", "entries": []}
     put = test_client.put(f"{API}/files/art/one.txt", content=b"mine", headers=reza)
     assert put.status_code == 201 and put.json()["path"] == "art/one.txt"
-    assert (tmp_path / "users" / "reza" / "art" / "one.txt").read_bytes() == b"mine"
+    assert (userFiles_get(tmp_path, "reza") / "art" / "one.txt").read_bytes() == b"mine"
     saved = test_client.post(
         f"{API}/save",
         json={"dir": "notes", "file": "two.txt", "content": "also mine"},
         headers=reza,
     )
     assert saved.status_code == 201 and saved.json()["path"] == "notes/two.txt"
-    assert (tmp_path / "users" / "reza" / "notes" / "two.txt").read_text() == "also mine"
+    assert (userFiles_get(tmp_path, "reza") / "notes" / "two.txt").read_text() == "also mine"
     through = test_client.put(f"{API}/rooms/reza/files/three.txt", content=b"3", headers=reza)
     assert through.status_code == 201 and through.json()["path"] == "three.txt"
 
@@ -216,7 +218,7 @@ def test_a_confined_grants_files_are_its_own_folder_and_nothing_else(
     assert test_client.get(f"{API}/rooms/reza/files/art/one.txt", headers=reza).content == b"mine"
     assert test_client.get(f"{API}/rooms/reza/files", headers=reza).json()["path"] == ""
 
-    os.symlink(tmp_path / "harbor", tmp_path / "users" / "reza" / "door")
+    os.symlink(houseFiles_get(tmp_path) / "harbor", userFiles_get(tmp_path, "reza") / "door")
     for path in (
         "harbor/plan.md", "users/ana/diary.txt", "users", "pairing-grants.json", "../ana/diary.txt",
         "..", "%2e%2e/ana/diary.txt", "art/../../ana/diary.txt", "door/plan.md", "door",
@@ -237,15 +239,15 @@ def test_a_confined_grants_files_are_its_own_folder_and_nothing_else(
     assert inside.status_code == 201, (
         "a name the owner also uses is, for her, a path in her own folder"
     )
-    assert (tmp_path / "users" / "reza" / "harbor" / "plan.md").read_bytes() == b"hers"
+    assert (userFiles_get(tmp_path, "reza") / "harbor" / "plan.md").read_bytes() == b"hers"
     escape = test_client.post(
         f"{API}/save", json={"dir": "../ana", "file": "x.txt", "content": "x"}, headers=reza
     )
     assert escape.status_code == 400
-    assert (tmp_path / "harbor" / "plan.md").read_text() == "the owner's"
-    assert sorted(each.name for each in (tmp_path / "users" / "ana").iterdir()) == ["diary.txt"]
-    assert sorted(each.name for each in (tmp_path / "harbor").iterdir()) == ["plan.md"]
-    assert not (tmp_path / "x.txt").exists() and not (tmp_path / "door").exists()
+    assert (houseFiles_get(tmp_path) / "harbor" / "plan.md").read_text() == "the owner's"
+    assert sorted(each.name for each in (userFiles_get(tmp_path, "ana")).iterdir()) == ["diary.txt"]
+    assert sorted(each.name for each in (houseFiles_get(tmp_path) / "harbor").iterdir()) == ["plan.md"]
+    assert not (houseFiles_get(tmp_path) / "x.txt").exists() and not (houseFiles_get(tmp_path) / "door").exists()
     assert test_client.get(f"{API}/files", headers=ana).json()["entries"][0]["name"] == "diary.txt"
 
     reader = user_pair(test_client, auth_headers, "reza", ["messages:read", "files:read"])
@@ -268,7 +270,7 @@ def test_agents_save_through_a_room_and_the_file_lands_in_that_rooms_folder(
         f"{API}/rooms/reza/files/harbor/sketch.txt", content=b"for reza", headers=named
     )
     assert sent.status_code == 201 and sent.json()["path"] == "harbor/sketch.txt"
-    assert (tmp_path / "users" / "reza" / "harbor" / "sketch.txt").read_bytes() == b"for reza"
+    assert (userFiles_get(tmp_path, "reza") / "harbor" / "sketch.txt").read_bytes() == b"for reza"
     assert (
         test_client.put(
             f"{API}/rooms/reza/files/by-dot.txt", content=b"d", headers=agent
@@ -294,7 +296,7 @@ def test_agents_save_through_a_room_and_the_file_lands_in_that_rooms_folder(
             f"{API}/rooms/{room}/files/shared-{room}.txt", content=b"s", headers=agent
         )
         assert shared.status_code == 201 and shared.json()["path"] == f"shared-{room}.txt"
-        assert (tmp_path / f"shared-{room}.txt").is_file()
+        assert (houseFiles_get(tmp_path) / f"shared-{room}.txt").is_file()
     assert (
         test_client.put(
             f"{API}/rooms/main/files/pairing-grants.json", content=b"x", headers=agent
@@ -353,7 +355,7 @@ def test_a_device_that_asks_to_be_a_user_can_be_approved_in_no_other_way(
     body = {"user_code": begun["user_code"], "agent": "reza", "scopes": ["messages:read", "messages:post"]}
     slipped = test_client.post(f"{API}/pairing/approve", json=body, headers=auth_headers)
     assert slipped.status_code == 400 and "--user" in slipped.json()["detail"]
-    assert not (tmp_path / "users").exists()
+    assert Layout(tmp_path).users_list() == []
     assert test_client.post(f"{API}/pairing/approve", json=body | {"home": True}, headers=auth_headers).status_code == 200
     tokens = test_client.post(
         f"{API}/oauth/token",
@@ -378,7 +380,7 @@ def test_anyone_may_ask_whether_a_name_is_a_user_and_learns_nothing_else(
     user_pair(test_client, auth_headers, "reza", ["messages:read"])
     known = test_client.get(f"{API}/users/reza")
     assert known.json() == {"name": "reza", "exists": True} and known.headers["cache-control"] == "no-store"
-    (tmp_path / "users" / "a.b").mkdir()
+    userFiles_get(tmp_path, "a.b").mkdir(parents=True)
     for name in ("ana", "main", "a.b", "..", "Reza"):
         assert test_client.get(f"{API}/users/{name}").json().get("exists", False) is False, name
 

@@ -13,7 +13,7 @@ import pytest
 from app.core.config import settings_get
 from app.services.doorbell import Doorbell, doorbell_get
 from client.spark import Room, parts_split
-from tests.conftest import TEST_TOKEN, LiveServer
+from tests.conftest import TEST_TOKEN, LiveServer, houseFiles_get, userFiles_get
 
 DRIVER = Path(__file__).resolve().parent / "browser.mjs"
 CLIP = Path(__file__).resolve().parent / "tiny.webm"
@@ -78,20 +78,20 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
         "/messages", json={"author": "agy", "content": "a job result, not a line of the room"}
     )
 
-    (tmp_path / "harbor" / "out").mkdir(parents=True)
+    (houseFiles_get(tmp_path) / "harbor" / "out").mkdir(parents=True)
     saved = admin.put(
         "/files/harbor/storyboard.md",
         content=STORYBOARD.encode("utf-8"),
         headers={"X-Musings-Agent": "muse"},
     )
     assert saved.status_code == 201
-    (tmp_path / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
-    (tmp_path / "harbor" / "notes.adoc").write_text(NOTES, encoding="utf-8")
-    (tmp_path / "plates").mkdir()
-    (tmp_path / "plates" / "plate-1.png").write_bytes(PNG_TWO_BY_ONE)
-    (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
-    (tmp_path / "harbor" / "out" / "pack.zip").write_bytes(b"PK" + b"\0" * 2046)
-    (tmp_path / "harbor" / "out" / "clip.webm").write_bytes(CLIP.read_bytes())
+    (houseFiles_get(tmp_path) / "harbor" / "out" / "scene 1.png").write_bytes(PNG_TWO_BY_ONE)
+    (houseFiles_get(tmp_path) / "harbor" / "notes.adoc").write_text(NOTES, encoding="utf-8")
+    (houseFiles_get(tmp_path) / "plates").mkdir()
+    (houseFiles_get(tmp_path) / "plates" / "plate-1.png").write_bytes(PNG_TWO_BY_ONE)
+    (houseFiles_get(tmp_path) / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
+    (houseFiles_get(tmp_path) / "harbor" / "out" / "pack.zip").write_bytes(b"PK" + b"\0" * 2046)
+    (houseFiles_get(tmp_path) / "harbor" / "out" / "clip.webm").write_bytes(CLIP.read_bytes())
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
     (tmp_path / "connector").mkdir(exist_ok=True)
 
@@ -261,7 +261,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert set(report["userTree"]) == {"for-reza.txt"}, "her folder is the top, and holds only what is hers"
     assert report["userStyled"] == report["ownerStyled"], "the user's page found its style sheet"
     assert "main" in report["ownerSeatsAfter"] and "reza" in report["ownerSeatsAfter"]
-    assert (tmp_path / "users" / "reza" / "for-reza.txt").read_text() == "made for reza"
+    assert (userFiles_get(tmp_path, "reza") / "for-reza.txt").read_text() == "made for reza"
     rezaLines = [each for each in Room(admin, "muse", roomName="reza").lines_list()]
     assert [(each.author, each.text) for each in rezaLines] == [("reza", "hello from reza")]
     from app import __version__ as serverVersion

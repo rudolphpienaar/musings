@@ -46,10 +46,50 @@ from app.services.pairing_store import PairingStore, pairing_store_get
 from app.services.file_store import FileStore
 from app.services.file_store import file_store_get
 from app.services.job_store import JobStore, store_get
-from app.services.message_store import MessageStore, message_store_get
+from app.services.layout import FILES_DIR_NAME, HOUSE_ORG_NAME, ORGS_DIR_NAME, Layout
+from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
 from app.services.room_registry import RoomRegistry, room_registry_get
 from app.services.room_timers import RoomTimers, room_timers_get
 from app.services.rush_store import RushStore, rush_store_get
+
+
+def houseFiles_get(base: Path) -> Path:
+    """Say where the shared files are on disk, under a test's base directory.
+
+    Args:
+        base: The base directory of the test.
+
+    Returns:
+        The folder of the server's own organisation's files.
+    """
+    return base / ORGS_DIR_NAME / HOUSE_ORG_NAME / FILES_DIR_NAME
+
+
+def userFiles_get(base: Path, name: str) -> Path:
+    """Say where a user's files are on disk, under a test's base directory.
+
+    Args:
+        base: The base directory of the test.
+        name: The user's name.
+
+    Returns:
+        The folder of that user's organisation's files.
+    """
+    return base / ORGS_DIR_NAME / name / FILES_DIR_NAME
+
+
+def roomDir_get(base: Path, room: str, org: str = HOUSE_ORG_NAME) -> Path:
+    """Say where a room is on disk, under a test's base directory.
+
+    Args:
+        base: The base directory of the test.
+        room: The room's name.
+        org: The organisation it is in.
+
+    Returns:
+        The room's folder.
+    """
+    return base / ORGS_DIR_NAME / org / room
 
 
 @pytest.fixture
@@ -473,12 +513,13 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
         cancelGraceSeconds=15.0,
     )
     jobStore = JobStore()
-    messageStore = MessageStore(tmp_path / "room")
+    messageStore = MessageStore(Layout(tmp_path).roomDir_get(HOUSE_ORG_NAME, MAIN_ROOM_NAME))
     fileStore = FileStore(tmp_path)
     app = app_create()
     app.dependency_overrides[store_get] = lambda: jobStore
     app.dependency_overrides[message_store_get] = lambda: messageStore
-    roomRegistry = RoomRegistry(tmp_path / "rooms")
+    roomRegistry = RoomRegistry()
+    roomRegistry.orgs_open(Layout(tmp_path).orgsDir, HOUSE_ORG_NAME)
     app.dependency_overrides[room_registry_get] = lambda: roomRegistry
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
     roomTimers = RoomTimers()

@@ -163,7 +163,7 @@ def test_a_restarted_server_finds_the_room_where_it_was_left(
     monkeypatch.setattr(ms, "MESSAGE_STORE", MessageStore())
     with TestClient(app_create()) as first:
         say(first, auth_headers, "said before the restart")
-    assert (tmp_path / "rooms" / "main" / "current.jsonl").is_file()
+    assert (tmp_path / "orgs" / "musings" / "main" / "current.jsonl").is_file()
 
     monkeypatch.setattr(ms, "MESSAGE_STORE", MessageStore())
     with TestClient(app_create()) as second:

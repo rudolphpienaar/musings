@@ -30,7 +30,12 @@ from app.core.config import CONNECTOR_KEY_HEADER, MusingsSettings, settings_get 
 from app.services import pairing_store as ps  # noqa: E402
 from connector import main as connector_main  # noqa: E402
 from connector.main import ConnectorSettings, application_build, settings_load  # noqa: E402
-from tests.conftest import TEST_TOKEN, LiveServer  # noqa: E402
+from tests.conftest import (  # noqa: E402
+    TEST_TOKEN,
+    LiveServer,
+    houseFiles_get,
+    userFiles_get,
+)
 from tests.test_routes.test_signin import (  # noqa: E402
     approve,
     authorize,
@@ -742,9 +747,9 @@ PNG: bytes = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8
 def test_an_assistant_lists_reads_and_saves_text_files(stack: Stack, tmp_path: Path) -> None:
     """The file tools reach the drop box, and none of the server's own state beside it."""
     tokens = stack.tokens_obtain(FILES)
-    (tmp_path / "harbor").mkdir()
-    (tmp_path / "harbor" / "notes.md").write_text("tide tables", encoding="utf-8")
-    (tmp_path / "harbor" / "scene.png").write_bytes(PNG)
+    (houseFiles_get(tmp_path) / "harbor").mkdir(parents=True)
+    (houseFiles_get(tmp_path) / "harbor" / "notes.md").write_text("tide tables", encoding="utf-8")
+    (houseFiles_get(tmp_path) / "harbor" / "scene.png").write_bytes(PNG)
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
 
     async def work(client: Client):
@@ -776,7 +781,7 @@ def test_an_assistant_lists_reads_and_saves_text_files(stack: Stack, tmp_path: P
     ]
     assert read.structured_content == {"path": "harbor/notes.md", "bytes": 11, "content": "tide tables"}
     assert wrote.structured_content["path"] == "gemini/plan.md" and wrote.structured_content["bytes"] == 5
-    assert (tmp_path / "gemini" / "plan.md").read_text(encoding="utf-8") == "één"
+    assert (houseFiles_get(tmp_path) / "gemini" / "plan.md").read_text(encoding="utf-8") == "één"
     assert all(result.is_error for result in refusals), [r.is_error for r in refusals]
     assert "download_ticket" in str(refusals[0].content)
     assert (tmp_path / "pairing-grants.json").read_text(encoding="utf-8") == "{}"
@@ -811,9 +816,9 @@ def test_a_ticket_sends_one_file_once_with_no_token(stack: Stack, tmp_path: Path
     sent = bare.put(ticket["url"], content=PNG)
     assert sent.status_code == 201, sent.text
     assert sent.json()["path"] == "gemini/harbor room.png" and sent.json()["bytesWritten"] == len(PNG)
-    assert (tmp_path / "gemini" / "harbor room.png").read_bytes() == PNG
+    assert (houseFiles_get(tmp_path) / "gemini" / "harbor room.png").read_bytes() == PNG
     assert bare.put(ticket["url"], content=b"again").status_code == 404, "a ticket is spent by one use"
-    assert (tmp_path / "gemini" / "harbor room.png").read_bytes() == PNG
+    assert (houseFiles_get(tmp_path) / "gemini" / "harbor room.png").read_bytes() == PNG
     assert bare.put(stack.origin + "/api/v1/tickets/" + "x" * 43, content=b"x").status_code == 404
 
     async def fetch(client: Client):
@@ -850,8 +855,8 @@ def test_a_ticket_lapses_and_an_upload_over_the_cap_leaves_nothing(
     monkeypatch.setattr(files_routes, "TICKET_UPLOAD_MAX_BYTES", 1000)
     _, huge = mcp_run(stack, tokens["access_token"], work)
     assert bare.put(huge["url"], content=b"x" * 5000).status_code == 413
-    assert not (tmp_path / "gemini" / "huge.bin").exists()
-    assert list((tmp_path / "gemini").glob("*")) == [] if (tmp_path / "gemini").exists() else True
+    assert not (houseFiles_get(tmp_path) / "gemini" / "huge.bin").exists()
+    assert list((houseFiles_get(tmp_path) / "gemini").glob("*")) == [] if (houseFiles_get(tmp_path) / "gemini").exists() else True
 
 
 def test_an_assistant_without_the_file_scopes_is_refused_each_file_tool(stack: Stack) -> None:
@@ -894,16 +899,16 @@ def test_an_assistant_does_not_replace_a_file_unless_it_says_so(stack: Stack, tm
     assert not first.is_error and not third.is_error
     assert second.is_error and "already" in str(second.content) and "overwrite" in str(second.content)
     assert taken.is_error and "already" in str(taken.content)
-    assert (tmp_path / "gemini" / "a.md").read_text() == "three"
+    assert (houseFiles_get(tmp_path) / "gemini" / "a.md").read_text() == "three"
 
     bare = httpx.Client(verify=False)
     racer = stack.web.put("/api/v1/files/gemini/b.png", content=b"raced", headers=ADMIN)
     assert racer.status_code == 201
     lost = bare.put(fresh.structured_content["url"], content=PNG)
     assert lost.status_code == 412, "a file that arrived after the ticket was issued is not replaced"
-    assert (tmp_path / "gemini" / "b.png").read_bytes() == b"raced"
+    assert (houseFiles_get(tmp_path) / "gemini" / "b.png").read_bytes() == b"raced"
     assert bare.put(replacing.structured_content["url"], content=PNG).status_code == 201
-    assert (tmp_path / "gemini" / "a.md").read_bytes() == PNG
+    assert (houseFiles_get(tmp_path) / "gemini" / "a.md").read_bytes() == PNG
 
     async def listing(client: Client):
         return await client.call_tool("list_files", {"path": "gemini"})
@@ -920,7 +925,7 @@ def test_an_assistant_names_the_room_and_the_file_lands_in_that_rooms_folder(
 ) -> None:
     """With room given, every file tool works inside the room's folder: a user's own, or the shared tree."""
     tokens = stack.tokens_obtain(FILES)
-    (tmp_path / "users" / "reza").mkdir(parents=True)
+    (userFiles_get(tmp_path, "reza")).mkdir(parents=True)
     for name in ("reza", "sketches"):
         assert stack.web.post("/api/v1/rooms", json={"name": name}, headers=ADMIN).status_code in (200, 201)
 
@@ -943,8 +948,8 @@ def test_an_assistant_names_the_room_and_the_file_lands_in_that_rooms_folder(
     homes = {room["name"]: room["files_home"] for room in rooms.structured_content["rooms"]}
     assert homes == {"main": "", "reza": "users/reza", "sketches": ""}
     assert wrote.structured_content["path"] == "users/reza/art/plan.md"
-    assert (tmp_path / "users" / "reza" / "art" / "plan.md").read_text(encoding="utf-8") == "for reza"
-    assert (tmp_path / "gemini" / "shared.md").read_text(encoding="utf-8") == "s"
+    assert (userFiles_get(tmp_path, "reza") / "art" / "plan.md").read_text(encoding="utf-8") == "for reza"
+    assert (houseFiles_get(tmp_path) / "gemini" / "shared.md").read_text(encoding="utf-8") == "s"
     assert listed.structured_content["path"] == "users/reza"
     assert [entry["name"] for entry in listed.structured_content["entries"]] == ["art"]
     assert read.structured_content["content"] == "for reza"
@@ -952,4 +957,4 @@ def test_an_assistant_names_the_room_and_the_file_lands_in_that_rooms_folder(
     assert down.structured_content["path"] == "users/reza/art/plan.md"
     assert all(result.is_error for result in refused), [result.is_error for result in refused]
     assert "no room named 'nowhere'" in str(refused[0].content)
-    assert not (tmp_path / "escape.md").exists() and not (tmp_path / "users" / "escape.md").exists()
+    assert not (houseFiles_get(tmp_path) / "escape.md").exists() and not (tmp_path / "orgs" / "escape.md").exists()

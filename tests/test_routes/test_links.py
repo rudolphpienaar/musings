@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings_get
 from app.services.file_tickets import LINK_SECONDS, FileTickets, file_tickets_get
+from tests.conftest import houseFiles_get
 from tests.test_routes.test_users import user_pair
 
 API = "/api/v1"
@@ -202,5 +203,5 @@ def test_a_link_stops_answering_when_the_file_is_gone(
     """The link names a path, not a copy: when the file goes, so does what the link fetched."""
     file_put(test_client, auth_headers, "reel.mp4", FILM)
     url = link_ask(test_client, auth_headers, "reel.mp4")["url"]
-    (tmp_path / "reel.mp4").unlink()
+    (houseFiles_get(tmp_path) / "reel.mp4").unlink()
     assert test_client.get(url).status_code == 404

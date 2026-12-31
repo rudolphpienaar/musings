@@ -10,6 +10,7 @@ from app.services.file_store import (
     path_resolve,
     relativePath_resolve,
 )
+from tests.conftest import houseFiles_get
 
 
 def test_path_resolve_nested(tmp_path) -> None:
@@ -36,7 +37,7 @@ def test_file_save_roundtrip(tmp_path) -> None:
     outcome = store.file_save("job-1", "a.txt", "hello")
     assert outcome.path == "job-1/a.txt"
     assert outcome.bytesWritten == 5
-    assert (tmp_path / "job-1" / "a.txt").read_text() == "hello"
+    assert (houseFiles_get(tmp_path) / "job-1" / "a.txt").read_text() == "hello"
     assert store.saved_list() == ["job-1/a.txt"]
 
 
@@ -70,18 +71,18 @@ def test_file_write_is_atomic_on_failure(tmp_path) -> None:
     asyncio.run(store.file_write("a.bin", chunks_good()))
     with pytest.raises(ConnectionError):
         asyncio.run(store.file_write("a.bin", chunks_broken()))
-    assert (tmp_path / "a.bin").read_bytes() == b"old"
-    assert [entry.name for entry in tmp_path.iterdir()] == ["a.bin"]
+    assert (houseFiles_get(tmp_path) / "a.bin").read_bytes() == b"old"
+    assert [entry.name for entry in houseFiles_get(tmp_path).iterdir()] == ["a.bin"]
     assert store.saved_list() == ["a.bin"]
 
 
-def test_entry_locate_and_directory_list(tmp_path) -> None:
-    """Existing entries are located and listed; missing ones raise."""
+def test_entry_find_and_entry_list(tmp_path) -> None:
+    """Existing entries are found and listed; missing ones raise."""
     store = FileStore(tmp_path)
-    (tmp_path / "run").mkdir()
-    (tmp_path / "run" / "a.txt").write_text("abc")
-    listing = store.directory_list(store.entry_locate("run"))
+    (houseFiles_get(tmp_path) / "run").mkdir(parents=True)
+    (houseFiles_get(tmp_path) / "run" / "a.txt").write_text("abc")
+    listing = store.entry_list(store.entry_find("run"))
     assert listing.path == "run"
     assert [(e.name, e.kind, e.bytes) for e in listing.entries] == [("a.txt", "file", 3)]
     with pytest.raises(FileNotFoundError):
-        store.entry_locate("run/missing")
+        store.entry_find("run/missing")

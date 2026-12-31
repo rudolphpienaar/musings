@@ -68,11 +68,17 @@ from app.core.config import (
     API_PREFIX,
     DoorbellConfigError,
     LOOPBACK_HOSTS,
-    ROOMS_DIR_NAME,
     TlsConfigError,
     settings_get,
 )
 from app.services.doorbell import doorbell_get
+from app.services.layout import (
+    HOUSE_ORG_NAME,
+    LAYOUT_FILE_NAME,
+    Layout,
+    LayoutReport,
+    layout_migrate,
+)
 from app.services.message_store import MAIN_ROOM_NAME, MessageStore, message_store_get
 from app.services.room_registry import room_registry_get
 from app.services.room_timers import room_timers_get
@@ -238,17 +244,34 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     the room is loaded from its log, so that a restart finds the
     conversation where it was left.
 
+    Before any of that the base directory is put into the layout by
+    organisation, which moves a flat one into it the first time and is
+    nothing after.
+
     Args:
         app: The application being served.
 
     Yields:
         Nothing; the sweeper runs until the app shuts down.
+
+    Raises:
+        LayoutError: When the base directory is in a state the migration
+            will not touch. The server does not start.
     """
+    report: LayoutReport = layout_migrate(settings_get().musingsBaseDir)
+    if report.outcome == "migrated":
+        logging.getLogger(__name__).warning(
+            "Moved the base directory into the layout by organisation: %d renames, "
+            "recorded in %s.",
+            len(report.moves),
+            LAYOUT_FILE_NAME,
+        )
+    layout = Layout(settings_get().musingsBaseDir)
+    connectorKey_write(settings_get().musingsBaseDir)
+    message_store_get().log_open(layout.roomDir_get(HOUSE_ORG_NAME, MAIN_ROOM_NAME))
+    room_registry_get().orgs_open(layout.orgsDir, HOUSE_ORG_NAME)
     sweeper = asyncio.create_task(presence_sweep_loop())
     timers = asyncio.create_task(room_timers_loop())
-    connectorKey_write(settings_get().musingsBaseDir)
-    message_store_get().log_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME / MAIN_ROOM_NAME)
-    room_registry_get().rooms_open(settings_get().musingsBaseDir / ROOMS_DIR_NAME)
     try:
         yield
     finally:
