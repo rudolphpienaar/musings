@@ -169,8 +169,13 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["keptOut"] == "true" and report["foldedAway"] == rest and report["keptAway"] == "false"
     assert report["labelCase"] == "uppercase" and report["commandCase"] == "none"
     assert report["pillShape"] is True and report["pageOutline"] == "1px"
-    assert report["earOpens"] == {"command": "look", "expanded": "true", "controls": "out"}
-    assert report["earCloses"] == {"hidden": True, "expanded": "false"}
+    out = {"hidden": False, "expanded": "true", "controls": "out", "shown": True}
+    assert report["earAtRest"] == "false"
+    assert report["earOpens"] == {"command": "who", **out}, "the corner brings the panel out with who is here at first"
+    assert report["panelUnfolds"] == "panel-unfold", "the panel comes in from the right"
+    assert report["earCloses"] == {"command": "", "hidden": True, "expanded": "false", "controls": "out", "shown": False}
+    assert report["earBringsBack"] == {"command": "look", **out}, "the corner brings back what the panel last held"
+    assert report["earClearOfLines"] is True
     assert report["keptAfterCommand"] == "false", "only a press on the title is kept as the reader's choice"
     assert report["plainEdgeInShortRoom"] is True, "a ruler that measures nothing is not drawn"
     assert report["scaleAtFoot"]["on"] == "lines" and report["scaleAtFoot"]["to"] > 99.5

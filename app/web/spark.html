@@ -81,7 +81,6 @@
         </div>
         <div class="field-wrap" id="fieldWrap">
           <div class="field-scroll" id="lines" tabindex="0" role="log" aria-label="messages" aria-live="polite"></div>
-          <button class="page-ear" id="lookEar" type="button" aria-expanded="false" aria-label="how the room looks to you"></button>
         </div>
         <div class="field-foot">
           <button class="pill chip" id="chip" type="button" data-role="more"><span id="chipText"></span></button>
@@ -92,6 +91,7 @@
       <aside class="room-side" id="side" aria-label="what a command answered">
         <section class="bay" id="bay" aria-live="polite" hidden></section>
       </aside>
+      <button class="page-ear" id="sideEar" type="button" aria-expanded="false" aria-controls="side" aria-label="what a command answered"></button>
     </section>
 
     <form class="say" id="say" hidden autocomplete="off">
