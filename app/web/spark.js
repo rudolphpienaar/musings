@@ -18,6 +18,7 @@
  * - look_apply, look_build: the reader's own choice of how the room looks, kept in this browser.
  * - controls_set: fold the room's commands out from behind its title, or away.
  * - panel_toggle: fold what a command answered in from the page's right, or away.
+ * - ghost_leave: keep a picture of what the panel held in view while it swings shut.
  * - scale_draw: how much of the room's lines is in view, for the ruled edge of the page.
  * - page_start: decide what to show when the page loads.
  *
@@ -1547,7 +1548,48 @@ function controls_set(out, isChosen = false) {
  * Say on the corner the panel is folded behind whether the panel is out.
  */
 function ear_draw() {
-    element_get('sideEar').setAttribute('aria-expanded', String(state.sideOpen && state.bay !== null));
+    const out = state.sideOpen && state.bay !== null;
+    element_get('sideEar').setAttribute('aria-expanded', String(out));
+    element_get('viewRoom').dataset.panel = out ? 'out' : 'in';
+    if (out) {
+        ghost_drop();
+    }
+}
+
+/**
+ * Leave a picture of what the panel holds, for the panel to show while it swings shut.
+ *
+ * The panel is emptied the moment its command is closed, and an empty panel
+ * would swing shut blank. The picture takes no press and is not read out.
+ */
+function ghost_leave() {
+    const seconds = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--look-t'));
+    if (element_get('viewRoom').dataset.panel !== 'out' || !(seconds > 0)) {
+        return;
+    }
+    ghost_drop();
+    const ghost = /** @type {HTMLElement} */ (element_get('bay').cloneNode(true));
+    ghost.removeAttribute('id');
+    ghost.removeAttribute('aria-live');
+    ghost.className = 'bay bay-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    for (const each of ghost.querySelectorAll('[id]')) {
+        each.removeAttribute('id');
+    }
+    element_get('side').append(ghost);
+    setTimeout(() => {
+        ghost.remove();
+    }, seconds * 1000);
+}
+
+/**
+ * Take away the picture the panel showed while it swung shut.
+ */
+function ghost_drop() {
+    for (const each of element_get('side').querySelectorAll('.bay-ghost')) {
+        each.remove();
+    }
 }
 
 /**
@@ -1911,9 +1953,12 @@ function deck_draw() {
     if (state.bay !== null && state.bay !== 'files') {
         state.bayLast = state.bay;
     }
-    ear_draw();
     const body = element_get('bay');
     const name = state.bay;
+    if (name === null && !body.hidden) {
+        ghost_leave();
+    }
+    ear_draw();
     body.hidden = name === null;
     body.dataset.command = name ?? '';
     if (name === null) {
