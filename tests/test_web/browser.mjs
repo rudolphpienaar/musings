@@ -199,11 +199,20 @@ try {
     report.commandCase = await js(`getComputedStyle(document.querySelector('#deckPills .pill .chrome'), '::first-letter').textTransform`);
     report.pillShape = await js(`getComputedStyle(document.querySelector('#footActions .pill')).clipPath.startsWith('polygon')`);
     report.pageOutline = await js(`getComputedStyle(document.getElementById('page')).borderTopWidth`);
-    // How the lines look is folded behind the bottom right corner of the lines.
-    await click('#lookEar');
-    report.earOpens = await js(`({ command: document.getElementById('bay').dataset.command, expanded: document.getElementById('lookEar').getAttribute('aria-expanded'), controls: document.getElementById('page').dataset.controls })`);
-    await click('#lookEar');
-    report.earCloses = await js(`({ hidden: document.getElementById('bay').hidden, expanded: document.getElementById('lookEar').getAttribute('aria-expanded') })`);
+    // What a command answered is folded behind the page's bottom right corner: the commands choose what it
+    // holds, and the corner folds it away and brings back what it last held.
+    const ear = `({ command: document.getElementById('bay').dataset.command, hidden: document.getElementById('bay').hidden, expanded: document.getElementById('sideEar').getAttribute('aria-expanded'), controls: document.getElementById('page').dataset.controls, shown: getComputedStyle(document.getElementById('side')).display !== 'none' })`;
+    report.earAtRest = await js(`document.getElementById('sideEar').getAttribute('aria-expanded')`);
+    await click('#sideEar');
+    report.earOpens = await js(ear);
+    report.panelUnfolds = await js(`getComputedStyle(document.getElementById('side')).animationName`);
+    await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/look').click()`);
+    await click('#sideEar');
+    report.earCloses = await js(ear);
+    await click('#sideEar');
+    report.earBringsBack = await js(ear);
+    report.earClearOfLines = await js(`(() => { const corner = document.getElementById('sideEar').getBoundingClientRect(); const lines = document.getElementById('lines').getBoundingClientRect(); return corner.right - 18 >= lines.right; })()`);
+    await click('#sideEar');
     await click('#pageFold');
     // What a command brought out is not what the reader chose: the choice kept is still the last press on the title.
     report.keptAfterCommand = await js(`localStorage.getItem('musings.spark.controls')`);

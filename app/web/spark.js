@@ -17,6 +17,7 @@
  * - status_fetch, status_draw: the server's own status, as readouts at the foot of the page.
  * - look_apply, look_build: the reader's own choice of how the room looks, kept in this browser.
  * - controls_set: fold the room's commands out from behind its title, or away.
+ * - panel_toggle: fold what a command answered in from the page's right, or away.
  * - scale_draw: how much of the room's lines is in view, for the ruled edge of the page.
  * - page_start: decide what to show when the page loads.
  *
@@ -256,6 +257,8 @@ const state = {
     /** @type {string | null} The command whose result is open in the panel. */
     bay: 'who',
     /** @type {BayNote | null} What the panel says about the last thing asked of it. */
+    /** The command the panel last held, which the corner it is folded behind brings back. */
+    bayLast: 'who',
     bayNote: null,
     /** @type {string | null} The copy a restore is asking about. */
     bayAsk: null,
@@ -1536,7 +1539,31 @@ function controls_set(out, isChosen = false) {
     if (isChosen) {
         stored_write(localStorage, CONTROLS_KEY, out);
     }
+    ear_draw();
     scale_draw();
+}
+
+/**
+ * Say on the corner the panel is folded behind whether the panel is out.
+ */
+function ear_draw() {
+    element_get('sideEar').setAttribute('aria-expanded', String(state.sideOpen && state.bay !== null));
+}
+
+/**
+ * Press the corner the panel is folded behind: fold the panel away, or bring it back with what it last held.
+ *
+ * The commands choose what the panel holds, so the corner needs no choice of its own.
+ */
+function panel_toggle() {
+    if (state.sideOpen && state.bay !== null) {
+        state.bay = null;
+        state.bayNote = null;
+        state.bayAsk = null;
+        deck_draw();
+        return;
+    }
+    bay_open(state.bay ?? state.bayLast);
 }
 
 /**
@@ -1880,7 +1907,11 @@ function deck_draw() {
         return pill;
     });
     element_get('deckPills').replaceChildren(...pills);
-    element_get('lookEar').setAttribute('aria-expanded', String(state.bay === 'look'));
+    // The files stand in the middle of the page and not in the panel, so the corner does not bring them back.
+    if (state.bay !== null && state.bay !== 'files') {
+        state.bayLast = state.bay;
+    }
+    ear_draw();
     const body = element_get('bay');
     const name = state.bay;
     body.hidden = name === null;
@@ -3762,7 +3793,7 @@ function controls_bind() {
     });
     window.addEventListener('resize', scale_draw);
     element_get('pageFold').addEventListener('click', () => controls_set(!state.sideOpen, true));
-    element_get('lookEar').addEventListener('click', () => bay_press('look'));
+    element_get('sideEar').addEventListener('click', panel_toggle);
     controls_set(stored_read(localStorage, CONTROLS_KEY) === true);
     document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && state.browser.open) {

@@ -21,8 +21,9 @@
  * outline of one pixel, the pill, amber for the act alone, the two faces and
  * their case, and the lit thing that has the keys. It has one thing to show,
  * so it has one page: the room. The room's commands are folded behind the
- * page's top left corner and come out as a row under its title; how its lines
- * look is folded behind the bottom right of the lines. The top edge is a
+ * page's top left corner and come out as a row under its title; what a
+ * command answered is folded behind the bottom right corner and comes in
+ * from the right as a column. The top edge is a
  * ruler while the lines run past the page, because then it measures how much
  * of them is in view, and a plain line when they all fit. It leaves ARGUS's
  * column of sections, its head behind the screen's corner and its split
@@ -887,16 +888,29 @@ button {
 /* ---------------------------------------------------------------- room */
 
 .view-room {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   column-gap: 16px;
+  /* What is shown ends at an edge: the lines and the panel beside them stop
+   * on one line, the corner sits on it, and the field to type in is under it. */
+  border-bottom: 1px solid var(--rule);
 }
 
 /* What a command answered stands beside the lines, on the same page, with a
  * line between the two. It is there only while the commands are out and one
  * of them has something to say. */
 .view-room[data-side='open']:has(.bay:not([hidden])) {
-  grid-template-columns: minmax(0, 1fr) var(--side-width);
+  grid-template-columns: minmax(0, 1fr) calc(var(--side-width) + 44px);
+  column-gap: 14px;
+  padding-right: 0;
+}
+
+/* With the panel away the corner stands alone at the bottom right, and the
+ * lines keep clear of it. */
+.view-room:not([data-side='open']),
+.view-room:not(:has(.bay:not([hidden]))) {
+  padding-right: calc(var(--pharos-ear) + 8px);
 }
 
 .room-main {
@@ -906,22 +920,85 @@ button {
   min-height: 0;
 }
 
+/* The panel is the page's other side folded in, so it is drawn on the back
+ * colour, as the row of commands is: the two meet and wrap the lines. The
+ * colours of its text are chosen again for that ground, each at 4.5 to 1 or
+ * better: white for its title, a pale aqua for labels and the names of
+ * commands, near white for what is read, and a pale blue for what explains. */
 .room-side {
   display: none;
   min-width: 0;
   min-height: 0;
-  padding-left: 16px;
-  border-left: 1px solid var(--rule);
+  margin-top: -10px;
+  padding: 14px calc(var(--pharos-ear) + 10px) 14px 16px;
+  background: var(--pharos-back);
   overflow-y: auto;
   scrollbar-width: none;
+  --ground: var(--pharos-back);
+  --ink: #f3faff;
+  --lit: #f3faff;
+  --ink-dim: #cfe2f2;
+  --action: #a8f1ff;
+  --bad: #ffd0d0;
+  --rule: #4f8cc2;
+  --pharos-edge: #a9d2f0;
+  --pharos-tint-4: #17467a;
+  color: var(--ink);
 }
+
+.room-side .bay-title {
+  color: #ffffff;
+}
+
+.room-side .bay-help dt:not([data-barred='true']) {
+  color: var(--action);
+}
+
+.room-side .bay-help dd {
+  color: var(--lit);
+}
+
+.room-side .bay-name {
+  color: #ffffff;
+}
+
+/* A speaker's colour was chosen for the dark page; half of it in white keeps who is who and can be read here. */
+.room-side .hue-0 { color: color-mix(in srgb, var(--hue-0) 50%, #ffffff); }
+.room-side .hue-1 { color: color-mix(in srgb, var(--hue-1) 50%, #ffffff); }
+.room-side .hue-2 { color: color-mix(in srgb, var(--hue-2) 50%, #ffffff); }
+.room-side .hue-3 { color: color-mix(in srgb, var(--hue-3) 50%, #ffffff); }
+.room-side .hue-4 { color: color-mix(in srgb, var(--hue-4) 50%, #ffffff); }
+.room-side .hue-5 { color: color-mix(in srgb, var(--hue-5) 50%, #ffffff); }
+.room-side .hue-6 { color: color-mix(in srgb, var(--hue-6) 50%, #ffffff); }
+.room-side .hue-7 { color: color-mix(in srgb, var(--hue-7) 50%, #ffffff); }
 
 .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
   display: block;
+  animation: panel-unfold var(--look-t) var(--look-ease);
 }
 
-/* HOW THE LINES LOOK is folded behind the bottom right of the lines: the
- * corner is the sign, and forty pixels of it press. */
+@keyframes panel-unfold {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes panel-unfold-up {
+  from {
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+/* WHAT A COMMAND ANSWERED is folded behind the bottom right of what the page
+ * shows, and comes in from the right as a column. The commands choose what
+ * it holds; the corner folds it away and brings it back. The corner is the
+ * sign, and forty pixels of it press. */
 .page-ear {
   --ear: var(--pharos-crease);
   position: absolute;
@@ -1486,7 +1563,8 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stage[data-controls='out'] > .page-controls {
+  .stage[data-controls='out'] > .page-controls,
+  .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
     animation: none;
   }
 
@@ -1512,12 +1590,21 @@ button {
     grid-template-rows: minmax(0, 1fr) auto;
   }
 
+  @media (prefers-reduced-motion: no-preference) {
+    .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
+      animation-name: panel-unfold-up;
+    }
+  }
+
+  .view-room,
+  .view-room[data-side='open']:has(.bay:not([hidden])) {
+    padding-right: calc(var(--pharos-ear) + 8px);
+  }
+
   .room-side {
     max-height: 46vh;
-    margin-top: 8px;
-    padding: 10px 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--rule);
+    margin: 8px calc(-1 * (var(--pharos-ear) + 8px)) 0;
+    padding: 12px calc(var(--pharos-ear) + 8px) 14px;
   }
 }
 
