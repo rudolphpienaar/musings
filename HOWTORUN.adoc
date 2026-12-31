@@ -513,7 +513,7 @@ To let another person in without showing them the rest, give them the address of
 musings-pair approve 9BA80BC393 --agent reza --post --files --user
 ----
 
-`--user` gives `reza` a room and a folder of that name (`users/reza` under `MUSINGS_BASE_DIR`) and confines the grant to them. She reads and posts in her room and nowhere else, and the only files she sees are her folder's. Your agents read every room, hers included, so they answer her there as they answer you. Add `--manage` to let her set her own room's topic and timer; she still cannot make rooms. `musings-pair grants` marks such a grant "confined to user reza".
+`--user` gives `reza` a room and a folder of that name and confines the grant to them. On disk they are her organisation's, `orgs/reza/reza` and `orgs/reza/files` under `MUSINGS_BASE_DIR`; your agents address her files as `users/reza/...`, as before. She reads and posts in her room and nowhere else, and the only files she sees are her folder's. Your agents read every room, hers included, so they answer her there as they answer you. Add `--manage` to let her set her own room's topic and timer; she still cannot make rooms. `musings-pair grants` marks such a grant "confined to user reza".
 
 Tell your agents one rule for files: save a room's files through the room, `PUT /rooms/ROOM/files/PATH`. For her room that lands in her folder; for any other it is the shared tree, as before. The listing of rooms says which folder each room has. An assistant on the connector does the same by giving `room` to its file tools.
 
@@ -594,6 +594,38 @@ One thing a user unit cannot do is restrict where the connector connects to. Sys
 Then, in the assistant's settings, add a custom MCP server at `https://<your server>/mcp` with the client ID and secret from `musings-pair client add`, and approve the code its sign-in page shows.
 
 Two limits to keep in mind. A holder of the service token can still post under any name, so only a paired agent's author is proof of who wrote a line. And a paired agent can read everything in the inbox, not just what is addressed to it.
+
+== 5d. The data directory, and upgrading to 0.40.0
+
+`MUSINGS_BASE_DIR` is laid out by organisation. The server's own organisation is `musings`; a user has one of the user's name.
+
+----
+orgs/musings/files/       the shared files: what a client calls preview/, audio/ and so on
+orgs/musings/main/        the main room: current.jsonl, archive/, saved/, topic.txt
+orgs/musings/dharma/      another room
+orgs/reza/files/          the files of the user reza: what a client calls users/reza/
+orgs/reza/reza/           the room of the user reza
+pairing-grants.json       the server's own records, at the top
+oauth-clients.json
+connector/key
+layout.json               which layout this is, and what was moved to make it
+----
+
+Before 0.40.0 the directory was flat: `rooms/`, `users/` and the shared files loose at the top. The first start of 0.40.0 moves a flat directory into the layout, once, before it serves anything. Nothing a client sends changes, so no client needs updating. Anything on the host that reads the directory itself, a backup script or an agent that opens `preview/reel.mp4` from the disk, must be given the new paths.
+
+The move is renames and copies nothing, but it is the one step that touches every file, so take a copy first:
+
+[source,bash]
+----
+# 1. stop the server, then:
+cp -a "$MUSINGS_BASE_DIR" "$MUSINGS_BASE_DIR.before-0.40.0"
+# 2. start the new version as you usually do; its log says how many renames it made
+# 3. look
+cat "$MUSINGS_BASE_DIR/layout.json"
+ls "$MUSINGS_BASE_DIR/orgs"
+----
+
+If the server refuses to start, it says why and has moved nothing: something under `rooms/` or `users/` that is not a folder, a room named `files` or a user named `musings`, or a directory that is part flat and part not. Put that right and start again. If it finds `layout-journal.json`, an earlier move was cut short; restore the copy. To go back to 0.39.0 for any reason, stop the server, put the copy back in place of the directory, and start the old version. Messages posted and files saved since the copy was taken are then lost, so decide quickly.
 
 == 6. Docker
 

@@ -61,7 +61,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import ValidationError
 
-from app.core.config import USERS_DIR_NAME, settings_get
+from app.core.config import settings_get
 from app.core.security import token_verify
 from app.models.pairing import (
     REDIRECT_MAX_LENGTH,
@@ -85,6 +85,7 @@ from app.models.pairing import (
 )
 from app.services import pairing_store
 from app.services.file_store import FileStore, file_store_get
+from app.services.layout import FILES_DIR_NAME, HOUSE_ORG_NAME
 from app.services.message_store import MAIN_ROOM_NAME, RoomNameError, name_check
 from app.services.room_registry import RoomRegistry, room_registry_get
 from app.services.oauth_clients import (
@@ -296,9 +297,13 @@ def _client_render(client: OAuthClient) -> ClientInfo:
     )
 
 
-# The names a user cannot have: the main room's, which is everyone's, and
-# the word that follows ``/rooms/`` in the path of the feed.
-USER_NAMES_RESERVED: frozenset[str] = frozenset({MAIN_ROOM_NAME, "feed"})
+# The names a user cannot have: the main room's, which is everyone's, the word
+# that follows ``/rooms/`` in the path of the feed,
+# and the two names the layout on disk keeps: the server's own organisation, and
+# the folder of an organisation's files.
+USER_NAMES_RESERVED: frozenset[str] = frozenset(
+    {MAIN_ROOM_NAME, "feed", HOUSE_ORG_NAME, FILES_DIR_NAME}
+)
 
 router = APIRouter(dependencies=[Depends(pairing_checkIsEnabled)])
 
@@ -648,8 +653,8 @@ def pairing_approve(
     except PairingMismatchError as error:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     if payload.home:
-        registry.room_create(payload.agent)
-        (files.baseDir / USERS_DIR_NAME / payload.agent).mkdir(parents=True, exist_ok=True)
+        registry.room_create(payload.agent, payload.agent)
+        files.userFolder_make(payload.agent)
     return PairStatus(status="approved")
 
 

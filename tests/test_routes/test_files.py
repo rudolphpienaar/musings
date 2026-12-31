@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from app.services.file_store import FileStore
+from tests.conftest import houseFiles_get
+
 
 def test_save_and_traversal(test_client, auth_headers, tmp_path) -> None:
     """Nested saves succeed; escapes are rejected with 400."""
@@ -60,7 +63,7 @@ def test_files_put_get_roundtrip(test_client, auth_headers, tmp_path) -> None:
         "bytesWritten": len(BINARY_PAYLOAD),
         "sha256": hashlib.sha256(BINARY_PAYLOAD).hexdigest(),
     }
-    assert (tmp_path / "run" / "out" / "scene1.png").read_bytes() == BINARY_PAYLOAD
+    assert (houseFiles_get(tmp_path) / "run" / "out" / "scene1.png").read_bytes() == BINARY_PAYLOAD
 
     fetched = test_client.get("/api/v1/files/run/out/scene1.png", headers=auth_headers)
     assert fetched.status_code == 200
@@ -72,8 +75,8 @@ def test_files_put_overwrites_and_leaves_no_partial(test_client, auth_headers, t
     """A second PUT replaces the file, and no temporary file remains."""
     test_client.put("/api/v1/files/a.bin", content=b"first", headers=auth_headers)
     test_client.put("/api/v1/files/a.bin", content=b"second", headers=auth_headers)
-    assert (tmp_path / "a.bin").read_bytes() == b"second"
-    assert [entry.name for entry in tmp_path.iterdir()] == ["a.bin"]
+    assert (houseFiles_get(tmp_path) / "a.bin").read_bytes() == b"second"
+    assert [entry.name for entry in houseFiles_get(tmp_path).iterdir()] == ["a.bin"]
 
 
 def test_files_listing(test_client, auth_headers) -> None:
@@ -110,7 +113,8 @@ def test_files_reject_escapes(test_client, auth_headers, tmp_path) -> None:
     """Parent, absolute, and symlink escapes are 400 on both verbs."""
     outside = tmp_path.parent / "outside-secret.txt"
     outside.write_text("secret")
-    (tmp_path / "link").symlink_to(tmp_path.parent)
+    houseFiles_get(tmp_path).mkdir(parents=True)
+    (houseFiles_get(tmp_path) / "link").symlink_to(tmp_path.parent)
 
     for escapePath in ("%2e%2e/outside-secret.txt", "a/%2e%2e/%2e%2e/x", "/etc/passwd",
                        "link/outside-secret.txt"):
@@ -174,7 +178,7 @@ def state_plant(tmp_path) -> None:
         ("harbor/rooms/layout.json", '{"entries": []}'),
         ("harbor/out/scene1.png", "not really a png"),
     ):
-        target = tmp_path / path
+        target = FileStore(tmp_path).path_locate(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
@@ -250,7 +254,7 @@ def test_reading_files_is_for_a_grant_that_was_given_it_and_is_not_writing(
             "/api/v1/save", json={"dir": "harbor", "file": "new.txt", "content": "x"}, headers=bearer
         )
         assert put.status_code == refusal and save.status_code == refusal, bearer
-    assert not (tmp_path / "harbor" / "new.txt").exists()
+    assert not (houseFiles_get(tmp_path) / "harbor" / "new.txt").exists()
     assert test_client.put("/api/v1/files/harbor/new.txt", content=b"x", headers=auth_headers).status_code == 201
 
 
@@ -259,10 +263,34 @@ def test_every_state_file_the_server_keeps_under_the_base_is_on_the_private_list
     from app.api.v1.routes.files import PRIVATE_NAMES
     from app.core.config import CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME
     from app.models.pairing import ALL_SCOPES, CONNECTOR_SCOPES
+    from app.services.layout import (
+        CLIENTS_STATE_NAME,
+        EOT_STATE_NAME,
+        GRANTS_STATE_NAME,
+        JOURNAL_FILE_NAME,
+        LAYOUT_FILE_NAME,
+        STATE_NAMES,
+    )
     from app.services.oauth_clients import CLIENTS_FILE_NAME
     from app.services.pairing_store import GRANTS_FILE_NAME
+    from app.services.termination import EOT_FILENAME
 
-    assert set(PRIVATE_NAMES) == {ROOMS_DIR_NAME, CONNECTOR_KEY_DIR_NAME, GRANTS_FILE_NAME, CLIENTS_FILE_NAME}
+    assert set(PRIVATE_NAMES) == {
+        ROOMS_DIR_NAME,
+        CONNECTOR_KEY_DIR_NAME,
+        GRANTS_FILE_NAME,
+        CLIENTS_FILE_NAME,
+        LAYOUT_FILE_NAME,
+        JOURNAL_FILE_NAME,
+    }
+    # The layout spells the server's records for itself, and must spell them as their owners do.
+    assert (GRANTS_STATE_NAME, CLIENTS_STATE_NAME, EOT_STATE_NAME) == (
+        GRANTS_FILE_NAME,
+        CLIENTS_FILE_NAME,
+        EOT_FILENAME,
+    )
+    # Everything private at the top of the base but the rooms is one of the records the layout leaves there.
+    assert set(PRIVATE_NAMES) - {ROOMS_DIR_NAME} <= set(STATE_NAMES)
     assert "files:read" in ALL_SCOPES and "files:read" in CONNECTOR_SCOPES
 
 
@@ -282,11 +310,11 @@ def test_a_grant_that_may_write_files_saves_them_but_never_over_the_servers_stat
         "/api/v1/save", json={"dir": "dot", "file": "notes.md", "content": "hi"}, headers=writer
     )
     assert saved.status_code == 201
-    assert (tmp_path / "dot" / "out" / "sketch.png").read_bytes() == b"\x89PNG"
-    assert (tmp_path / "dot" / "notes.md").read_text() == "hi"
+    assert (houseFiles_get(tmp_path) / "dot" / "out" / "sketch.png").read_bytes() == b"\x89PNG"
+    assert (houseFiles_get(tmp_path) / "dot" / "notes.md").read_text() == "hi"
 
     before = {
-        path: (tmp_path / path).read_text()
+        path: FileStore(tmp_path).path_locate(path).read_text()
         for path in ("pairing-grants.json", "oauth-clients.json", "connector/key", "rooms/main/current.jsonl")
     }
     for path in (
@@ -309,8 +337,9 @@ def test_a_grant_that_may_write_files_saves_them_but_never_over_the_servers_stat
             "/api/v1/save", json={"dir": directory, "file": name, "content": "owned"}, headers=writer
         )
         assert refused.status_code in (400, 403, 422), (directory, name, refused.status_code)
-    assert before == {path: (tmp_path / path).read_text() for path in before}
-    assert not (tmp_path / "connector" / "new").exists() and not (tmp_path / ".profile").exists()
+    assert before == {path: FileStore(tmp_path).path_locate(path).read_text() for path in before}
+    assert not (tmp_path / "connector" / "new").exists()
+    assert not (houseFiles_get(tmp_path) / ".profile").exists()
 
     assert test_client.get("/api/v1/files/dot/notes.md", headers=writer).status_code == 403, "writing is not reading"
     reader = grant_pair(test_client, auth_headers, ["messages:read", "files:read"])
@@ -351,7 +380,7 @@ def test_listings_say_who_saved_a_file_and_whether_the_server_knows_it(
 ) -> None:
     """A grant's saves carry its name for certain; the token's holder can only say who it is."""
     from app.core.config import settings_get
-    from app.services.file_store import LEDGER_FILE_NAME, FileStore
+    from app.services.file_store import LEDGER_FILE_NAME
 
     monkeypatch.setattr(settings_get(), "pairingEnabled", True)
     dot = grant_pair(test_client, auth_headers, ["messages:read", "files:read", "files:write"])
@@ -366,7 +395,7 @@ def test_listings_say_who_saved_a_file_and_whether_the_server_knows_it(
     assert test_client.put("/api/v1/files/box/forged.txt", content=b"f", headers=forged).status_code == 201
     badName = auth_headers | {"X-Musings-Agent": "not a name!"}
     assert test_client.put("/api/v1/files/box/bad.txt", content=b"b", headers=badName).status_code == 201
-    (tmp_path / "box" / "planted.txt").write_text("p")
+    (houseFiles_get(tmp_path) / "box" / "planted.txt").write_text("p")
 
     def savers() -> dict:
         """Read who the listing says saved each file."""
@@ -385,12 +414,12 @@ def test_listings_say_who_saved_a_file_and_whether_the_server_knows_it(
     assert savers() == expected, "a grant cannot save under another name, and an odd name is dropped"
 
     fresh = FileStore(tmp_path)
-    kept = {e.name: (e.savedBy, e.savedByVerified) for e in fresh.directory_list(tmp_path / "box").entries}
+    kept = {e.name: (e.savedBy, e.savedByVerified) for e in fresh.entry_list(fresh.entry_find("box")).entries}
     assert kept == expected, "the record survives a restart"
 
     import os
 
-    os.utime(tmp_path / "box" / "by-dot.txt", ns=(1, 1))
+    os.utime(houseFiles_get(tmp_path) / "box" / "by-dot.txt", ns=(1, 1))
     assert savers()["by-dot.txt"] == (None, False), "a file changed by other means has no known saver"
     assert test_client.put("/api/v1/files/box/by-muse.txt", content=b"x", headers=auth_headers).status_code == 201
     assert savers()["by-muse.txt"] == (None, False), "an unnamed save does not keep the old name"
@@ -416,15 +445,15 @@ def test_a_write_asked_not_to_replace_refuses_and_the_old_routes_replace_as_befo
         assert test_client.put(path, content=b"first", headers=bearer | once).status_code == 201
         refused = test_client.put(path, content=b"second", headers=bearer | once)
         assert refused.status_code == 412 and "already" in refused.json()["detail"]
-        assert (tmp_path / "box" / f"{name}.bin").read_bytes() == b"first"
-        assert list((tmp_path / "box").glob(".*.part")) == [], "a refused upload leaves nothing behind"
+        assert (houseFiles_get(tmp_path) / "box" / f"{name}.bin").read_bytes() == b"first"
+        assert list((houseFiles_get(tmp_path) / "box").glob(".*.part")) == [], "a refused upload leaves nothing behind"
         assert test_client.put(path, content=b"third", headers=bearer).status_code == 201
-        assert (tmp_path / "box" / f"{name}.bin").read_bytes() == b"third"
+        assert (houseFiles_get(tmp_path) / "box" / f"{name}.bin").read_bytes() == b"third"
 
         body = {"dir": "box", "file": f"{name}.md", "content": "one"}
         assert test_client.post("/api/v1/save", json=body, headers=bearer | once).status_code == 201
         again = test_client.post("/api/v1/save", json=body | {"content": "two"}, headers=bearer | once)
         assert again.status_code == 412
-        assert (tmp_path / "box" / f"{name}.md").read_text() == "one"
+        assert (houseFiles_get(tmp_path) / "box" / f"{name}.md").read_text() == "one"
         assert test_client.post("/api/v1/save", json=body | {"content": "two"}, headers=bearer).status_code == 201
-        assert (tmp_path / "box" / f"{name}.md").read_text() == "two"
+        assert (houseFiles_get(tmp_path) / "box" / f"{name}.md").read_text() == "two"

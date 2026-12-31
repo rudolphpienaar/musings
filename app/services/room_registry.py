@@ -25,6 +25,7 @@ Key components:
     - RoomRegistry: the named rooms, made on request and found at start-up.
     - RoomSummary: one room as a listing shows it.
     - RoomReservedError: a name the registry will not make.
+    - RoomDuplicateError: one name held by two organisations.
     - room_registry_get: FastAPI dependency returning the shared registry.
 
 Typical usage:
@@ -35,7 +36,11 @@ Typical usage:
 Dependencies:
     The message store. Given a directory, each room is a subdirectory of
     it named for the room; the subdirectory ``main`` belongs to the main
-    room and is left alone. Without a directory, rooms live in memory.
+    room and is left alone, as is ``files``, which holds an
+    organisation's files and is no room. Given the folder of the
+    organisations (``orgs_open``), the rooms of every organisation are
+    found, each in its own organisation's folder. Without a directory,
+    rooms live in memory.
 """
 
 from __future__ import annotations
@@ -44,7 +49,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from app.services.layout import FILES_DIR_NAME
 from app.services.message_store import MAIN_ROOM_NAME, NAME_PATTERN, MessageStore, name_check
+
+ROOM_NAMES_RESERVED: frozenset[str] = frozenset({MAIN_ROOM_NAME, FILES_DIR_NAME})
 
 
 class RoomReservedError(ValueError):
@@ -54,6 +62,35 @@ class RoomReservedError(ValueError):
         >>> str(RoomReservedError("main"))
         'main'
     """
+
+
+class RoomDuplicateError(ValueError):
+    """Two organisations hold a room of one name, and rooms are found by name alone.
+
+    Example:
+        >>> str(RoomDuplicateError("sketches"))
+        'sketches'
+    """
+
+
+def _rooms_load(directory: Path) -> dict[str, MessageStore]:
+    """Load the rooms that are folders of one directory.
+
+    Args:
+        directory: A folder whose subfolders are rooms.
+
+    Returns:
+        Each room's store, by name. A subfolder whose name could not be
+        a room's is passed over, as are the main room's and the folder
+        of an organisation's files.
+    """
+    return {
+        path.name: MessageStore(path, path.name)
+        for path in sorted(directory.iterdir())
+        if path.is_dir()
+        and path.name not in ROOM_NAMES_RESERVED
+        and NAME_PATTERN.fullmatch(path.name)
+    }
 
 
 @dataclass(frozen=True)
@@ -103,8 +140,10 @@ class RoomRegistry:
 
     Attributes:
         rooms: Each room's store, by name.
-        directory: Where the rooms' directories are, or None for rooms
-            kept in memory only.
+        directory: Where a new room's directory is made, or None for
+            rooms kept in memory only.
+        orgsDirectory: The folder of the organisations, when the rooms
+            were opened by organisation; None otherwise.
 
     Example:
         >>> registry = RoomRegistry()
@@ -123,14 +162,15 @@ class RoomRegistry:
         """
         self.rooms: dict[str, MessageStore] = {}
         self.directory: Path | None = None
+        self.orgsDirectory: Path | None = None
         if directory is not None:
             self.rooms_open(directory)
 
     def rooms_open(self, directory: Path) -> int:
         """Keep rooms under a directory, and load those found there.
 
-        Called once at start-up. A subdirectory whose name could not be
-        a room's is ignored, as is the main room's.
+        A subdirectory whose name could not be a room's is ignored, as
+        is the main room's.
 
         Args:
             directory: Where the rooms' directories are. Created if missing.
@@ -145,11 +185,50 @@ class RoomRegistry:
         """
         directory.mkdir(parents=True, exist_ok=True)
         self.directory = directory
-        self.rooms = {
-            path.name: MessageStore(path, path.name)
-            for path in sorted(directory.iterdir())
-            if path.is_dir() and path.name != MAIN_ROOM_NAME and NAME_PATTERN.fullmatch(path.name)
-        }
+        self.orgsDirectory = None
+        self.rooms = _rooms_load(directory)
+        return len(self.rooms)
+
+    def orgs_open(self, orgsDirectory: Path, house: str) -> int:
+        """Keep rooms by organisation, and load those of every organisation.
+
+        Called once at start-up. A room made afterwards goes into the
+        house organisation unless another is named.
+
+        Args:
+            orgsDirectory: The folder that holds one folder for each
+                organisation. Created if missing.
+            house: The organisation new rooms are made in.
+
+        Returns:
+            How many rooms were found.
+
+        Raises:
+            RoomDuplicateError: When two organisations hold a room of
+                the same name.
+
+        Example:
+            >>> import tempfile
+            >>> orgs = Path(tempfile.mkdtemp())
+            >>> (orgs / "reza" / "reza").mkdir(parents=True)
+            >>> registry = RoomRegistry()
+            >>> registry.orgs_open(orgs, "musings"), registry.names_list()
+            (1, ['reza'])
+        """
+        (orgsDirectory / house).mkdir(parents=True, exist_ok=True)
+        rooms: dict[str, MessageStore] = {}
+        for org in sorted(each for each in orgsDirectory.iterdir() if each.is_dir()):
+            found: dict[str, MessageStore] = _rooms_load(org)
+            twice: set[str] = rooms.keys() & found.keys()
+            if twice:
+                raise RoomDuplicateError(
+                    f"More than one organisation under {orgsDirectory} has a room named "
+                    f"{', '.join(sorted(twice))}."
+                )
+            rooms.update(found)
+        self.directory = orgsDirectory / house
+        self.orgsDirectory = orgsDirectory
+        self.rooms = rooms
         return len(self.rooms)
 
     def room_get(self, name: str) -> MessageStore | None:
@@ -168,18 +247,22 @@ class RoomRegistry:
         """
         return self.rooms.get(name)
 
-    def room_create(self, name: str) -> tuple[MessageStore, bool]:
+    def room_create(self, name: str, org: str | None = None) -> tuple[MessageStore, bool]:
         """Make a room, or find it if it is already there.
 
         Args:
             name: The room's name.
+            org: The organisation to make it in, when the rooms are kept
+                by organisation; None for the house organisation. A room
+                already there stays where it is.
 
         Returns:
             The room's store, and whether this call made it.
 
         Raises:
             RoomNameError: When the name cannot be a directory name.
-            RoomReservedError: When the name is the main room's.
+            RoomReservedError: When the name is the main room's, or the
+                one kept for an organisation's files.
 
         Example:
             >>> registry = RoomRegistry()
@@ -188,10 +271,15 @@ class RoomRegistry:
         """
         if name_check(name) == MAIN_ROOM_NAME:
             raise RoomReservedError(f"The room {MAIN_ROOM_NAME!r} always exists.")
+        if name in ROOM_NAMES_RESERVED:
+            raise RoomReservedError(f"No room can be named {name!r}.")
         existing: MessageStore | None = self.rooms.get(name)
         if existing is not None:
             return existing, False
-        store = MessageStore(self.directory / name if self.directory is not None else None, name)
+        directory: Path | None = self.directory
+        if org is not None and self.orgsDirectory is not None:
+            directory = self.orgsDirectory / org
+        store = MessageStore(directory / name if directory is not None else None, name)
         self.rooms[name] = store
         return store, True
 

@@ -37,15 +37,15 @@ from app.models.file import (
     FileStoredResponse,
 )
 from app.services.file_store import (
+    Entry,
     FileOccupiedError,
     Saver,
     FileStore,
     FileTargetError,
     PathTraversalError,
     file_store_get,
-    path_resolve,
-    relativePath_resolve,
 )
+from app.services.layout import JOURNAL_FILE_NAME, LAYOUT_FILE_NAME
 from app.services.file_tickets import (
     LINK_SECONDS,
     FileTicket,
@@ -85,6 +85,8 @@ PRIVATE_NAMES: tuple[str, ...] = (
     CONNECTOR_KEY_DIR_NAME,
     GRANTS_FILE_NAME,
     CLIENTS_FILE_NAME,
+    LAYOUT_FILE_NAME,
+    JOURNAL_FILE_NAME,
 )
 ENTRY_HEADER: str = "X-Musings-Entry"
 FILE_HEADERS: dict[str, str] = {ENTRY_HEADER: "file", "X-Content-Type-Options": "nosniff"}
@@ -192,8 +194,8 @@ def rooted_join(store: FileStore, root: str, filePath: str) -> str:
         raise PathTraversalError(f"Absolute path rejected: {filePath!r}.")
     joined: str = f"{root}/{filePath}" if filePath else root
     # Both are resolved here: the helper checks the base, and gives the path back with links unfollowed.
-    target: Path = relativePath_resolve(store.baseDir, joined).resolve()
-    if not target.is_relative_to(relativePath_resolve(store.baseDir, root).resolve()):
+    target: Path = store.path_locate(joined).resolve()
+    if not target.is_relative_to(store.path_locate(root).resolve()):
         raise PathTraversalError(f"Path escapes its folder: {filePath!r}.")
     return joined
 
@@ -239,17 +241,17 @@ def entry_answer(
             when nothing exists there, or it is not for this reader.
     """
     try:
-        target: Path = store.entry_locate(rooted_join(store, root, filePath))
+        entry: Entry = store.entry_find(rooted_join(store, root, filePath))
     except PathTraversalError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except FileNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-    relative: PurePath = PurePath(target.relative_to(store.baseDir.resolve()))
+    relative: PurePath = PurePath(entry.name)
     if isConfined and entry_checkIsPrivate(relative):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file or directory: {filePath!r}.")
-    if not target.is_dir():
-        return FileResponse(target, headers=FILE_HEADERS)
-    listing: DirectoryListing = store.directory_list(target)
+    if entry.path is not None and not entry.isDirectory:
+        return FileResponse(entry.path, headers=FILE_HEADERS)
+    listing: DirectoryListing = store.entry_list(entry)
     listing = listing.model_copy(update={"path": rooted_strip(root, listing.path)})
     if isConfined:
         listing = listing.model_copy(
@@ -319,7 +321,7 @@ async def upload_store(
     try:
         fullPath: str = rooted_join(store, root, filePath)
         if isConfined:
-            target_checkIsWritable(store, relativePath_resolve(store.baseDir, fullPath))
+            target_checkIsWritable(store, store.path_locate(fullPath))
         stored: FileStoredResponse = await store.file_write(fullPath, chunks, saver, isCreateOnly)
         return stored.model_copy(update={"path": rooted_strip(root, stored.path)})
     except FileOccupiedError as error:
@@ -375,7 +377,7 @@ def target_checkIsWritable(store: FileStore, target: Path) -> None:
             server's state files or directories, or has a part that
             begins with a dot.
     """
-    if entry_checkIsPrivate(PurePath(target.relative_to(store.baseDir.resolve()))):
+    if entry_checkIsPrivate(PurePath(store.path_name(target))):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "That place is kept for the server's own records."
         )
@@ -415,7 +417,7 @@ async def file_save(
         root: str = root_choose(grant)
         directory: str = rooted_join(store, root, payload.dir)
         if grant is not None:
-            target_checkIsWritable(store, path_resolve(store.baseDir, directory, payload.file))
+            target_checkIsWritable(store, store.pair_locate(directory, payload.file))
         saved: FileSaveResponse = store.file_save(
             directory,
             payload.file,
@@ -430,6 +432,8 @@ async def file_save(
         ) from error
     except PathTraversalError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    except FileTargetError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 @router.put(

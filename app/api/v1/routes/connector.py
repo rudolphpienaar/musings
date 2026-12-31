@@ -86,10 +86,10 @@ from app.models.pairing import Scope
 from app.services.doorbell import Doorbell, doorbell_get
 from app.services.file_store import (
     FileStore,
+    FileTargetError,
     Saver,
     PathTraversalError,
     file_store_get,
-    relativePath_resolve,
 )
 from app.services.file_tickets import (
     TICKET_SECONDS,
@@ -513,8 +513,8 @@ def ticket_issue(
             status.HTTP_403_FORBIDDEN, f"This grant does not carry the scope {needed}."
         )
     try:
-        target: Path = relativePath_resolve(store.baseDir, payload.path)
-    except PathTraversalError as error:
+        target: Path = store.path_locate(payload.path)
+    except (PathTraversalError, FileTargetError) as error:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     if payload.method == "PUT":
         target_checkIsWritable(store, target)
