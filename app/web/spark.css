@@ -638,23 +638,25 @@ button {
   gap: 6px;
   padding: 7px 12px 8px calc(var(--pharos-ear) + 8px);
   background: var(--pharos-back);
+  /* THE FOLD IS A HINGE, one of the three PHAROS names: the row or the
+   * column swings out as one, on the edge it is folded along, and back the
+   * same way. The angles and the depth are mise's. The row stays in the
+   * page until it has swung shut, which is what `display` waits for. */
+  transform-origin: top;
+  transform: perspective(700px) rotateX(-92deg);
+  transition:
+    display var(--look-t) allow-discrete,
+    transform var(--look-t) var(--look-ease);
 }
 
 .stage[data-controls='out'] > .page-controls:not(:empty) {
   display: flex;
-  transform-origin: top;
-  animation: controls-unfold var(--look-t) var(--look-ease);
+  transform: perspective(700px) rotateX(0deg);
 }
 
-/* THE FOLD IS A HINGE, one of the three PHAROS names: the row or the column
- * swings out as one, on the edge it is folded along. The angles and the
- * depth are mise's. */
-@keyframes controls-unfold {
-  from {
+@starting-style {
+  .stage[data-controls='out'] > .page-controls:not(:empty) {
     transform: perspective(700px) rotateX(-92deg);
-  }
-  to {
-    transform: perspective(700px) rotateX(0deg);
   }
 }
 
@@ -894,8 +896,16 @@ button {
 .view-room {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  column-gap: 16px;
+  /* With the panel away the corner stands alone at the bottom right, and the
+   * lines keep clear of it. The panel's column is given up only once the
+   * panel has swung shut, so these wait for the fold and then change at once. */
+  grid-template-columns: minmax(0, 1fr) 0px;
+  column-gap: 0px;
+  padding-right: calc(var(--pharos-ear) + 8px);
+  transition:
+    grid-template-columns 0s var(--look-t),
+    column-gap 0s var(--look-t),
+    padding-right 0s var(--look-t);
   /* What is shown ends at an edge: the lines and the panel beside them stop
    * on one line, the corner sits on it, and the field to type in is under it. */
   border-bottom: 1px solid var(--rule);
@@ -904,17 +914,11 @@ button {
 /* What a command answered stands beside the lines, on the same page, with a
  * line between the two. It is there only while the commands are out and one
  * of them has something to say. */
-.view-room[data-side='open']:has(.bay:not([hidden])) {
+.view-room[data-panel='out'] {
   grid-template-columns: minmax(0, 1fr) calc(var(--side-width) + 44px);
   column-gap: 14px;
   padding-right: 0;
-}
-
-/* With the panel away the corner stands alone at the bottom right, and the
- * lines keep clear of it. */
-.view-room:not([data-side='open']),
-.view-room:not(:has(.bay:not([hidden]))) {
-  padding-right: calc(var(--pharos-ear) + 8px);
+  transition-delay: 0s;
 }
 
 .room-main {
@@ -938,6 +942,11 @@ button {
   background: var(--pharos-back);
   overflow-y: auto;
   scrollbar-width: none;
+  transform-origin: right;
+  transform: perspective(700px) rotateY(-92deg);
+  transition:
+    display var(--look-t) allow-discrete,
+    transform var(--look-t) var(--look-ease);
   --ground: var(--pharos-back);
   --ink: #f3faff;
   --lit: #f3faff;
@@ -976,28 +985,21 @@ button {
 .room-side .hue-6 { color: color-mix(in srgb, var(--hue-6) 50%, #ffffff); }
 .room-side .hue-7 { color: color-mix(in srgb, var(--hue-7) 50%, #ffffff); }
 
-.view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
+.view-room[data-panel='out'] .room-side {
   display: block;
-  transform-origin: right;
-  animation: panel-unfold var(--look-t) var(--look-ease);
+  transform: perspective(700px) rotateY(0deg);
 }
 
-@keyframes panel-unfold {
-  from {
+@starting-style {
+  .view-room[data-panel='out'] .room-side {
     transform: perspective(700px) rotateY(-92deg);
   }
-  to {
-    transform: perspective(700px) rotateY(0deg);
-  }
 }
 
-@keyframes panel-unfold-up {
-  from {
-    transform: perspective(700px) rotateX(92deg);
-  }
-  to {
-    transform: perspective(700px) rotateX(0deg);
-  }
+/* What the panel held when it was folded away, kept in view until it has
+ * swung shut. It is a picture of it and takes no press. */
+.bay-ghost {
+  pointer-events: none;
 }
 
 /* WHAT A COMMAND ANSWERED is folded behind the bottom right of what the page
@@ -1568,11 +1570,6 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stage[data-controls='out'] > .page-controls,
-  .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
-    animation: none;
-  }
-
   /* Nothing moves. A thing under way stands at a still tint; its word and
    * its clock, which are text that changes, still say that it runs. */
   [data-alive='breathing'] {
@@ -1590,21 +1587,28 @@ button {
 /* A NARROWER PAGE. What a command answered leaves the side of the lines and
  * stands under them, so the lines keep the width. */
 @media (max-width: 960px) {
-  .view-room[data-side='open']:has(.bay:not([hidden])) {
+  .view-room,
+  .view-room[data-panel='out'] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
-      transform-origin: bottom;
-      animation-name: panel-unfold-up;
-    }
-  }
-
-  .view-room,
-  .view-room[data-side='open']:has(.bay:not([hidden])) {
+    column-gap: 0px;
     padding-right: calc(var(--pharos-ear) + 8px);
+  }
+
+  /* Under the lines the panel is folded along its bottom edge, and swings up on it. */
+  .room-side {
+    transform-origin: bottom;
+    transform: perspective(700px) rotateX(92deg);
+  }
+
+  .view-room[data-panel='out'] .room-side {
+    transform: perspective(700px) rotateX(0deg);
+  }
+
+  @starting-style {
+    .view-room[data-panel='out'] .room-side {
+      transform: perspective(700px) rotateX(92deg);
+    }
   }
 
   .room-side {

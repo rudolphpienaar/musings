@@ -191,7 +191,14 @@ try {
     await click('#pageFold');
     report.foldedOut = await js(folded);
     report.keptOut = await js(`localStorage.getItem('musings.spark.controls')`);
+    // A fold swings shut before it is gone: it is still in the page for a moment, and then it is not. The
+    // swing is slowed while it is looked at, so a slow machine cannot miss it.
+    const pace = (seconds) => js(`document.documentElement.style${seconds === null ? `.removeProperty('--look-t')` : `.setProperty('--look-t', '${seconds}s')`}`);
+    await pace(3);
     await click('#pageFold');
+    report.rowSwingsShut = await js(shown('deckPills'));
+    await pace(null);
+    await until('the row and the panel swung shut', `!(${shown('deckPills')}) && !(${shown('side')})`);
     report.foldedAway = await js(folded);
     report.keptAway = await js(`localStorage.getItem('musings.spark.controls')`);
     // A label is a word with a capital first letter; a command and a name keep the case they were written in.
@@ -205,9 +212,14 @@ try {
     report.earAtRest = await js(`document.getElementById('sideEar').getAttribute('aria-expanded')`);
     await click('#sideEar');
     report.earOpens = await js(ear);
-    report.panelUnfolds = await js(`getComputedStyle(document.getElementById('side')).animationName`);
+    report.panelUnfolds = await js(`getComputedStyle(document.getElementById('side')).transitionProperty`);
     await js(`[...document.querySelectorAll('#deckPills .pill')].find((each) => each.textContent === '/look').click()`);
+    // The panel is emptied at once, and a picture of what it held swings shut with it.
+    await pace(3);
     await click('#sideEar');
+    report.ghostWhileShutting = await js(`(() => { const ghost = document.querySelector('#side .bay-ghost'); return ghost === null ? null : { title: ghost.querySelector('.bay-title').textContent, inert: ghost.inert, shown: getComputedStyle(document.getElementById('side')).display !== 'none' }; })()`);
+    await pace(null);
+    await until('the panel swung shut', `!(${shown('side')}) && document.querySelector('#side .bay-ghost') === null`);
     report.earCloses = await js(ear);
     await click('#sideEar');
     report.earBringsBack = await js(ear);

@@ -172,7 +172,9 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     out = {"hidden": False, "expanded": "true", "controls": "out", "shown": True}
     assert report["earAtRest"] == "false"
     assert report["earOpens"] == {"command": "who", **out}, "the corner brings the panel out with who is here at first"
-    assert report["panelUnfolds"] == "panel-unfold", "the panel comes in from the right"
+    assert "transform" in report["panelUnfolds"], "the panel swings in on a hinge"
+    assert report["rowSwingsShut"] is True, "the row is still in the page while it swings shut"
+    assert report["ghostWhileShutting"] == {"title": "/look", "inert": True, "shown": True}
     assert report["earCloses"] == {"command": "", "hidden": True, "expanded": "false", "controls": "out", "shown": False}
     assert report["earBringsBack"] == {"command": "look", **out}, "the corner brings back what the panel last held"
     assert report["earClearOfLines"] is True
