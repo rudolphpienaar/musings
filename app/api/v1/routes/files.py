@@ -21,14 +21,17 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path, PurePath
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.core.config import CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME, USERS_DIR_NAME
+from app.core.config import API_PREFIX, CONNECTOR_KEY_DIR_NAME, ROOMS_DIR_NAME, USERS_DIR_NAME
 from app.core.security import message_verify
 from app.models.file import (
     DirectoryListing,
+    FileLinkIssued,
+    FileLinkRequest,
     FileSaveRequest,
     FileSaveResponse,
     FileStoredResponse,
@@ -44,8 +47,10 @@ from app.services.file_store import (
     relativePath_resolve,
 )
 from app.services.file_tickets import (
+    LINK_SECONDS,
     FileTicket,
     FileTickets,
+    TicketsFullError,
     TicketUnknownError,
     file_tickets_get,
 )
@@ -83,6 +88,31 @@ PRIVATE_NAMES: tuple[str, ...] = (
 )
 ENTRY_HEADER: str = "X-Musings-Entry"
 FILE_HEADERS: dict[str, str] = {ENTRY_HEADER: "file", "X-Content-Type-Options": "nosniff"}
+
+# A link is opened by the browser itself, on the origin of the page that holds a grant. A saved file may be
+# anything, so nothing fetched by a link may run there: only sound and film are served for showing in place,
+# under a type taken from this table and never from the file; all else is served as bytes to save. The policy
+# closes what is left: a document opened from a link is sandboxed, with no script and no origin.
+LINK_PLAYABLE_TYPES: dict[str, str] = {
+    "mp4": "video/mp4",
+    "m4v": "video/mp4",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "wav": "audio/wav",
+    "ogg": "audio/ogg",
+    "oga": "audio/ogg",
+    "flac": "audio/flac",
+}
+LINK_SAVED_TYPE: str = "application/octet-stream"
+LINK_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self'",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "private, no-store",
+}
+LINK_AGENT_UNNAMED: str = "service"
 
 
 def entry_checkIsPrivate(relative: PurePath) -> bool:
@@ -653,3 +683,122 @@ async def ticket_get(
     if not isinstance(answer, FileResponse):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {held.path!r}.")
     return answer
+
+
+def linkType_choose(name: str) -> str | None:
+    """Say what type a link serves a file as when it is to be shown in place.
+
+    Args:
+        name: The file's name or path.
+
+    Returns:
+        The media type for sound or film, by the name's ending alone;
+        None for anything else, which a link serves only for saving.
+
+    Example:
+        >>> linkType_choose("preview/reel-v7.MP4")
+        'video/mp4'
+        >>> linkType_choose("notes.html") is None
+        True
+    """
+    ending: str = name.rsplit(".", 1)[-1].lower() if "." in PurePath(name).name else ""
+    return LINK_PLAYABLE_TYPES.get(ending)
+
+
+@router.post("/links", response_model=FileLinkIssued, status_code=status.HTTP_201_CREATED)
+async def link_issue(
+    payload: FileLinkRequest,
+    store: FileStore = Depends(file_store_get),
+    tickets: FileTickets = Depends(file_tickets_get),
+    grant: Grant | None = Depends(message_verify("files:read")),
+) -> FileLinkIssued:
+    """Issue a link that fetches one file, without a token, until it lapses.
+
+    A browser's downloader and its player make their own requests, which
+    carry no grant, and make more than one: a player asks for a film a
+    piece at a time, and a downloader asks again to resume. The link is
+    for them. It names one file the caller may read, answers as often
+    as asked for ``LINK_SECONDS``, and opens nothing else. The server's
+    own state is never linked, whoever asks.
+
+    Args:
+        payload: The file, as the caller's file paths are read.
+        store: File store.
+        tickets: The tickets outstanding.
+        grant: None for the service token; the grant of a paired agent,
+            whose paths lie under its own folder when it is confined.
+
+    Returns:
+        The link's address and how long it stands.
+
+    Raises:
+        HTTPException: 400 for a path that escapes the caller's files;
+            404 when it is not a file the caller may read; 503 when too
+            many tickets are outstanding.
+    """
+    root: str = root_choose(grant)
+    if not isinstance(entry_answer(store, payload.path, True, root), FileResponse):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {payload.path!r}.")
+    held: str = rooted_join(store, root, payload.path)
+    agent: str = LINK_AGENT_UNNAMED if grant is None else grant.agent
+    try:
+        secret: str = tickets.ticket_issue(held, "LINK", agent)
+    except TicketsFullError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+    name: str = PurePath(held).name
+    return FileLinkIssued(
+        url=f"{API_PREFIX}/links/{secret}/{quote(name, safe='')}",
+        path=payload.path,
+        expiresIn=int(LINK_SECONDS),
+        plays=linkType_choose(name) is not None,
+    )
+
+
+@router.get("/links/{secret}/{name}", response_model=None)
+async def link_get(
+    secret: str,
+    name: str,
+    download: bool = False,
+    store: FileStore = Depends(file_store_get),
+    tickets: FileTickets = Depends(file_tickets_get),
+) -> FileResponse:
+    """Return the file a link names, whole or the part asked for. No bearer token is taken.
+
+    The link is the whole of the caller's authority, and it stands until
+    it lapses, so a player may ask for one part after another and a
+    downloader may resume. Sound and film are served for showing in
+    place unless ``download`` is set; everything else is served as bytes
+    to save, whatever it holds.
+
+    Args:
+        secret: The secret a link was issued with.
+        name: The file's name, which is there so that what the browser
+            saves is named for the file; the link alone says which file.
+        download: Serve it for saving even when it could be shown.
+        store: File store.
+        tickets: The tickets outstanding.
+
+    Returns:
+        The file as a raw byte response, which answers a range request
+        with the part asked for.
+
+    Raises:
+        HTTPException: 404 when the link is unknown or lapsed, or the
+            path is no longer a file a grant may read.
+    """
+    try:
+        held: FileTicket = tickets.link_read(secret)
+    except TicketUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    answer: FileResponse | JSONResponse = entry_answer(store, held.path, True)
+    if not isinstance(answer, FileResponse):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No such file: {held.path!r}.")
+    fileName: str = PurePath(held.path).name
+    playable: str | None = None if download else linkType_choose(fileName)
+    return FileResponse(
+        answer.path,
+        headers=LINK_HEADERS,
+        media_type=playable or LINK_SAVED_TYPE,
+        filename=fileName,
+        content_disposition_type="inline" if playable else "attachment",
+    )

@@ -181,6 +181,10 @@
 * The right of the web client's room is now where commands answer: the commands are a block of pressables, the result of the open one stands under them, and pressing it again closes it. The gutter holds rooms only.
 * A refusal for a missing scope now names the scope.
 
+== v0.39.0 -- done
+
+Film plays in the web room, and a download is the browser's own. Until now the page fetched a whole file into memory before handing it over to be saved, with nothing to show how far it had come, and on a phone a film of 96 MB failed part way and was reported as the server being out of reach. A film could not be watched at all without saving it. `POST /links` now issues a link to one file: an address that fetches it with no token, as often as asked, for half an hour, and in parts when a `Range` is asked for. The page hands that address to the browser's downloader, which shows progress, pauses and resumes and holds nothing in memory, and to the browser's player, which starts a film at once and moves through it. Since a link is opened on the origin of a page that holds a grant, only film and sound are served for showing; everything else is served as bytes to save, and every answer is sandboxed. The one-use tickets of the connector are unchanged, as is every other route.
+
 == v0.38.0 -- done
 
 The server says what it has been doing, and the web room shows it. The doorbell of v0.36.0 clears older rings from a mailbox, and the only sign that it had was a line in the server's log, which nobody in the room can read. `GET /status` now answers any reader of the room with a list of readouts, each a label, a value in words, a tone and where it helps a time, and the web room draws them at its foot. The first two are the doorbell's last ring and the state of the mailbox it clears. The route lists and the page draws, so a later readout (executors attached, timers running, pairings waiting) is a few lines on the server and nothing in the page. A failure is named by its kind and never by its text, since a mail server's error may quote the account. Nothing that existed changes: no route is altered, and a grant confined to one room is not shown the status.

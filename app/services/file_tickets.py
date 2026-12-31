@@ -9,9 +9,17 @@ named path; the answer is a secret good for one request to that path,
 for a few minutes. Whoever presents the secret may send, or fetch, that
 one file and nothing else.
 
+A browser has the same gap in another place. The page holds a grant,
+but the browser's own downloader and its video player make their
+requests without it, and they make several: a player asks for a film a
+piece at a time, and a downloader asks again to resume. A link is a
+ticket for them: it fetches one file, as often as asked, until it
+lapses.
+
 Key components:
     - FileTicket: one ticket: its path, its direction, who asked, when it lapses.
-    - FileTickets: the tickets outstanding, in memory.
+    - FileTickets: the tickets outstanding, in memory. ``ticket_redeem`` spends
+      a ticket; ``link_read`` reads a link and leaves it standing.
     - TicketUnknownError: the secret names no live ticket of that direction.
     - TicketsFullError: too many tickets are outstanding.
     - file_tickets_get: the process-wide registry, as a FastAPI dependency.
@@ -35,10 +43,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 TICKET_SECONDS: float = 600.0
+# A link outlasts a ticket: a film is watched, and a large file fetched over a slow path, for longer than
+# one request takes. Only a request's start is checked, so a transfer under way when the link lapses ends well.
+LINK_SECONDS: float = 1800.0
 TICKETS_MAX: int = 256
 TICKET_BYTES: int = 32
 
-TicketMethod = Literal["PUT", "GET"]
+TicketMethod = Literal["PUT", "GET", "LINK"]
 
 
 class TicketUnknownError(Exception):
@@ -55,7 +66,8 @@ class FileTicket:
 
     Attributes:
         path: The file, relative to the base directory.
-        method: ``PUT`` to send it, ``GET`` to fetch it.
+        method: ``PUT`` to send it, ``GET`` to fetch it, each once;
+            ``LINK`` to fetch it as often as asked until it lapses.
         agent: The agent whose grant asked for the ticket.
         expiresAt: Epoch seconds after which the ticket is dead.
         mayReplace: For a ticket to send: whether it may replace a file
@@ -100,12 +112,14 @@ class FileTickets:
         now: float | None = None,
         mayReplace: bool = False,
     ) -> str:
-        """Issue a ticket for one request to one path.
+        """Issue a ticket for one path: for one request, or as a link for many.
 
         Args:
             path: The file, relative to the base directory. The caller
                 has already checked that the agent may reach it.
-            method: ``PUT`` to send it, ``GET`` to fetch it.
+            method: ``PUT`` to send it or ``GET`` to fetch it, once,
+                within ``TICKET_SECONDS``; ``LINK`` to fetch it any
+                number of times within ``LINK_SECONDS``.
             agent: The agent whose grant is asking.
             now: Current epoch seconds; the clock when left out.
             mayReplace: Whether a ticket to send may replace a file.
@@ -130,7 +144,7 @@ class FileTickets:
                 path=path,
                 method=method,
                 agent=agent,
-                expiresAt=moment + TICKET_SECONDS,
+                expiresAt=moment + (LINK_SECONDS if method == "LINK" else TICKET_SECONDS),
                 mayReplace=mayReplace,
             )
             return secret
@@ -171,6 +185,34 @@ class FileTickets:
             if ticket is None or ticket.method != method:
                 raise TicketUnknownError("The ticket is unknown, used or lapsed.")
             del self.tickets[key]
+            return ticket
+
+    def link_read(self, secret: str, now: float | None = None) -> FileTicket:
+        """Say what a link allows, and leave it standing for the next request.
+
+        Args:
+            secret: What ``ticket_issue`` returned for a ``LINK``.
+            now: Current epoch seconds; the clock when left out.
+
+        Returns:
+            The link's ticket, which this call does not spend.
+
+        Raises:
+            TicketUnknownError: When the secret is unknown or lapsed, or
+                names a one-use ticket, which is left as it was.
+
+        Example:
+            >>> tickets = FileTickets()
+            >>> secret = tickets.ticket_issue("reel.mp4", "LINK", "rudolph")
+            >>> tickets.link_read(secret).path == tickets.link_read(secret).path == "reel.mp4"
+            True
+        """
+        moment: float = time.time() if now is None else now
+        with self._lock:
+            self._stale_prune(moment)
+            ticket: FileTicket | None = self.tickets.get(_secret_digest(secret))
+            if ticket is None or ticket.method != "LINK":
+                raise TicketUnknownError("The link is unknown or has lapsed.")
             return ticket
 
     def _stale_prune(self, now: float) -> None:

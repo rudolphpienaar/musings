@@ -67,7 +67,7 @@ ASSETS: dict[str, str] = {
 # but this server, may not be framed, and may not run script from markup.
 CONTENT_POLICY: str = (
     "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
-    "connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; "
+    "connect-src 'self'; img-src 'self' data: blob:; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
     "form-action 'none'"
 )
 PAGE_HEADERS: dict[str, str] = {

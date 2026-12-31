@@ -475,3 +475,35 @@ test('status_format adds the age of an event and leaves a standing fact alone', 
     assert.equal(status_format(rang, 1_000_000 + 3 * 60_000), 'rang 3 min ago');
     assert.equal(status_format({ ...rang, value: 'off', at: null }, 5_000_000), 'off');
 });
+
+import { link_parse, media_classify } from '../../app/web/spark-core.js';
+
+test('media_classify knows film and sound by their endings, whatever the case or the folder', () => {
+    assert.equal(media_classify('preview/reel-v7.MP4'), 'video');
+    assert.equal(media_classify('a.webm'), 'video');
+    assert.equal(media_classify('audio/narration.mp3'), 'audio');
+    assert.equal(media_classify('take.wav'), 'audio');
+    for (const name of ['notes.md', 'film.mp4.html', 'mp4', 'folder.mp4/readme', 'reel.mkv', '']) {
+        assert.equal(media_classify(name), 'none', name);
+    }
+});
+
+test('link_parse takes an address on this server and its link route, and nothing else', () => {
+    assert.equal(link_parse({ url: '/api/v1/links/aB3_-x/reel%20v7.mp4', expiresIn: 1800 }), '/api/v1/links/aB3_-x/reel%20v7.mp4');
+    for (const url of [
+        'https://elsewhere.example/api/v1/links/s/reel.mp4',
+        '//elsewhere.example/api/v1/links/s/reel.mp4',
+        '/api/v1/files/reel.mp4',
+        '/api/v1/links/s/reel.mp4?download=1',
+        '/api/v1/links/s/a/b.mp4',
+        '/api/v1/links//reel.mp4',
+        'javascript:alert(1)',
+        '',
+        7,
+        null,
+    ]) {
+        assert.equal(link_parse({ url }), '', String(url));
+    }
+    assert.equal(link_parse(null), '');
+    assert.equal(link_parse('a link'), '');
+});

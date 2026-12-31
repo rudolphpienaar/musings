@@ -16,6 +16,7 @@ from client.spark import Room, parts_split
 from tests.conftest import TEST_TOKEN, LiveServer
 
 DRIVER = Path(__file__).resolve().parent / "browser.mjs"
+CLIP = Path(__file__).resolve().parent / "tiny.webm"
 BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
 
 STORYBOARD = (
@@ -89,6 +90,8 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     (tmp_path / "plates").mkdir()
     (tmp_path / "plates" / "plate-1.png").write_bytes(PNG_TWO_BY_ONE)
     (tmp_path / "harbor" / "out" / "take3.mp4").write_bytes(b"\0" * (3 * 1024 * 1024))
+    (tmp_path / "harbor" / "out" / "pack.zip").write_bytes(b"PK" + b"\0" * 2046)
+    (tmp_path / "harbor" / "out" / "clip.webm").write_bytes(CLIP.read_bytes())
     (tmp_path / "pairing-grants.json").write_text("{}", encoding="utf-8")
     (tmp_path / "connector").mkdir(exist_ok=True)
 
@@ -300,6 +303,11 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["escapeGoesBack"] is True and report["backPillGoesBack"] is True
     assert report["pictureFrom"] == "blob:"
     assert report["trailToPicture"] == "files/harbor/out/scene 1.png"
+    assert report["archiveMeta"] == "2.0 kB"
+    assert report["filmSource"] == "/api/v1/links/SECRET/clip.webm", "the player is given a link, not the bytes"
+    assert report["filmSeconds"] == 2 and report["filmKept"] is True
+    assert report["downloadedBytes"] == CLIP.stat().st_size, "the browser itself saved the whole file"
+    assert report["filmBroken"].startswith("This could not be played here")
     assert report["filmMeta"] == "3.0 MB"
     assert report["overflowWithFile"] == 0
     assert report["narrowShowsOneColumn"] is True and report["narrowTurnsToTree"] is True
