@@ -14,7 +14,7 @@
 <div class="frame" id="frame" data-view="starting">
   <button class="tower-rail" id="rail" type="button" aria-label="show the rooms"></button>
 
-  <div class="tower-head chrome"><span class="tower-mark">spark</span></div>
+  <div class="tower-head"><span class="tower-mark chrome">spark</span></div>
 
   <nav class="tower-body" id="tower" aria-label="rooms">
     <div class="tower-seats" id="seats"></div>
@@ -23,10 +23,6 @@
   </nav>
 
   <header class="head">
-    <div class="head-name">
-      <h1 class="head-title" id="title"></h1>
-      <p class="head-topic" id="topic" hidden></p>
-    </div>
     <div class="head-readouts" id="readouts">
       <span class="readout"><span class="readout-label chrome">server</span><span class="readout-value" id="serverName"></span></span>
       <span class="readout" id="whoamiReadout" hidden><span class="readout-label chrome">signed in as</span><span class="readout-value" id="whoami"></span></span>
@@ -34,7 +30,13 @@
     </div>
   </header>
 
-  <main class="stage">
+  <main class="stage" id="page">
+    <div class="page-title" id="pageTitle">
+      <h1 class="head-title"><button class="page-fold" id="pageFold" type="button" aria-expanded="false" aria-controls="deckPills"><span id="title"></span></button></h1>
+      <p class="head-topic" id="topic" hidden></p>
+    </div>
+    <div class="page-controls" id="deckPills" role="group" aria-label="commands"></div>
+
     <section class="view view-join" id="viewJoin" hidden>
       <h2 class="panel-title chrome" id="joinTitle">join the room</h2>
       <p class="panel-lead" id="joinLead"></p>
@@ -79,6 +81,7 @@
         </div>
         <div class="field-wrap" id="fieldWrap">
           <div class="field-scroll" id="lines" tabindex="0" role="log" aria-label="messages" aria-live="polite"></div>
+          <button class="page-ear" id="lookEar" type="button" aria-expanded="false" aria-label="how the room looks to you"></button>
         </div>
         <div class="field-foot">
           <button class="pill chip" id="chip" type="button" data-role="more"><span id="chipText"></span></button>
@@ -86,11 +89,8 @@
         </div>
       </div>
 
-      <aside class="room-side" id="side" aria-label="commands">
-        <div class="deck">
-          <div class="deck-pills" id="deckPills" role="group" aria-label="commands"></div>
-          <section class="bay" id="bay" aria-live="polite" hidden></section>
-        </div>
+      <aside class="room-side" id="side" aria-label="what a command answered">
+        <section class="bay" id="bay" aria-live="polite" hidden></section>
       </aside>
     </section>
 

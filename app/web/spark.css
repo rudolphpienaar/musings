@@ -1,21 +1,37 @@
-/* spark in a browser, in the PHAROS livery.
+/* spark in a browser, in PHAROS.
  *
- * PHAROS is the house visual language: the light as a chart notates it, not
- * as it stands. A chart does not picture a lighthouse; it rules lines, tints
- * depth and marks a scale. So the frame is notation and nothing in it is a
- * picture. No gradient that reads as one, no glow, no shadow, no bevel, no
- * rounded corner. The frame speaks in lower case, because it is an
- * instrument and not a starship.
+ * PHAROS is the house visual language, defined in mise
+ * (apps/argus/docs/pharos.adoc): a page with a back. What a thing shows is on
+ * its face; what can be done to it is folded behind. Its corners say which:
  *
- * The tokens, the faces and the drawing of the gutter, the seats, the cut,
- * the graduated rule, the bracket and the breathing mark are taken from
- * pf_build's skin (github.com/FNNDSC/pf_build, ui/src/skin/pharos.css and
- * base.css). The behaviour follows the AEGIS laws of mise: location is
- * hollow, only what can be pressed is a filled shape, a status is coloured
- * text and never a pill, a thing under way breathes and shows a clock, and
- * an action never scrolls away. What a chat room needs and neither source
- * had is drawn here in the same idiom: the lines of the room, the unread
- * count on a seat, and the chip at the foot of the field. */
+ *   - a square corner is structure, and nothing presses;
+ *   - two corners cut away is a pill: the whole of it presses;
+ *   - a filled corner has controls folded behind it. Top left is the thing
+ *     itself, bottom right is what it shows;
+ *   - the corner turned over: they are out, and the same press folds them away.
+ *
+ * The tokens named --pharos-*, --look-* and --face-* are copied from mise at
+ * commit 1116cc66 (branch argus/pharos-instrument,
+ * apps/argus/src/lcars/pharos.css, its first :root block). They are copied
+ * and not shared, because there is no package to depend on; when mise changes
+ * one, it changes here by hand. Nothing else of that stylesheet is taken: its
+ * selectors are ARGUS's own elements.
+ *
+ * What a chat room takes of the language, and what it leaves. It takes the
+ * outline of one pixel, the pill, amber for the act alone, the two faces and
+ * their case, and the lit thing that has the keys. It has one thing to show,
+ * so it has one page: the room. The room's commands are folded behind the
+ * page's top left corner and come out as a row under its title; how its lines
+ * look is folded behind the bottom right of the lines. The top edge is a
+ * ruler while the lines run past the page, because then it measures how much
+ * of them is in view, and a plain line when they all fit. It leaves ARGUS's
+ * column of sections, its head behind the screen's corner and its split
+ * panes. The rooms down the left are pills because each one presses, and
+ * like the pills of any column they share its height evenly.
+ *
+ * What a chat room needs and the language has no word for is drawn here in
+ * the same idiom: the lines of the room, the unread count on a room, and the
+ * chip at the foot of the lines. */
 
 @font-face {
   font-family: 'Chakra Petch';
@@ -74,51 +90,70 @@
 }
 
 :root {
-  --ground: #000;
-  --ink: #b9e6f7;
-  --ink-dim: #6f9fb8;
-  --lit: #dff5fd;
-  --structure: #1ebef0;
-  --action: #7edcf7;
-  --course-a: #30619d;
-  --course-b: #1d7bb9;
-  --deep: #0f3566;
-  --on-stone: #000;
-  /* The one hue that is not the sea's. It marks the act that changes the
-   * room, and the question asked before it; nothing else wears it. */
-  --attention: #ffb52e;
-  --act: #ffb52e;
-  --good: #7fd9f7;
-  --busy: #dff5fd;
-  --bad: #ff6b5e;
-  --alive-hue: var(--action);
-  --alive-period: 0.9s;
-  --rule: #1d5f95;
-  --tint-1: #30619d;
-  --tint-2: #17497f;
-  --tint-3: #0f3566;
-  --tint-4: #0a2548;
+  /* From mise, commit 1116cc66. */
+  --pharos-lit: #dff5fd;
+  --pharos-ink: #b9e6f7;
+  --pharos-dim: #6f9fb8;
+  --pharos-action: #7edcf7;
+  --pharos-head: #1d7bb9;
+  --pharos-tint-1: #30619d;
+  --pharos-tint-2: #17497f;
+  --pharos-tint-3: #0f3566;
+  --pharos-tint-4: #0a2548;
+  --pharos-rule: #1d5f95;
+  --pharos-act: #ffb52e;
+  --pharos-joint: 3px;
+  --pharos-cut: 7px;
+  --pharos-seat: 42px;
+  --pharos-edge: #28598c;
+  --pharos-front: #04101f;
+  --pharos-strip: #17497f;
+  --pharos-back: #205a92;
+  --pharos-crease: #2c669c;
+  --pharos-near: #6db3da;
+  --pharos-out: #8fcdea;
+  --pharos-heading: #8db4c9;
+  --pharos-tick: #4d86b8;
+  --pharos-tick-minor: #33618d;
+  --pharos-on-out: #04152b;
+  --pharos-ear: 18px;
+  --pharos-title: 32px;
+  --pharos-ground: #000;
+  --look-t: 0.42s;
+  --look-ease: cubic-bezier(0.3, 0.1, 0.2, 1);
   --face-label: 'Chakra Petch', 'Arial Narrow', sans-serif;
   --face-data: 'JetBrains Mono', ui-monospace, monospace;
-  --label-case: lowercase;
+  --pharos-pill: polygon(var(--pharos-cut) 0, 100% 0, 100% calc(100% - var(--pharos-cut)), calc(100% - var(--pharos-cut)) 100%, 0 100%, 0 var(--pharos-cut));
+
+  /* This page's own names for them, by what each does here. */
+  --ground: var(--pharos-ground);
+  --ink: var(--pharos-ink);
+  --ink-dim: var(--pharos-dim);
+  --lit: var(--pharos-lit);
+  --action: var(--pharos-action);
+  --rule: var(--pharos-rule);
+  /* The one hue that is not the sea's. It is the act that changes the room
+   * for everyone, and nothing else wears it. */
+  --act: var(--pharos-act);
+  --good: #7fd9f7;
+  --busy: var(--pharos-lit);
+  --bad: #ff6b5e;
+  --alive-hue: var(--pharos-action);
+  --alive-period: 0.9s;
   --label-track: 0.03em;
-  --label-size: 1.12rem;
-  --joint: 3px;
-  --deck-gap: 12px;
+  --label-size: 1rem;
+  --joint: var(--pharos-joint);
+  --cut: var(--pharos-cut);
   --tower-width: 148px;
-  --tower-gap: 14px;
-  --seat-height: 44px;
-  --seat-bar: 14px;
-  --head-height: 76px;
+  --tower-gap: 12px;
+  --seat-height: var(--pharos-seat);
   --rail-width: 12px;
-  --pitch: 90px;
-  --cut: 7px;
-  --side-width: 232px;
+  --side-width: 264px;
   --nick-width: 9ch;
   /* The widest the column of names grows to fit a long name; past it the name wraps. */
   --nick-width-most: 20ch;
-  --gutter-move: 0.5s;
-  --gutter-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --gutter-move: var(--look-t);
+  --gutter-ease: var(--look-ease);
   /* Names are told apart by hue, and every hue is one of the sea's. */
   --hue-0: #58c7f3;
   --hue-1: #b6a1ff;
@@ -128,6 +163,12 @@
   --hue-5: #cfe26b;
   --hue-6: #4fdcc0;
   --hue-7: #e77fe0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --look-t: 0s;
+  }
 }
 
 * {
@@ -155,13 +196,31 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
-/* The frame's own words: its face, its case, its tracking. What the room
- * says (a name, a room, a line) never wears this class, because changing a
- * letter's case changes what it says. */
+/* The frame's own words: its face, its case, its tracking. A label is a word
+ * with its first letter a capital, neither all capitals nor all lower case.
+ * What the room says (a name, a room, a line) never wears this class, because
+ * changing a letter's case changes what it says. */
 .chrome {
   font-family: var(--face-label);
-  text-transform: var(--label-case);
   letter-spacing: var(--label-track);
+}
+
+span.chrome {
+  display: inline-block;
+}
+
+.chrome::first-letter {
+  text-transform: uppercase;
+}
+
+/* A command is typed as it is written, so its pill keeps its own case. */
+.said .chrome {
+  font-family: var(--face-data);
+  letter-spacing: 0;
+}
+
+.said .chrome::first-letter {
+  text-transform: none;
 }
 
 .said {
@@ -192,20 +251,20 @@ button {
 .frame {
   display: grid;
   grid-template-columns: var(--tower-width) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  column-gap: var(--tower-gap);
+  grid-template-rows: var(--pharos-title) minmax(0, 1fr);
+  gap: var(--tower-gap);
   overflow: hidden;
   transition: grid-template-columns var(--gutter-move) var(--gutter-ease);
   height: 100vh;
   height: 100dvh;
-  padding: 12px 18px 12px 10px;
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  padding: 10px 12px 10px 10px;
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 
-/* THE GUTTER AWAY. A press on the seat already current sends the gutter off
- * the page's left side and hands its width to the stage. What is left is a
- * strip on the left edge that slowly beckons; a press on it, or Esc, brings
- * the gutter back. Away, the gutter is also out of the keyboard's reach. */
+/* THE ROOMS AWAY. A press on the room already on show folds the column of
+ * rooms off the page's left side and hands its width to the page. What is
+ * left is a strip on the left edge; a press on it, or Esc, brings the rooms
+ * back. Away, they are also out of the keyboard's reach. */
 .tower-head,
 .tower-body {
   justify-self: end;
@@ -232,8 +291,8 @@ button {
   z-index: 10;
   width: var(--rail-width);
   padding: 0;
-  background-color: var(--action);
-  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
+  background-color: var(--pharos-crease);
+  clip-path: polygon(0 0, 100% var(--pharos-cut), 100% calc(100% - var(--pharos-cut)), 0 100%);
   visibility: hidden;
   opacity: 0;
 }
@@ -242,37 +301,24 @@ button {
   visibility: visible;
   opacity: 1;
   transition: opacity 0.12s linear var(--gutter-move);
-  animation: rail-beckon 3.5s ease-in-out infinite;
 }
 
-.frame[data-gutter='away'] .tower-rail:hover {
-  animation: none;
-  filter: brightness(1.25);
+.frame[data-gutter='away'] .tower-rail:is(:hover, :focus-visible) {
+  background-color: var(--pharos-near);
 }
 
-@keyframes rail-beckon {
-  0%,
-  100% {
-    filter: brightness(0.8);
-  }
-  50% {
-    filter: brightness(1.15);
-  }
-}
-
+/* The block that carries the mark. */
 .tower-head {
   grid-area: 1 / 1;
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  min-height: var(--head-height);
-  padding: 10px 12px;
-  background: var(--course-b);
-  color: var(--on-stone);
+  align-items: center;
+  padding: 0 0.7rem;
+  background: var(--pharos-head);
+  color: var(--pharos-lit);
 }
 
 .tower-mark {
-  font-size: 1.3rem;
+  font-size: 1rem;
   font-weight: 700;
 }
 
@@ -281,90 +327,70 @@ button {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding-top: var(--joint);
 }
 
+/* The pills of a column share its whole height evenly, so that no room
+ * looks more important than the next. Each has a least height, and a column
+ * too short for them scrolls. An organisation's name is a label and not a
+ * pill: it keeps its own height and stands outside the shares, so a room is
+ * the same height whichever organisation it is in. */
 .tower-seats {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: var(--joint);
-  max-height: 60%;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
 }
 
-.tower-seats:not(:empty) {
-  margin-top: var(--deck-gap);
-}
-
-/* GUTTER. Flat blocks of graded blue, joined in black. They are mass and
- * nothing more: equal blocks, no shape that means anything. */
 .tower-fill {
-  flex: 1;
-  min-height: 40px;
-  margin-top: var(--deck-gap);
-  background: linear-gradient(
-    to bottom,
-    var(--tint-1) 0 calc(100% / 3 - var(--joint)),
-    var(--ground) calc(100% / 3 - var(--joint)) calc(100% / 3),
-    var(--tint-2) calc(100% / 3) calc(200% / 3 - var(--joint)),
-    var(--ground) calc(200% / 3 - var(--joint)) calc(200% / 3),
-    var(--tint-3) calc(200% / 3) 100%
-  );
+  display: none;
 }
 
 .tower-foot {
   flex: none;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  min-height: 44px;
-  margin-top: var(--joint);
-  padding: 8px 12px;
-  background: var(--tint-4);
-  color: var(--ink);
-  font-size: 0.9rem;
+  padding: 8px 0.7rem 0;
+  color: var(--ink-dim);
+  font-size: 0.86rem;
 }
 
-/* SEATS. A seat is a room. One you can press is the brightest thing in the
- * gutter, so it is never taken for a tint. The one you are on is hollow, and
- * its bar joins it to what it shows. */
+/* ROOMS. A room is a pill, because all of it presses. The one on show is the
+ * same block hollow, with a short line to the page it is showing. */
 .seat {
-  --seat-colour: var(--action);
   position: relative;
-  flex: none;
+  flex: 1 1 var(--seat-height);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
   width: 100%;
   min-height: var(--seat-height);
-  padding: 8px 12px;
-  background-color: var(--seat-colour);
-  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
-  color: var(--on-stone);
-  font-family: var(--face-label);
+  padding: 6px 0.7rem;
+  background-color: var(--pharos-tint-3);
+  clip-path: var(--pharos-pill);
+  color: var(--pharos-lit);
+  font-family: var(--face-data);
   font-size: var(--label-size);
   font-weight: 500;
-  text-align: right;
+  text-align: left;
 }
 
 .seat:hover {
-  filter: brightness(1.12);
+  filter: brightness(1.2);
 }
 
 /* An organisation's name over its rooms, shown when the reader sees more than one. */
 .seat-org {
   flex: none;
-  padding: 8px 12px 2px;
-  color: var(--ink-dim);
+  padding: 8px 0.7rem 2px;
+  color: var(--pharos-heading);
   font-family: var(--face-data);
   font-size: 0.8rem;
-  text-align: right;
   overflow-wrap: anywhere;
 }
 
 .seat-name {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -374,14 +400,14 @@ button {
   font-family: var(--face-data);
 }
 
-/* What waits in a room: a count, set in black on the seat's own block. On
- * the hollow seat it is the seat's colour, like the rest of its words. */
+/* What waits in a room: a count, lit, because it is the one thing in the
+ * column that asks to be looked at. */
 .seat-count {
   flex: none;
   min-width: 1.6em;
   padding: 0 5px;
-  background: var(--on-stone);
-  color: var(--lit);
+  background: var(--pharos-out);
+  color: var(--pharos-on-out);
   font-family: var(--face-data);
   font-size: 0.86rem;
   font-weight: 500;
@@ -389,96 +415,46 @@ button {
 }
 
 .seat[aria-current='page'] {
-  background-color: var(--ground);
-  color: var(--seat-colour);
-  background-image:
-    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--seat-colour) var(--cut) calc(var(--cut) + 2px), transparent calc(var(--cut) + 2px)),
-    linear-gradient(var(--seat-colour), var(--seat-colour)), linear-gradient(var(--seat-colour), var(--seat-colour)),
-    linear-gradient(var(--seat-colour), var(--seat-colour)), linear-gradient(var(--seat-colour), var(--seat-colour));
-  background-position:
-    0 0,
-    left top,
-    left bottom,
-    left top,
-    right top;
-  background-size:
-    100% 100%,
-    100% 2px,
-    100% 2px,
-    2px 100%,
-    2px 100%;
-  background-repeat: no-repeat;
+  background: var(--ground);
+  box-shadow: inset 0 0 0 2px var(--pharos-head);
+  clip-path: none;
 }
 
 .seat[aria-current='page']::after {
   content: '';
   position: absolute;
   left: 100%;
-  top: calc(50% - 2px);
-  width: var(--seat-bar);
-  height: 4px;
-  background: var(--seat-colour);
+  top: calc(50% - 1px);
+  width: var(--tower-gap);
+  height: 2px;
+  background: var(--pharos-head);
 }
 
-.seat[aria-current='page'] .seat-count {
-  background: var(--ground);
-  color: var(--seat-colour);
-  box-shadow: inset 0 0 0 1px var(--seat-colour);
-}
+/* ------------------------------------------------------------ the strip */
 
-/* ------------------------------------------------------------- the head */
-
-/* The bar holds identity and state, and no button. */
+/* The strip along the top carries one line: the server, who is signed in,
+ * and whether the line is up. It holds state and no button. */
 .head {
   grid-area: 1 / 2;
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 4px 24px;
+  align-items: center;
+  justify-content: flex-end;
   min-width: 0;
-  min-height: var(--head-height);
-  padding: 0 0 14px;
-  background:
-    linear-gradient(var(--rule), var(--rule)) left bottom / 100% 2px no-repeat,
-    repeating-linear-gradient(to right, var(--course-b) 0 2px, transparent 2px var(--pitch)) left bottom / 100% 9px no-repeat,
-    repeating-linear-gradient(to right, var(--rule) 0 1px, transparent 1px calc(var(--pitch) / 5)) left bottom / 100% 5px
-      no-repeat;
-}
-
-.head-title {
-  min-width: 0;
-  margin: 0;
-  color: var(--lit);
-  font-family: var(--face-label);
-  font-size: 2rem;
-  font-weight: 600;
-  line-height: 1.1;
-  overflow-wrap: anywhere;
-}
-
-.head-name {
-  flex: 1 1 320px;
-  min-width: 0;
-}
-
-/* What the room is for, under its name: read on arrival, so it is lit less than the name and never clipped. */
-.head-topic {
-  max-width: 80ch;
-  margin: 4px 0 0;
-  color: var(--ink);
-  overflow-wrap: anywhere;
+  padding: 0 12px;
+  background: var(--pharos-strip);
+  overflow: hidden;
 }
 
 .head-readouts {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 20px;
+  flex-wrap: nowrap;
+  gap: 20px;
   min-width: 0;
   font-size: 0.86rem;
+  white-space: nowrap;
 }
 
-/* A status is a readout: coloured text on black, never a filled shape. */
+/* A status is a readout: coloured text, never a filled shape. */
 .readout {
   display: inline-flex;
   align-items: baseline;
@@ -487,12 +463,21 @@ button {
 }
 
 .readout-label {
-  color: var(--ink-dim);
+  color: var(--pharos-ink);
   white-space: nowrap;
+}
+
+.foot-status .readout-label {
+  color: var(--ink-dim);
 }
 
 .readout-value {
   color: var(--lit);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.foot-status .readout-value {
   overflow-wrap: anywhere;
 }
 
@@ -508,34 +493,180 @@ button {
   color: var(--bad);
 }
 
-/* ------------------------------------------------------------ the stage */
+/* ------------------------------------------------------------- the page */
 
+/* The page. At rest it is an outline of one pixel; while it has the keys it
+ * is lit, and nothing is added to say so. Inside it the ground is the page's
+ * own. */
 .stage {
+  --ground: var(--pharos-front);
+  --edge: var(--pharos-edge);
+  --ear: var(--pharos-crease);
+  --title: var(--pharos-heading);
   grid-area: 2 / 2;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding-top: 14px;
+  border: 1px solid var(--edge);
+  background: var(--ground);
+  transition: border-color var(--look-t);
+}
+
+.stage:focus-within {
+  --edge: var(--pharos-out);
+  --ear: var(--pharos-out);
+  --title: var(--pharos-lit);
+}
+
+/* THE TITLE. The room's name, and under it what the room is for. The whole
+ * row presses: the filled corner is the sign that the room's commands are
+ * folded behind it, and not the target. */
+.page-title {
+  position: relative;
+  flex: none;
+  padding: 0 12px 8px calc(var(--pharos-ear) + 8px);
+}
+
+.head-title {
+  min-width: 0;
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.page-fold {
+  display: block;
+  width: 100%;
+  min-height: var(--pharos-title);
+  padding: 9px 0 0;
+  background: none;
+  color: var(--title);
+  font-family: var(--face-data);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: color var(--look-t);
+}
+
+.page-fold .chrome {
+  font-family: var(--face-label);
+}
+
+/* The corner. It turns over on its own fold while the commands are out. */
+.page-fold::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--pharos-ear);
+  height: var(--pharos-ear);
+  background: var(--ear);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+  transition:
+    transform var(--look-t) var(--look-ease),
+    background-color var(--look-t);
+}
+
+.page-fold:is(:hover, :focus-visible) {
+  outline: none;
+  --ear: var(--pharos-near);
+}
+
+.page-fold:focus-visible {
+  box-shadow: inset 0 -2px 0 var(--pharos-act);
+}
+
+.page-fold[aria-expanded='true'] {
+  --ear: var(--pharos-out);
+}
+
+.page-fold[aria-expanded='true']::before {
+  transform: rotate3d(-1, 1, 0, 180deg);
+}
+
+/* Before a room is on show the page has no commands, and a corner with
+ * nothing behind it would be false. */
+.frame:not([data-view='room']) .page-fold {
+  pointer-events: none;
+}
+
+.frame:not([data-view='room']) .page-fold::before {
+  content: none;
+}
+
+/* THE RULED EDGE. The top line is a ruler while the room's lines run past
+ * the page: the lit stretch is the part of them in view. A room whose lines
+ * all fit has a plain line, which is the page's own outline. */
+.stage[data-scale] > .page-title::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: calc(var(--pharos-ear) + 8px);
+  right: 12px;
+  height: 8px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--title), var(--title)) 0 0 / 100% 3px no-repeat,
+    repeating-linear-gradient(to right, var(--pharos-tick) 0 1px, transparent 1px 10%) 0 0 / 100% 8px no-repeat,
+    repeating-linear-gradient(to right, var(--pharos-tick-minor) 0 1px, transparent 1px 2%) 0 0 / 100% 5px no-repeat;
+  /* The lit stretch is cut out of the full bar; the ticks below it stay whole. */
+  --lit-stretch: linear-gradient(to right, transparent var(--scale-from), #000 var(--scale-from) var(--scale-to), transparent var(--scale-to));
+  mask:
+    var(--lit-stretch) 0 0 / 100% 3px no-repeat,
+    linear-gradient(#000, #000) 0 3px / 100% 5px no-repeat;
+}
+
+/* What the room is for: read on arrival, so it is lit less than the name and never clipped. */
+.head-topic {
+  max-width: 80ch;
+  margin: 2px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* THE ROOM'S COMMANDS: the row folded behind the title. It wears the colour
+ * of the page's other side, because that is where it was. */
+.page-controls {
+  flex: none;
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 12px 8px calc(var(--pharos-ear) + 8px);
+  background: var(--pharos-back);
+}
+
+.stage[data-controls='out'] > .page-controls:not(:empty) {
+  display: flex;
+  animation: controls-unfold var(--look-t) var(--look-ease);
+}
+
+@keyframes controls-unfold {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
 }
 
 .view {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  padding: 10px 12px 0 calc(var(--pharos-ear) + 8px);
 }
 
 .panel-title {
-  margin: 0 0 16px;
-  padding-bottom: 14px;
-  color: var(--structure);
+  margin: 0 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--pharos-heading);
   font-size: 1.2rem;
   font-weight: 600;
-  background:
-    linear-gradient(var(--rule), var(--rule)) left bottom / 100% 2px no-repeat,
-    repeating-linear-gradient(to right, var(--course-b) 0 2px, transparent 2px var(--pitch)) left bottom / 100% 9px no-repeat,
-    repeating-linear-gradient(to right, var(--rule) 0 1px, transparent 1px calc(var(--pitch) / 5)) left bottom / 100% 5px
-      no-repeat;
 }
 
 /* PROSE. Sentences written for a person are set in the frame's own face, at
@@ -575,43 +706,62 @@ button {
   color: var(--bad);
 }
 
-/* PRESSABLES. Everything that can be pressed has one outline: a block with
- * its lower right corner cut. The cut says "this can be pressed", and hue
- * alone says what pressing it does. The cut is painted in the ground's
- * colour, so nothing is clipped and a focus ring stays whole. A press
- * changes only the fill, never a box. */
+/* PRESSABLES. Everything that can be pressed is a pill: a block with its top
+ * left and bottom right corners cut away, and the whole of it presses. Hue
+ * says what pressing it does. The outline a pill would lose with its corners
+ * is drawn inside it. */
 .pill {
   flex: none;
-  min-height: 36px;
-  padding: 6px 18px;
-  background-color: var(--action);
-  background-image: linear-gradient(315deg, var(--ground) 0 var(--cut), transparent var(--cut));
-  color: var(--on-stone);
-  font-size: 1.02rem;
-  font-weight: 600;
+  min-height: 34px;
+  padding: 5px 16px;
+  background-color: var(--pharos-tint-3);
+  clip-path: var(--pharos-pill);
+  color: var(--pharos-lit);
+  font-size: 1rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .pill:hover {
-  filter: brightness(1.12);
+  filter: brightness(1.2);
 }
 
 .pill:active {
   filter: brightness(0.85);
 }
 
-.pill[data-role='act'] {
-  min-height: 40px;
-  padding: 6px 26px;
-  background-color: var(--act);
-  font-size: 1.12rem;
+.pill:focus-visible,
+.seat:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--pharos-act);
 }
 
+/* THE ACT. One hue that is not the sea's, and one meaning: this press
+ * changes the room for everyone. */
+.pill[data-role='act'] {
+  min-height: 38px;
+  padding: 5px 24px;
+  background-color: var(--act);
+  color: #000;
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+
+.pill[data-role='act']:focus-visible {
+  box-shadow: inset 0 0 0 2px #000;
+}
+
+/* A quiet pill: one of many in a row, or beside a thing it serves. */
 .pill[data-role='more'] {
-  --cut: 5px;
+  --pharos-cut: 5px;
   min-height: 26px;
   padding: 2px 10px;
+  background-color: var(--pharos-tint-4);
   font-size: 0.86rem;
+}
+
+.stage > .page-controls .pill {
+  background-color: var(--pharos-tint-4);
 }
 
 .row-actions {
@@ -623,19 +773,20 @@ button {
 }
 
 /* A typed value stands on a bracket: a ruled line with a tick at each end,
- * which lights while the field is being typed in. */
+ * which lights while the field is being typed in. Its corners are square,
+ * because it is structure and does not press. */
 .field-control {
-  --bracket: var(--course-b);
+  --bracket: var(--pharos-edge);
   width: 100%;
   min-width: 0;
   padding: 6px 4px 8px;
   border: 0;
   border-radius: 0;
   background:
-    linear-gradient(var(--bracket), var(--bracket)) left bottom / 100% 2px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) left bottom / 2px 9px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) right bottom / 2px 9px no-repeat;
-  background-color: var(--ground);
+    linear-gradient(var(--bracket), var(--bracket)) left bottom / 100% 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) left bottom / 1px 9px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) right bottom / 1px 9px no-repeat;
+  background-color: transparent;
   color: var(--lit);
   font: inherit;
   /* Sixteen pixels at least, or a phone zooms the page when the field is touched. */
@@ -649,7 +800,7 @@ button {
 }
 
 .field-control:focus {
-  --bracket: var(--lit);
+  --bracket: var(--pharos-out);
 }
 
 /* ---------------------------------------------------------------- join */
@@ -737,8 +888,15 @@ button {
 
 .view-room {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+/* What a command answered stands beside the lines, on the same page, with a
+ * line between the two. It is there only while the commands are out and one
+ * of them has something to say. */
+.view-room[data-side='open']:has(.bay:not([hidden])) {
   grid-template-columns: minmax(0, 1fr) var(--side-width);
-  column-gap: 28px;
 }
 
 .room-main {
@@ -749,10 +907,62 @@ button {
 }
 
 .room-side {
+  display: none;
   min-width: 0;
   min-height: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--rule);
   overflow-y: auto;
   scrollbar-width: none;
+}
+
+.view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
+  display: block;
+}
+
+/* HOW THE LINES LOOK is folded behind the bottom right of the lines: the
+ * corner is the sign, and forty pixels of it press. */
+.page-ear {
+  --ear: var(--pharos-crease);
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  background: none;
+}
+
+.page-ear::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--pharos-ear);
+  height: var(--pharos-ear);
+  background: var(--ear);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  transition:
+    transform var(--look-t) var(--look-ease),
+    background-color var(--look-t);
+}
+
+.stage:focus-within .page-ear {
+  --ear: var(--pharos-out);
+}
+
+.page-ear:is(:hover, :focus-visible) {
+  outline: none;
+  --ear: var(--pharos-near);
+}
+
+.page-ear[aria-expanded='true'] {
+  --ear: var(--pharos-out);
+}
+
+.page-ear[aria-expanded='true']::after {
+  transform: rotate3d(-1, 1, 0, 180deg);
 }
 
 .earlier {
@@ -976,11 +1186,10 @@ button {
   --look-scale: 1.3;
 }
 
+/* The one chosen is lit, as what is chosen is. */
 .look-choice .pill[aria-pressed='true'] {
-  background-color: var(--ground);
-  background-image: none;
-  box-shadow: inset 0 0 0 1px var(--action);
-  color: var(--action);
+  background-color: var(--pharos-out);
+  color: var(--pharos-on-out);
 }
 
 .by-0 { --edge: var(--hue-0); }
@@ -996,10 +1205,10 @@ button {
 .file-chip {
   font: inherit;
   color: inherit;
-  background: var(--tint-4);
+  background: var(--pharos-tint-4);
   border: 0;
   border-bottom: 1px dotted currentColor;
-  border-radius: 2px;
+  border-radius: 0;
   padding: 0 0.25em;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -1008,7 +1217,7 @@ button {
 
 .file-chip:hover,
 .file-chip:focus-visible {
-  background: var(--tint-3);
+  background: var(--pharos-tint-3);
   border-bottom-style: solid;
 }
 
@@ -1025,9 +1234,9 @@ button {
   width: 144px;
   flex: none;
   padding: 0;
-  border: 1px solid var(--tint-4);
-  border-radius: 3px;
-  background: var(--tint-4);
+  border: 1px solid var(--pharos-tint-4);
+  border-radius: 0;
+  background: var(--pharos-tint-4);
   cursor: pointer;
   overflow: hidden;
 }
@@ -1168,7 +1377,7 @@ button {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px 16px;
-  padding-top: 10px;
+  padding: 10px 12px 0 calc(var(--pharos-ear) + 8px);
 }
 
 .say-field {
@@ -1215,7 +1424,7 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 20px;
-  padding-top: 10px;
+  padding: 10px 12px 10px calc(var(--pharos-ear) + 8px);
 }
 
 /* The server's status: readouts as in the head, coloured text and never a filled shape. */
@@ -1251,30 +1460,12 @@ button {
   flex: 1 1 100%;
 }
 
-/* A question stands in the frame, in the hollow form of the cut, edged in
- * the hue of the act it asks about. */
+/* A question stands in a square outline, because it is not itself pressed:
+ * the pill inside it that does the thing is the one that wears amber. */
 .foot-actions[data-asking='true'] {
-  --edge: var(--attention);
-  --cut: 12px;
   justify-content: flex-start;
   padding: 12px 18px 14px;
-  background-image:
-    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--edge) var(--cut) calc(var(--cut) + 2px), transparent calc(var(--cut) + 2px)),
-    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge)),
-    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge));
-  background-position:
-    0 0,
-    left top,
-    left bottom,
-    left top,
-    right top;
-  background-size:
-    100% 100%,
-    100% 2px,
-    100% 2px,
-    2px 100%,
-    2px 100%;
-  background-repeat: no-repeat;
+  border: 1px solid var(--pharos-out);
 }
 
 .question-text {
@@ -1282,10 +1473,6 @@ button {
   max-width: 64ch;
   color: var(--lit);
   line-height: 1.5;
-}
-
-.narrow-only {
-  display: none;
 }
 
 .noscript {
@@ -1299,11 +1486,7 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --gutter-move: 0s;
-  }
-
-  .frame[data-gutter='away'] .tower-rail {
+  .stage[data-controls='out'] > .page-controls {
     animation: none;
   }
 
@@ -1321,26 +1504,20 @@ button {
   }
 }
 
-/* A NARROWER PAGE. Who is here leaves the room's side and opens under the
- * field when asked for, so the lines keep the width. */
+/* A NARROWER PAGE. What a command answered leaves the side of the lines and
+ * stands under them, so the lines keep the width. */
 @media (max-width: 960px) {
-  .view-room {
+  .view-room[data-side='open']:has(.bay:not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
 
   .room-side {
-    display: none;
     max-height: 46vh;
-    padding-top: 12px;
-  }
-
-  .view-room[data-side='open'] .room-side {
-    display: block;
-  }
-
-  .narrow-only {
-    display: inline-block;
+    margin-top: 8px;
+    padding: 10px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
   }
 }
 
@@ -1349,13 +1526,10 @@ button {
  * width here that it was given for a desk. */
 @media (max-width: 700px) {
   :root {
-    --tower-width: 56px;
-    --tower-gap: 10px;
-    --head-height: 56px;
-    --seat-bar: 10px;
+    --tower-width: 50px;
+    --tower-gap: 8px;
     --nick-width: 8ch;
     --nick-width-most: 11ch;
-    --pitch: 60px;
   }
 
   body {
@@ -1363,27 +1537,26 @@ button {
   }
 
   .frame {
-    padding: 8px 10px 8px 6px;
+    padding: 8px 8px 8px 6px;
     padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
 
   .tower-head,
-  .seat,
-  .tower-foot {
+  .seat {
     padding: 6px 6px;
   }
 
   .tower-mark {
-    font-size: 0.86rem;
+    font-size: 0.8rem;
   }
 
   .tower-foot {
-    font-size: 0;
+    display: none;
   }
 
   .seat {
     flex-direction: column;
-    align-items: flex-end;
+    align-items: flex-start;
     justify-content: center;
     gap: 2px;
   }
@@ -1398,13 +1571,25 @@ button {
     display: none;
   }
 
-  .head-title {
-    font-size: 1.5rem;
+  /* One line, and the server's address is the part that can be done without. */
+  .head {
+    padding: 0 8px;
   }
 
   .head-readouts {
-    gap: 0 14px;
+    gap: 12px;
     font-size: 0.8rem;
+  }
+
+  .head-readouts > .readout:first-child,
+  .head-readouts .readout-label {
+    display: none;
+  }
+
+  .view,
+  .page-title,
+  .page-controls {
+    padding-right: 8px;
   }
 
   .line {
@@ -1440,74 +1625,28 @@ button {
   gap: 8px 10px;
 }
 
+.field-choice .pill[aria-pressed='true'] {
+  background-color: var(--pharos-out);
+  color: var(--pharos-on-out);
+}
+
 .field-choice .pill[aria-pressed='false'] {
-  background-color: var(--tint-2);
-  color: var(--lit);
+  background-color: var(--pharos-tint-4);
+  color: var(--pharos-ink);
 }
 
-/* COMMANDS. The right of the room is where spark answers. Every command this
- * browser may use is a pressable in one enclosure, the hollow form of the
- * cut, and the result of the one pressed stands under them. Pressing it
- * again closes it. The one that is open is drawn hollow, as the room on show
- * is among the rooms: a location, not an act. The gutter stays views. */
-.deck {
-  --edge: var(--rule);
-  --cut: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 12px 18px;
-  background-image:
-    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--edge) var(--cut) calc(var(--cut) + 2px), transparent calc(var(--cut) + 2px)),
-    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge)),
-    linear-gradient(var(--edge), var(--edge)), linear-gradient(var(--edge), var(--edge));
-  background-position:
-    0 0,
-    left top,
-    left bottom,
-    left top,
-    right top;
-  background-size:
-    100% 100%,
-    100% 2px,
-    100% 2px,
-    2px 100%,
-    2px 100%;
-  background-repeat: no-repeat;
-}
-
-.deck-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 6px;
-}
-
-.deck-pills .pill {
+/* COMMANDS. Every command this browser may use is a pill in the row folded
+ * behind the room's title. The one that is open is lit, as what is chosen
+ * is; pressing it again closes it. What it answered stands beside the lines. */
+.page-controls .pill {
   font-family: var(--face-data);
   font-weight: 500;
   letter-spacing: 0;
 }
 
-.deck-pills .pill[aria-expanded='true'] {
-  background-color: var(--ground);
-  color: var(--action);
-  background-image:
-    linear-gradient(315deg, var(--ground) 0 var(--cut), var(--action) var(--cut) calc(var(--cut) + 1px), transparent calc(var(--cut) + 1px)),
-    linear-gradient(var(--action), var(--action)), linear-gradient(var(--action), var(--action)),
-    linear-gradient(var(--action), var(--action)), linear-gradient(var(--action), var(--action));
-  background-position:
-    0 0,
-    left top,
-    left bottom,
-    left top,
-    right top;
-  background-size:
-    100% 100%,
-    100% 1px,
-    100% 1px,
-    1px 100%,
-    1px 100%;
-  background-repeat: no-repeat;
+.stage > .page-controls .pill[aria-expanded='true'] {
+  background-color: var(--pharos-out);
+  color: var(--pharos-on-out);
 }
 
 .bay {
@@ -1515,8 +1654,7 @@ button {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding-top: 12px;
-  box-shadow: inset 0 1px 0 var(--rule);
+  padding-bottom: 12px;
 }
 
 .bay[hidden] {
@@ -1540,7 +1678,7 @@ button {
 
 .bay-text[data-asking='true'] {
   padding-left: 10px;
-  box-shadow: inset 2px 0 0 var(--attention);
+  box-shadow: inset 2px 0 0 var(--pharos-out);
 }
 
 .bay-note {
@@ -1586,7 +1724,7 @@ button {
   column-gap: 1ch;
   align-items: center;
   padding: 4px 0;
-  box-shadow: inset 0 -1px 0 var(--tint-4);
+  box-shadow: inset 0 -1px 0 var(--pharos-tint-4);
 }
 
 .bay-name {
@@ -1731,7 +1869,7 @@ button {
 .tree-root .tree-item > .tree-note {
   margin-left: 9px;
   padding-left: 10px;
-  box-shadow: inset 1px 0 0 var(--tint-4);
+  box-shadow: inset 1px 0 0 var(--pharos-tint-4);
 }
 
 .tree-row {
@@ -1811,7 +1949,7 @@ button {
 
 .pane-table td {
   padding: 3px 8px 3px 0;
-  box-shadow: inset 0 -1px 0 var(--tint-4);
+  box-shadow: inset 0 -1px 0 var(--pharos-tint-4);
   vertical-align: baseline;
 }
 
@@ -1933,14 +2071,14 @@ button {
 
 .viewer-doc code {
   padding: 0 0.3ch;
-  background: var(--tint-4);
+  background: var(--pharos-tint-4);
   color: var(--lit);
 }
 
 .viewer-doc pre {
   padding: 10px 12px;
   border-left: 3px solid var(--rule);
-  background: var(--tint-4);
+  background: var(--pharos-tint-4);
   overflow-x: auto;
   white-space: pre;
 }
@@ -1954,13 +2092,13 @@ button {
 .viewer-doc .quoteblock,
 .viewer-doc .admonitionblock {
   padding: 2px 0 2px 12px;
-  border-left: 3px solid var(--structure);
+  border-left: 3px solid var(--pharos-head);
   color: var(--ink-dim);
 }
 
 .viewer-doc .admonitionblock .title,
 .viewer-doc .title {
-  color: var(--attention);
+  color: var(--pharos-out);
   font-family: var(--face-label);
 }
 
@@ -1986,7 +2124,7 @@ button {
 }
 
 .viewer-doc th {
-  background: var(--tint-3);
+  background: var(--pharos-tint-3);
   color: var(--lit);
   font-family: var(--face-label);
   font-weight: 600;
