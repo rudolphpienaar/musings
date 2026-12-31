@@ -642,15 +642,19 @@ button {
 
 .stage[data-controls='out'] > .page-controls:not(:empty) {
   display: flex;
+  transform-origin: top;
   animation: controls-unfold var(--look-t) var(--look-ease);
 }
 
+/* THE FOLD IS A HINGE, one of the three PHAROS names: the row or the column
+ * swings out as one, on the edge it is folded along. The angles and the
+ * depth are mise's. */
 @keyframes controls-unfold {
   from {
-    clip-path: inset(0 0 100% 0);
+    transform: perspective(700px) rotateX(-92deg);
   }
   to {
-    clip-path: inset(0 0 0 0);
+    transform: perspective(700px) rotateX(0deg);
   }
 }
 
@@ -974,24 +978,25 @@ button {
 
 .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
   display: block;
+  transform-origin: right;
   animation: panel-unfold var(--look-t) var(--look-ease);
 }
 
 @keyframes panel-unfold {
   from {
-    clip-path: inset(0 0 0 100%);
+    transform: perspective(700px) rotateY(-92deg);
   }
   to {
-    clip-path: inset(0 0 0 0);
+    transform: perspective(700px) rotateY(0deg);
   }
 }
 
 @keyframes panel-unfold-up {
   from {
-    clip-path: inset(100% 0 0 0);
+    transform: perspective(700px) rotateX(92deg);
   }
   to {
-    clip-path: inset(0 0 0 0);
+    transform: perspective(700px) rotateX(0deg);
   }
 }
 
@@ -1592,6 +1597,7 @@ button {
 
   @media (prefers-reduced-motion: no-preference) {
     .view-room[data-side='open']:has(.bay:not([hidden])) .room-side {
+      transform-origin: bottom;
       animation-name: panel-unfold-up;
     }
   }
