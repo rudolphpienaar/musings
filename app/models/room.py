@@ -32,7 +32,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.message import Message
-from app.models.pairing import AGENT_PATTERN
+from app.models.pairing import AGENT_PATTERN, USER_CODE_PATTERN
 
 
 class RoomName(BaseModel):
@@ -93,6 +93,56 @@ class OrgInfo(BaseModel):
     roomCount: int = Field(alias="room_count")
     filesHome: str = Field(default="", alias="files_home")
     mine: bool = False
+
+
+class AgentAdmit(BaseModel):
+    """An owner lets one of their own agents into their organisation.
+
+    Attributes:
+        userCode: The verification code the agent's device is showing.
+        agent: The name the agent paired under, repeated on purpose: it
+            must agree with what the device asked for.
+        rooms: The rooms to hold the agent to; None for every room of
+            the organisation.
+        files: Whether the agent may also read and write the
+            organisation's files, if it asked to.
+
+    Example:
+        >>> AgentAdmit(user_code="9BA80BC393", agent="sol", rooms=["studio"]).rooms
+        ['studio']
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    userCode: str = Field(alias="user_code", pattern=USER_CODE_PATTERN)
+    agent: str = Field(pattern=AGENT_PATTERN)
+    rooms: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    files: bool = False
+
+
+class OrgAgent(BaseModel):
+    """One agent admitted to an organisation, as its owner sees it.
+
+    Attributes:
+        grantId: The handle to dismiss it by. None for one admitted but
+            not yet collected by its device, which has no grant yet.
+        agent: The name it posts under.
+        scopes: What it may do.
+        rooms: The rooms it is held to; None for the whole organisation.
+        admittedBy: Who admitted it.
+
+    Example:
+        >>> OrgAgent(grantId="g1", agent="sol", scopes=["messages:read"], rooms=None, admittedBy="reza").agent
+        'sol'
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    grantId: str | None = Field(alias="grant_id")
+    agent: str
+    scopes: list[str]
+    rooms: list[str] | None = None
+    admittedBy: str | None = Field(default=None, alias="admitted_by")
 
 
 class RoomRecord(BaseModel):

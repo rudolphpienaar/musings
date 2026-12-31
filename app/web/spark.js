@@ -31,6 +31,7 @@ import {
     address_checkIsValid,
     address_find,
     address_parse,
+    admit_parse,
     age_format,
     alive_derive,
     answers_derive,
@@ -204,6 +205,8 @@ const state = {
     /** The organisation of each room the server has listed, by the room's word. @type {Record<string, string>} */ orgs: {},
     /** Whether the server has said this grant owns an organisation, and so may make rooms in it. */
     owns: false,
+    /** The agents admitted to an organisation, once asked for. @type {{ org: string, list: Record<string, unknown>[] | null, failed: boolean } | null} */
+    agents: null,
     /** @type {Record<string, string>} */ topics: {},
     room: HOME_ROOM,
     /** @type {Line[]} */ lines: [],
@@ -1875,6 +1878,8 @@ function bay_build(name, manages) {
         }
         case 'rooms':
             return [rooms_build()];
+        case 'agents':
+            return agents_build();
         case 'room': {
             // One who owns an organisation makes rooms in it, with or without the leave to manage rooms.
             const makes = manages || state.owns;
@@ -2430,9 +2435,185 @@ async function command_run(command) {
                 await path_open(path_clean(argument));
             }
             return;
+        case 'agents':
+            state.agents = null;
+            bay_open('agents');
+            return;
+        case 'admit':
+            await admit_run(argument);
+            return;
+        case 'dismiss':
+            await dismiss_run(argument);
+            return;
+        case 'org':
+            await org_make(argument);
+            return;
+        case 'move':
+            await room_move(argument);
+            return;
         default:
             bay_open(info.name);
     }
+}
+
+/**
+ * Name the organisation of the room on show.
+ *
+ * @returns {string} The organisation.
+ */
+function org_get() {
+    return state.orgs[state.room] ?? address_parse(state.room).org ?? HOUSE_ORG;
+}
+
+/**
+ * Build the result of `/agents`: who the owner has admitted, each with the means to dismiss it.
+ *
+ * @returns {Node[]} What to show.
+ */
+function agents_build() {
+    const org = org_get();
+    const help = element_make(
+        'p',
+        'field-help',
+        `An agent of yours pairs with "musings-pair device --agent NAME" and shows a code. Type /admit CODE NAME to let it into every room of +${org}, or /admit CODE NAME ROOM to hold it to a room. Add the word files to let it read and write your files. It reads and posts, and can do nothing else.`,
+    );
+    const known = state.agents;
+    if (known !== null && known.org === org && known.failed) {
+        return [element_make('p', 'bay-text', `The agents of +${org} could not be fetched. Only its owner may list them.`), retry_build(() => void agents_fetch())];
+    }
+    if (known === null || known.org !== org || known.list === null) {
+        void agents_fetch();
+        return [element_make('p', 'bay-text', `Asking after the agents of +${org}…`)];
+    }
+    if (known.list.length === 0) {
+        return [element_make('p', 'bay-text', `No agent has been admitted to +${org}.`), help];
+    }
+    const list = element_make('ul', 'bay-list');
+    for (const agent of known.list) {
+        const row = element_make('li', 'bay-row');
+        const rooms = Array.isArray(agent.rooms) ? agent.rooms.join(', ') : 'every room';
+        const scopes = Array.isArray(agent.scopes) && agent.scopes.includes('files:write') ? ', and files' : '';
+        row.append(element_make('span', 'bay-name said', String(agent.agent)), element_make('span', 'bay-meta', `${rooms}${scopes}`));
+        row.append(pill_make('dismiss', () => void dismiss_run(String(agent.agent)), 'act'));
+        list.append(row);
+    }
+    return [list, help];
+}
+
+/**
+ * Ask the server for the agents of the organisation of the room on show.
+ */
+async function agents_fetch() {
+    const org = org_get();
+    state.agents = { org, list: null, failed: false };
+    try {
+        const listed = await api_call(`/orgs/${encodeURIComponent(org)}/agents`);
+        state.agents = { org, list: Array.isArray(listed) ? listed : [], failed: false };
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            signOut_do('The grant has lapsed or was revoked; pair again');
+            return;
+        }
+        state.agents = { org, list: null, failed: true };
+    }
+    if (state.bay === 'agents') {
+        deck_draw();
+    }
+}
+
+/**
+ * Run `/admit`: let one of the owner's own agents into the organisation of the room on show.
+ *
+ * @param {string} argument - What followed the command.
+ */
+async function admit_run(argument) {
+    const asked = admit_parse(argument);
+    if (asked === null) {
+        bay_open('agents', 'Type /admit CODE NAME, with the ten-character code the agent shows and the name it paired under; rooms may follow.', 'bad');
+        return;
+    }
+    const org = org_get();
+    try {
+        await api_call(`/orgs/${encodeURIComponent(org)}/admit`, {
+            method: 'POST',
+            json: { user_code: asked.code, agent: asked.agent, files: asked.files, ...(asked.rooms === null ? {} : { rooms: asked.rooms }) },
+        });
+    } catch (error) {
+        refusal_show('agents', error, 'Not admitted');
+        return;
+    }
+    state.agents = null;
+    const where = asked.rooms === null ? `every room of +${org}` : asked.rooms.join(', ');
+    bay_open('agents', `Admitted ${asked.agent} to ${where}. It is listed once its device has collected its grant.`);
+}
+
+/**
+ * Run `/dismiss`: end every grant an agent holds in the organisation of the room on show.
+ *
+ * @param {string} name - The agent.
+ */
+async function dismiss_run(name) {
+    const org = org_get();
+    try {
+        const listed = await api_call(`/orgs/${encodeURIComponent(org)}/agents`);
+        const held = (Array.isArray(listed) ? listed : []).filter((each) => each.agent === name && typeof each.grant_id === 'string');
+        if (held.length === 0) {
+            state.agents = null;
+            bay_open('agents', `No agent of +${org} is named ${name}.`, 'bad');
+            return;
+        }
+        for (const each of held) {
+            await api_call(`/orgs/${encodeURIComponent(org)}/agents/${encodeURIComponent(each.grant_id)}`, { method: 'DELETE' });
+        }
+    } catch (error) {
+        refusal_show('agents', error, 'Not dismissed');
+        return;
+    }
+    state.agents = null;
+    bay_open('agents', `Dismissed ${name}. Its grant no longer works.`);
+}
+
+/**
+ * Run `/org`: make an organisation, as an administrator.
+ *
+ * @param {string} name - The organisation.
+ */
+async function org_make(name) {
+    try {
+        await api_call('/orgs', { method: 'POST', json: { name } });
+    } catch (error) {
+        refusal_show('rooms', error, 'Not made');
+        return;
+    }
+    bay_open('rooms', `There is an organisation +${name}. /room ${name}/NAME makes a room in it; /move ${name} moves this room there.`);
+}
+
+/**
+ * Run `/move`: move the room on show to another organisation, as an administrator.
+ *
+ * @param {string} org - The organisation to move it to.
+ */
+async function room_move(org) {
+    const from = state.room;
+    let moved;
+    try {
+        moved = await api_call(`/orgs/${encodeURIComponent(org_get())}/rooms/${encodeURIComponent(address_parse(from).name)}/move`, {
+            method: 'POST',
+            json: { to: org },
+        });
+    } catch (error) {
+        refusal_show('rooms', error, 'Not moved');
+        return;
+    }
+    const to = address_build(String(moved?.org ?? org), address_parse(from).name);
+    // The room is known by a new word: what was held under the old one is read again under the new.
+    state.rooms = state.rooms.map((room) => (room === from ? to : room));
+    state.lines = state.lines.filter((line) => line.room !== from);
+    state.seen[to] = state.seen[from] ?? 0;
+    state.orgs[to] = String(moved?.org ?? org);
+    room_show(to);
+    await room_reload(to);
+    bay_open('rooms', `Moved ${from} to +${org}. It is now ${to}.`);
 }
 
 /**

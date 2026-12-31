@@ -37,6 +37,7 @@ Dependencies:
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -44,12 +45,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.api.v1.routes import room as history
 from app.api.v1.routes.pairing import userName_checkIsValid
 from app.core.config import settings_get
-from app.core.security import caller_resolve, grant_checkIsOwner, message_verify, token_verify
+from app.core.security import (
+    admin_verify,
+    caller_resolve,
+    grant_checkIsAdmin,
+    grant_checkIsOwner,
+    message_verify,
+)
 from app.models.message import Message, MessageCreate
-from app.models.pairing import AGENT_PATTERN
+from app.models.pairing import AGENT_FILE_SCOPES, AGENT_PATTERN, AGENT_SCOPES, USER_PATTERN
 from app.models.room import (
     RoomCleared,
     RoomFeed,
+    AgentAdmit,
+    OrgAgent,
     OrgInfo,
     RoomInfo,
     RoomMove,
@@ -70,7 +79,14 @@ from app.services.message_store import (
     RoomNameError,
     message_store_get,
 )
-from app.services.pairing_store import Grant
+from app.services.pairing_store import (
+    Grant,
+    PairingApprovedError,
+    PairingMismatchError,
+    PairingStore,
+    PairingUnknownError,
+    pairing_store_get,
+)
 from app.services.room_timers import RoomTimer, RoomTimers, room_timers_get
 from app.services.room_registry import (
     RoomAmbiguousError,
@@ -84,6 +100,9 @@ from app.services.room_registry import (
     room_registry_get,
     room_summarize,
 )
+
+# An agent an owner admits is named as a user could be: no dot, so it is never an address.
+AGENT_NAME: re.Pattern[str] = re.compile(USER_PATTERN)
 
 FEED_LIMIT_DEFAULT: int = 200
 FEED_LIMIT_MAX: int = 500
@@ -131,6 +150,22 @@ def confine_read(caller: Grant | None) -> str | None:
     return None if caller is None else caller.home
 
 
+def held_read(caller: Grant | None) -> list[str] | None:
+    """Say which rooms of its organisation a caller is held to.
+
+    Args:
+        caller: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The rooms, or None for a caller held to none in particular.
+
+    Example:
+        >>> held_read(None) is None
+        True
+    """
+    return None if caller is None else caller.rooms
+
+
 def org_check(org: str | None, confine: str | None, registry: RoomRegistry) -> str | None:
     """Settle which organisation a request is about.
 
@@ -165,6 +200,7 @@ def room_locate(
     confine: str | None,
     main: MessageStore,
     registry: RoomRegistry,
+    held: list[str] | None = None,
 ) -> MessageStore:
     """Find the store behind a room's name.
 
@@ -175,14 +211,17 @@ def room_locate(
             confined caller's rooms are looked for there and nowhere else.
         main: The main room's store.
         registry: The other rooms.
+        held: The rooms of its organisation the caller is held to, or
+            None for all of them. Any other room is as if not there.
 
     Returns:
         The room's store.
 
     Raises:
         HTTPException: 404 when there is no such room, or it is not in
-            the caller's organisation; 409 when the name alone could
-            mean rooms of more than one organisation.
+            the caller's organisation or among the rooms it is held to;
+            409 when the name alone could mean rooms of more than one
+            organisation.
 
     Example:
         >>> main = MessageStore()
@@ -191,6 +230,8 @@ def room_locate(
     """
     missing = HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {name!r}.")
     if confine is not None and org not in (None, confine):
+        raise missing
+    if held is not None and name not in held:
         raise missing
     where: str | None = confine or org
     if name == MAIN_ROOM_NAME:
@@ -239,7 +280,7 @@ def room_resolve(
         >>> room_resolve("main", None, main, RoomRegistry(), None) is main
         True
     """
-    return room_locate(room, org, confine_read(caller), main, registry)
+    return room_locate(room, org, confine_read(caller), main, registry, held_read(caller))
 
 
 def address_read(store: MessageStore) -> str:
@@ -300,8 +341,10 @@ async def rooms_list(
     summaries: list[RoomSummary] = []
     if only in (None, registry.house):
         summaries.append(await room_summarize(MAIN_ROOM_NAME, main))
+    held: list[str] | None = held_read(grant)
     for ref in registry.refs_list(only):
-        summaries.append(await room_summarize(ref.name, registry.rooms[ref]))
+        if held is None or ref.name in held:
+            summaries.append(await room_summarize(ref.name, registry.rooms[ref]))
     return [_info_build(summary, files) for summary in summaries]
 
 
@@ -358,16 +401,23 @@ async def feed_read(
     """
     confine: str | None = confine_read(grant)
     only: str | None = org_check(org, confine, registry)
+    held: list[str] | None = held_read(grant)
     stores: list[MessageStore] = []
     if rooms is None:
         if only in (None, registry.house):
             stores.append(main)
-        stores.extend(registry.rooms[ref] for ref in registry.refs_list(only))
+        stores.extend(
+            registry.rooms[ref]
+            for ref in registry.refs_list(only)
+            if held is None or ref.name in held
+        )
     else:
         for address in (each.strip() for each in rooms.split(",")):
             asked = address_parse(address)
             if asked.name:
-                stores.append(room_locate(asked.name, asked.org or org, confine, main, registry))
+                stores.append(
+                    room_locate(asked.name, asked.org or org, confine, main, registry, held)
+                )
     cursorKnown: bool = after <= main.sequence.last
     floor: int = after if cursorKnown else 0
     waiting: list[Message] = []
@@ -440,7 +490,7 @@ async def room_create(
     if confine is not None and not grant_checkIsOwner(grant):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This grant may not make rooms.")
     isHouse: bool = where in (None, registry.house)
-    if grant is not None and confine is None and not isHouse:
+    if not grant_checkIsAdmin(grant) and confine is None and not isHouse:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             f"Only the owner of the organisation {where!r} may make rooms in it.",
@@ -914,7 +964,7 @@ def _org_describe(name: str, registry: RoomRegistry, files: FileStore, grant: Gr
         # The main room is the server's own and is not among the registry's.
         roomCount=len(registry.refs_list(name)) + (1 if isHouse else 0),
         filesHome=files.orgFolder_find(name),
-        mine=grant is None or (grant_checkIsOwner(grant) and grant.home == name),
+        mine=grant_checkIsAdmin(grant) or (grant_checkIsOwner(grant) and grant.home == name),
     )
 
 
@@ -955,7 +1005,7 @@ async def orgs_list(
     "/orgs",
     response_model=OrgInfo,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(token_verify)],
+    dependencies=[Depends(admin_verify)],
 )
 async def org_create(
     payload: RoomName,
@@ -1004,7 +1054,7 @@ async def org_create(
 @router.post(
     "/orgs/{org}/rooms/{room}/move",
     response_model=RoomInfo,
-    dependencies=[Depends(token_verify)],
+    dependencies=[Depends(admin_verify)],
 )
 async def room_move(
     org: str,
@@ -1065,6 +1115,192 @@ async def room_move(
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     timers.timer_move(ref.address, moved.address)
     return _info_build(await room_summarize(room, registry.rooms[moved]), files)
+
+
+def owner_require(org: str, grant: Grant | None, registry: RoomRegistry) -> str:
+    """Let through only one who may say who is in an organisation.
+
+    Args:
+        org: The organisation, from the path.
+        grant: None for the service token; the grant of a paired agent.
+        registry: The rooms, which know the organisations there are.
+
+    Returns:
+        The name to record as having acted: the grant's agent, or
+        ``admin`` for the holder of the service token.
+
+    Raises:
+        HTTPException: 404 when the organisation is not there or is not
+            the caller's; 403 for a caller that is neither its owner nor
+            an administrator, and for the server's own organisation,
+            whose agents the administrator approves.
+
+    Example:
+        >>> registry = RoomRegistry()
+        >>> registry.org_create("reza")
+        True
+        >>> owner_require("reza", None, registry)
+        'admin'
+    """
+    org_check(org, confine_read(grant), registry)
+    if org == registry.house:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Agents of the server's own organisation are approved by its administrator.",
+        )
+    isOwner: bool = grant_checkIsOwner(grant) and grant is not None and grant.home == org
+    if not (isOwner or grant_checkIsAdmin(grant)):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"Only the owner of the organisation {org!r} may do that."
+        )
+    return TIMER_SETTER_DEFAULT if grant is None else grant.agent
+
+
+@router.post("/orgs/{org}/admit", response_model=OrgAgent, status_code=status.HTTP_201_CREATED)
+async def agent_admit(
+    org: str,
+    payload: AgentAdmit,
+    registry: RoomRegistry = Depends(room_registry_get),
+    store: PairingStore = Depends(pairing_store_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> OrgAgent:
+    """Let an agent into an organisation, as its owner.
+
+    The agent pairs as any device does and shows a code. The owner gives
+    the code here with the agent's name. The grant the agent then
+    collects is confined to the organisation, and to the rooms named if
+    any are. It reads and posts, and reads and writes the organisation's
+    files if the owner says so and it asked to. It never manages rooms,
+    makes them, or admits others.
+
+    Args:
+        org: The organisation, from the path.
+        payload: The code, the agent's name, and what to hold it to.
+        registry: The rooms, to check those named are there.
+        store: Pairing store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The agent as admitted. It has no grant to dismiss until its
+        device collects one.
+
+    Raises:
+        HTTPException: 403 for a caller that is not the owner or an
+            administrator; 404 for an unknown organisation, room or
+            code; 409 for a code approved already; 400 when the name is
+            in use elsewhere, is not the one the device asked under, or
+            the organisation has as many agents as it may.
+    """
+    admitter: str = owner_require(org, grant, registry)
+    for room in payload.rooms or []:
+        if registry.room_find(room, org) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
+    offered = frozenset({*AGENT_SCOPES, *(AGENT_FILE_SCOPES if payload.files else ())})
+    if payload.agent in registry.orgs or not AGENT_NAME.fullmatch(payload.agent):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"No agent can be admitted as {payload.agent!r}."
+        )
+    try:
+        scopes: list[str] = store.agent_admit(
+            payload.userCode,
+            payload.agent,
+            org,
+            offered,
+            payload.rooms,
+            admitter,
+            settings_get().orgAgentsMax,
+        )
+    except PairingUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    except PairingApprovedError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except PairingMismatchError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    return OrgAgent(
+        grantId=None, agent=payload.agent, scopes=scopes, rooms=payload.rooms, admittedBy=admitter
+    )
+
+
+@router.get("/orgs/{org}/agents", response_model=list[OrgAgent])
+async def agents_list(
+    org: str,
+    registry: RoomRegistry = Depends(room_registry_get),
+    store: PairingStore = Depends(pairing_store_get),
+    grant: Grant | None = Depends(message_verify("messages:read")),
+) -> list[OrgAgent]:
+    """List the agents admitted to an organisation, for its owner.
+
+    Args:
+        org: The organisation, from the path.
+        registry: The rooms, which know the organisations there are.
+        store: Pairing store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        Each grant confined to the organisation that is not its owner's
+        own, by agent name.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask.
+    """
+    owner_require(org, grant, registry)
+    return [
+        OrgAgent(
+            grantId=each.grantId,
+            agent=each.agent,
+            scopes=each.scopes,
+            rooms=each.rooms,
+            admittedBy=each.admittedBy,
+        )
+        for each in sorted(store.grants_list(), key=lambda each: (each.agent, each.grantId))
+        if each.home == org and each.agent != org
+    ]
+
+
+@router.delete("/orgs/{org}/agents/{grantId}", response_model=OrgAgent)
+async def agent_dismiss(
+    org: str,
+    grantId: str,
+    registry: RoomRegistry = Depends(room_registry_get),
+    store: PairingStore = Depends(pairing_store_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> OrgAgent:
+    """Dismiss an agent from an organisation: its grant stops working at once.
+
+    Args:
+        org: The organisation, from the path.
+        grantId: The grant to end, from the listing.
+        registry: The rooms, which know the organisations there are.
+        store: Pairing store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The agent that was dismissed.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask; 404 when the
+            organisation has no such agent. The owner's own grant is
+            not an agent's and cannot be ended here.
+    """
+    owner_require(org, grant, registry)
+    found: Grant | None = next(
+        (
+            each
+            for each in store.grants_list()
+            if each.grantId == grantId and each.home == org and each.agent != org
+        ),
+        None,
+    )
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such agent.")
+    store.grant_revoke(grantId)
+    return OrgAgent(
+        grantId=found.grantId,
+        agent=found.agent,
+        scopes=found.scopes,
+        rooms=found.rooms,
+        admittedBy=found.admittedBy,
+    )
 
 
 router.include_router(roomRouter, prefix="/rooms")

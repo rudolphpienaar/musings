@@ -573,3 +573,23 @@ def test_admin_makes_an_organisation_and_moves_a_room_into_it(pairing_server, ca
     assert [(room["org"], room["name"]) for room in admin.get("/rooms").json()] == [
         ("musings", "main"), ("musings", "dharma"),
     ]  # fmt: skip
+
+
+def test_admin_approves_a_device_to_administer_the_server(pairing_server, tmp_path: Path, capsys) -> None:
+    """``approve --admin`` gives the scope in one step; ``grant --add`` gives it to a grant that exists."""
+    first = tmp_path / "first.json"
+    thread, code = device_pairInThread(first, capsys)
+    assert pairing_run(["approve", "--agent", "dot", "--post", "--admin", code]) == 0
+    thread.join(10.0)
+    capsys.readouterr()
+    headers = {"Authorization": f"Bearer {state_load(first).accessToken}"}
+    admin = pairing_server.client()
+    assert admin.post("/orgs", json={"name": "films"}, headers=headers).status_code == 201
+
+    second = tmp_path / "second.json"
+    device_pairFully(second, capsys)
+    later = {"Authorization": f"Bearer {state_load(second).accessToken}"}
+    assert admin.post("/orgs", json={"name": "lab"}, headers=later).status_code == 403
+    assert pairing_run(["grant", state_load(second).grantId[:8], "--add", "server:admin"]) == 0
+    assert "server:admin" in capsys.readouterr().out
+    assert admin.post("/orgs", json={"name": "lab"}, headers=later).status_code == 201

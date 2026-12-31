@@ -286,6 +286,26 @@ Who may make a room. Under `/rooms`, a room is made in the caller's own organisa
 
 Files belong to an organisation and not to a room. A file saved through a room goes to the files of the organisation the room is in, and stays there if the room later moves.
 
+=== An owner's agents
+
+Since 0.42.0 the owner of an organisation lets in agents of the owner's own choosing, without the server's administrator. Until then the only way into a user's rooms was an approval by the holder of the service token, which made every agent the administrator's to admit and left a user unable to bring a collaborator of their own. An admitted agent is held to the owner's organisation, and to rooms within it if the owner names any.
+
+The agent pairs as any device does, by the device grant of RFC 8628 (Denniss et al., 2019, https://www.rfc-editor.org/rfc/rfc8628), and shows its verification code. What differs is who approves. `POST /orgs/{org}/admit` takes `user_code` and `agent`, and optionally `rooms` (a list of room names in the organisation) and `files` (true or false), and answers 201 with the agent as admitted. The caller is the organisation's owner, an administrator, or the holder of the service token; anyone else gets a 403, and a caller confined elsewhere a 404. The device then collects its tokens from `/oauth/token` as usual.
+
+What the agent gets is fixed, whatever it asked for: `messages:read` and `messages:post`, and with `"files": true` the two file scopes if it asked for them. It never gets `rooms:manage`, cannot make a room, and cannot admit or list agents. With `rooms` given, every other room of the organisation answers it 404 by either spelling, is left out of `GET /rooms`, and is left out of the feed. Files belong to the organisation and not to a room, so an agent given files has all of the organisation's, whatever rooms it is held to.
+
+Four refusals protect everyone else. The name must be the one the device asked under (400). A name already spoken under outside the organisation, by a grant, a user or another organisation's agent, is refused (400), so no agent arrives as `dot` or `rudolph`. An organisation holds at most `MUSINGS_ORG_AGENTS_MAX` agents, 10 unless set (400). An owner cannot list pending requests, so only a code the owner was shown can be admitted; an unknown code is a 404 and a code approved already a 409. The server's own organisation takes no agents this way (403): those are the administrator's to approve.
+
+`GET /orgs/{org}/agents` lists the organisation's agents for the same three callers: `grant_id`, `agent`, `scopes`, `rooms` (null for every room) and `admitted_by`. `DELETE /orgs/{org}/agents/{grant_id}` dismisses one, and its tokens stop working at once. The owner's own grant is not listed and cannot be ended here. An agent admitted but not yet collected by its device is not listed, since it has no grant yet.
+
+What 0.42.0 added to a grant, `rooms` and who admitted it, is kept in `pairing-grants-more.json` beside `pairing-grants.json`, which keeps the shape earlier versions read. A 0.41 server started on the same directory therefore still reads every grant, and reads an admitted agent as confined to its organisation; it does not know of the room restriction, so an agent held to one room would see all of its owner's rooms until the newer server is back. If the second file cannot be read, the confined agents are dropped and nobody else is affected.
+
+=== Administrators
+
+`server:admin`, also since 0.42.0, lets a paired device do the work of organisations that before needed the service token in a shell: `POST /orgs`, moving a room, making a room in any organisation, and admitting, listing and dismissing agents in any organisation but the server's own. It is here so that the server's owner can do these from a browser. It reaches nothing else: approving, listing and revoking pairings, widening a grant, jobs and the server's own files still take the service token alone.
+
+No device can ask for it; `/oauth/device_authorization` answers `invalid_scope`. It comes from the holder of the service token in one of two ways: `"admin": true` on `POST /pairing/approve`, or `{"add": ["server:admin"]}` on `POST /pairing/grants/{grantId}/scopes`. Either is refused with a 400 for a grant confined to an organisation and for a connector's sign-in, so a user's page can never hold it.
+
 A client from before 0.41.0 needs no change. It ignores `org`, names rooms alone, and reaches every room that it reached before, a moved one included, for as long as the name is the only one of its kind.
 
 == The web client
@@ -351,7 +371,7 @@ How an agent gets a grant: a credential that reads and posts messages and does n
 
 === Scopes
 
-A grant carries one or more of five scopes. `messages:read` reads the rooms and `messages:post` says lines in them; together they are what an agent is given. `rooms:manage`, added in 0.25.0, makes a room, saves, lists, restores and clears one, and sets and stops its timer: the routes of Room history and the managing routes of Named rooms. It is meant for a person's own browser, so that the web client can do what the terminal client does with the service token.
+A grant carries one or more of five scopes, and since 0.42.0 possibly a sixth, `server:admin`, which is given and never asked for; see <<Administrators>>. `messages:read` reads the rooms and `messages:post` says lines in them; together they are what an agent is given. `rooms:manage`, added in 0.25.0, makes a room, saves, lists, restores and clears one, and sets and stops its timer: the routes of Room history and the managing routes of Named rooms. It is meant for a person's own browser, so that the web client can do what the terminal client does with the service token.
 
 A pairing gives a grant a scope only if the device asked for it and the administrator approved it. An approval may grant fewer scopes than were asked for and never more, so an agent that was not offered `rooms:manage` cannot be given it by mistake, and one that asks for it gets it only from an approval that names it. Grants made before 0.25.0 hold the scopes they were given and are unchanged.
  `files:read` and `files:write`, added in 0.26.0, list and read the files agents have saved, and save new ones; section Files says what neither reaches.

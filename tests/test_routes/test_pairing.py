@@ -143,7 +143,9 @@ def test_read_only_grant_cannot_post_and_revocation_is_per_grant(
         ("dot", ["messages:read"]),
         ("duet", ["messages:post", "messages:read"]),
     ]
-    fields = {"grant_id", "agent", "scopes", "renewable_until", "client_id", "resource", "home"}
+    # ``rooms`` and ``admitted_by`` came with an owner's agents in 0.42.0; null for every other grant.
+    fields = {"grant_id", "agent", "scopes", "renewable_until", "client_id", "resource", "home", "rooms", "admitted_by"}  # fmt: skip
+    assert all(item["rooms"] is None and item["admitted_by"] is None for item in listed)
     assert all(set(item) == fields for item in listed)
     assert all(item["client_id"] is None and item["resource"] is None for item in listed)
     url = f"{BASE}/grants/{reader['grant_id']}"

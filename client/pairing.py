@@ -81,6 +81,8 @@ SCOPE_NAMES: tuple[str, ...] = (
     FILES_SCOPE,
     FILES_WRITE_SCOPE,
 )
+# The administrator's scope is no part of what a device asks for; it is only ever added to a grant.
+ADMIN_SCOPE: str = "server:admin"
 ADMIN_COMMANDS: frozenset[str] = frozenset(
     {"approve", "deny", "pending", "grants", "grant", "revoke", "client", "org"}
 )
@@ -1015,6 +1017,7 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
                 # Sent only when asked for, so that approving against a
                 # server from before there were users still works.
                 **({"home": True} if arguments.user else {}),
+                **({"admin": True} if arguments.admin else {}),
             },
             headers=headers,
         )
@@ -1059,6 +1062,9 @@ def _admin_run(client: httpx.Client, arguments: argparse.Namespace) -> None:
             until: str = time.strftime("%Y-%m-%d %H:%M", time.localtime(grant["renewable_until"]))
             via: str = f"  via {grant['client_id']}" if grant.get("client_id") else ""
             home: str = f"  confined to user {grant['home']}" if grant.get("home") else ""
+            if grant.get("admitted_by"):
+                rooms: str = ",".join(grant.get("rooms") or []) or "every room"
+                home = f"  agent of +{grant['home']} ({rooms}), admitted by {grant['admitted_by']}"
             print(
                 f"{grant['grant_id']}  {grant['agent']:<16} {','.join(grant['scopes'])}"
                 f"  until {until}{via}{home}"
@@ -1229,6 +1235,12 @@ def _parser_build() -> argparse.ArgumentParser:
         "and a grant that sees nothing else",
     )
     approve.add_argument(
+        "--admin",
+        action="store_true",
+        help="let the device administer the server: make organisations, move rooms, "
+        "and admit agents to any organisation. Not with --user",
+    )
+    approve.add_argument(
         "--manage",
         action="store_true",
         help="grant making rooms and saving, clearing and restoring them; "
@@ -1288,8 +1300,9 @@ def _parser_build() -> argparse.ArgumentParser:
         "grantId", metavar="GRANT_ID", help="the grant's id, or the start of it, from grants"
     )
     widen.add_argument(
-        "--add", nargs="+", required=True, choices=SCOPE_NAMES, metavar="SCOPE",
-        help="one or more of: " + ", ".join(SCOPE_NAMES),
+        "--add", nargs="+", required=True, choices=(*SCOPE_NAMES, ADMIN_SCOPE), metavar="SCOPE",
+        help="one or more of: " + ", ".join(SCOPE_NAMES) + f"; or {ADMIN_SCOPE}, which lets "
+        "a device that sees the whole server make organisations, move rooms and admit agents",
     )  # fmt: skip
     listing = commands.add_parser("ls", help="list a folder of the saved files, using a kept grant")
     listing.add_argument("--state", type=Path, required=True, help="the file device --state wrote")

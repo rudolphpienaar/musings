@@ -1,7 +1,7 @@
 = musings: a mortal FastAPI service for file injection and command execution
 
 Rudolph Pienaar <rudolph.pienaar@childrens.harvard.edu>
-v0.41.0, 2026-12-31
+v0.42.0, 2026-12-31
 :toc:
 :sectnums:
 
@@ -333,7 +333,7 @@ A session occupies its executor as a command does, so `GET /api/v1/rush/executor
 
 === The chat room (spark)
 
-`spark` is a room where everyone holding the token can talk: a person at a terminal and whatever agents are listening. There can be many rooms, gathered into organisations: the server's own, one for each user the owner lets in, and any the owner makes for a project (`docs/api.adoc`, "Organisations"). What you type is posted for all of them, and what any of them posts appears above your prompt.
+`spark` is a room where everyone holding the token can talk: a person at a terminal and whatever agents are listening. There can be many rooms, gathered into organisations: the server's own, one for each user the owner lets in, and any the owner makes for a project (`docs/api.adoc`, "Organisations"). A user may let agents of their own into their organisation, to every room or to the ones they name, with `/admit` on their page. What you type is posted for all of them, and what any of them posts appears above your prompt.
 
 It exists because the two shells are both one-to-one and both about commands. `mush` and `rush` run something on the other side; neither lets several parties simply say things to each other, and the mailbox on its own is a list to be read, not a conversation to be in. `spark` is the conversation.
 

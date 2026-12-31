@@ -171,6 +171,8 @@ class MusingsSettings(BaseSettings):
         orgRoomsMax: The most rooms an organisation other than the
             server's own may hold, so that no owner can fill the disk
             with rooms.
+        orgAgentsMax: The most agents the owner of an organisation may
+            admit to it.
         oauthIssuer: The server's public ``https`` origin. Setting it,
             with pairing on, switches on browser sign-in for connectors.
         connectorUrl: Loopback address of the ``musings-mcp`` process.
@@ -223,6 +225,7 @@ class MusingsSettings(BaseSettings):
 
     pairingEnabled: bool = Field(default=False, validation_alias="MUSINGS_PAIRING_ENABLED")
     orgRoomsMax: int = Field(default=20, ge=1, validation_alias="MUSINGS_ORG_ROOMS_MAX")
+    orgAgentsMax: int = Field(default=10, ge=1, validation_alias="MUSINGS_ORG_AGENTS_MAX")
     oauthIssuer: str | None = Field(default=None, validation_alias="MUSINGS_OAUTH_ISSUER")
     connectorUrl: str | None = Field(default=None, validation_alias="MUSINGS_CONNECTOR_URL")
 

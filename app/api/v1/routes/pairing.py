@@ -648,7 +648,9 @@ async def pairing_approve(
             status.HTTP_400_BAD_REQUEST, f"No user can be named {payload.agent!r}."
         )
     try:
-        store.pairing_approve(payload.userCode, payload.agent, payload.scopes, payload.home)
+        store.pairing_approve(
+            payload.userCode, payload.agent, payload.scopes, payload.home, payload.admin
+        )
     except PairingUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     except PairingApprovedError as error:
@@ -726,6 +728,8 @@ def grants_list(
             clientId=grant.clientId,
             resource=grant.resource,
             home=grant.home,
+            rooms=grant.rooms,
+            admittedBy=grant.admittedBy,
         )
         for grant in store.grants_list()
     ]
@@ -788,13 +792,16 @@ def grant_widen(
         The grant as it now stands.
 
     Raises:
-        HTTPException: 404 when there is no such grant.
+        HTTPException: 404 when there is no such grant; 400 when the
+            scope cannot be given to a grant of its kind.
     """
     _response_seal(response)
     try:
         grant: Grant = store.grant_widen(grantId, payload.add)
     except PairingUnknownError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    except PairingMismatchError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
     return PairGrant(
         grantId=grant.grantId,
         agent=grant.agent,

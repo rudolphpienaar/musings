@@ -66,13 +66,13 @@ import secrets
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Literal
 from functools import lru_cache
 from pathlib import Path
 
 from app.core.config import settings_get
-from app.models.pairing import Scope
+from app.models.pairing import ADMIN_SCOPE, AGENT_FILE_SCOPES, AGENT_SCOPES, Scope
 
 LOGGER = logging.getLogger(__name__)
 
@@ -178,6 +178,13 @@ class PendingPair:
             own room and folder.
         wantsHome: Whether the device itself asked to be so confined, in
             which case it cannot be approved any other way.
+        isAdmin: Whether the administrator approved it to administer the
+            server: its grant then carries that scope as well.
+        org: For an agent admitted by an organisation's owner, the
+            organisation its grant is confined to; None otherwise.
+        rooms: For such an agent, the rooms it is held to, or None for
+            every room of the organisation.
+        admittedBy: For such an agent, who admitted it.
     """
 
     userCode: str
@@ -191,6 +198,10 @@ class PendingPair:
     isDenied: bool = False
     isHome: bool = False
     wantsHome: bool = False
+    isAdmin: bool = False
+    org: str | None = None
+    rooms: list[str] | None = None
+    admittedBy: str | None = None
 
 
 @dataclass
@@ -211,10 +222,16 @@ class Grant:
             for a device pairing.
         resource: The resource the tokens are for, or None for a device
             pairing, whose tokens are for the message routes themselves.
-        home: The user this grant is confined to, or None for a grant
-            that sees the whole server. A confined grant reads and posts
-            in the room of that name only, and its files are those under
-            that user's folder.
+        home: The organisation this grant is confined to, or None for a
+            grant that sees the whole server. A confined grant reads and
+            posts in the rooms of that organisation only, and its files
+            are that organisation's. A user's own grant is confined to
+            the organisation named as the user is.
+        rooms: The rooms of its organisation the grant is held to, or
+            None for all of them. Only an agent admitted by an owner is
+            ever so held.
+        admittedBy: Who admitted the agent, for one an owner admitted;
+            None for a grant the administrator approved.
 
     Example:
         >>> Grant("g1", "dot", ["messages:read"], "a", 1.0, "r", 2.0).agent
@@ -232,6 +249,14 @@ class Grant:
     clientId: str | None = None
     resource: str | None = None
     home: str | None = None
+    rooms: list[str] | None = None
+    admittedBy: str | None = None
+
+
+# What is kept of a grant beside the grants file, so that a server from before 0.42.0 can
+# still read that file: it would refuse a field it does not know, and with it every grant.
+MORE_FIELDS: tuple[str, ...] = ("rooms", "admittedBy")
+MORE_SUFFIX: str = "-more.json"
 
 
 @dataclass
@@ -364,7 +389,9 @@ def _grant_record(grant: Grant) -> dict[str, object]:
 
     A grant that is not confined is written without ``home``, as grants
     were before there were users, so that a server from before then can
-    still read a file that holds none.
+    still read a file that holds none. What 0.42.0 added to a grant is
+    never written here at all, for the same reason; ``_more_record``
+    gives it, for the file kept beside this one.
 
     Args:
         grant: The grant.
@@ -375,7 +402,22 @@ def _grant_record(grant: Grant) -> dict[str, object]:
     record: dict[str, object] = asdict(grant)
     if grant.home is None:
         del record["home"]
+    for name in MORE_FIELDS:
+        del record[name]
     return record
+
+
+def _more_record(grant: Grant) -> dict[str, object]:
+    """Give what is kept of a grant beside the grants file.
+
+    Args:
+        grant: The grant.
+
+    Returns:
+        The fields 0.42.0 added that this grant has a value for; empty
+        for a grant that has none, which is then not written.
+    """
+    return {name: getattr(grant, name) for name in MORE_FIELDS if getattr(grant, name) is not None}
 
 
 class PairingStore:
@@ -419,12 +461,45 @@ class PairingStore:
         """
         if self.path is None or not self.path.is_file():
             return
+        known: set[str] = {each.name for each in fields(Grant)}
         try:
             stored: list[dict[str, object]] = json.loads(self.path.read_text(encoding="utf-8"))
-            self.grants = {item["grantId"]: Grant(**item) for item in stored}  # type: ignore[arg-type]  # shape checked by the constructor
+            # A field this version does not know is passed over, so that a file a later
+            # version wrote costs no one their grant.
+            self.grants = {
+                item["grantId"]: Grant(**{key: item[key] for key in item if key in known})  # type: ignore[arg-type]  # shape checked by the constructor
+                for item in stored
+            }
         except (OSError, ValueError, TypeError, KeyError) as error:
             LOGGER.warning("pairing: grants file %s ignored: %s", self.path, error)
             self.grants = {}
+            return
+        more: Path = self._more_path()
+        if not more.is_file():
+            return
+        try:
+            extra: dict[str, dict[str, object]] = json.loads(more.read_text(encoding="utf-8"))
+            for grantId, values in extra.items():
+                if grantId in self.grants:
+                    for name in MORE_FIELDS:
+                        setattr(self.grants[grantId], name, values.get(name))
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            # Without it an admitted agent would see more than it was given, so none is kept.
+            LOGGER.warning("pairing: %s ignored, confined agents dropped: %s", more, error)
+            self.grants = {
+                key: grant
+                for key, grant in self.grants.items()
+                if grant.home is None or grant.home == grant.agent
+            }
+
+    def _more_path(self) -> Path:
+        """Name the file kept beside the grants file.
+
+        Returns:
+            Its path; the store must have one of its own.
+        """
+        assert self.path is not None
+        return self.path.with_name(self.path.stem + MORE_SUFFIX)
 
     def _grants_save(self) -> None:
         """Write the grants file, replacing it whole, readable by its owner only."""
@@ -435,6 +510,15 @@ class PairingStore:
         descriptor: int = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump([_grant_record(grant) for grant in self.grants.values()], handle)
+        more: dict[str, dict[str, object]] = {
+            key: _more_record(grant) for key, grant in self.grants.items() if _more_record(grant)
+        }
+        moreScratch: Path = self._more_path().with_suffix(".tmp")
+        descriptor = os.open(moreScratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(more, handle)
+        # The extra file first: a grant must never be on disk without what holds it to its rooms.
+        os.replace(moreScratch, self._more_path())
         os.replace(scratch, self.path)
 
     def _stale_prune(self, now: float) -> None:
@@ -540,7 +624,12 @@ class PairingStore:
             return PairStart(deviceCode=deviceCode, userCode=userCode)
 
     def pairing_approve(
-        self, userCode: str, agent: str, scopes: frozenset[Scope], isHome: bool = False
+        self,
+        userCode: str,
+        agent: str,
+        scopes: frozenset[Scope],
+        isHome: bool = False,
+        isAdmin: bool = False,
     ) -> None:
         """Approve a pending request. The caller has proved it is the administrator.
 
@@ -550,6 +639,9 @@ class PairingStore:
             scopes: Scopes granted; no more than were asked for.
             isHome: Confine the grant to the agent's own room and folder.
                 Only a device pairing can be so confined.
+            isAdmin: Give the grant the administrator's scope as well.
+                Only a device pairing that sees the whole server can
+                have it.
 
         Raises:
             PairingUnknownError: When no pending request has that code.
@@ -578,8 +670,95 @@ class PairingStore:
                 raise PairingMismatchError(
                     "This device asked to be a user; approve it as one (--user), or deny it."
                 )
+            if isAdmin and (isHome or pair.signIn is not None):
+                raise PairingMismatchError(
+                    "Only a device's grant that sees the whole server can administer it."
+                )
             pair.approvedScopes = scopes
             pair.isHome = isHome
+            pair.isAdmin = isAdmin
+
+    def agent_admit(
+        self,
+        userCode: str,
+        agent: str,
+        org: str,
+        offered: frozenset[Scope],
+        rooms: list[str] | None,
+        admittedBy: str,
+        limit: int,
+    ) -> list[str]:
+        """Approve a pending request as an agent of one organisation.
+
+        This is the approval an organisation's owner gives. The grant it
+        leads to is confined to the organisation, and to the rooms named
+        if any are. It carries the scopes the device asked for that the
+        owner may give, and never more.
+
+        Args:
+            userCode: Verification code the device displayed.
+            agent: Agent being let in; must be the one that was asked for.
+            org: The organisation to confine it to.
+            offered: The scopes the owner may give and chose to.
+            rooms: The rooms to hold it to, or None for the whole organisation.
+            admittedBy: Who is admitting it.
+            limit: The most agents the organisation may have.
+
+        Returns:
+            The scopes granted, sorted.
+
+        Raises:
+            PairingUnknownError: When no pending request has that code.
+            PairingApprovedError: When it was approved already.
+            PairingMismatchError: When the agent does not fit, the request
+                is a connector's or a user's own page, the name is one
+                another part of the server already speaks under, none of
+                what it asked for may be given, or the organisation has
+                as many agents as it may.
+
+        Example:
+            >>> store = PairingStore()
+            >>> started = store.pairing_start("sol", frozenset({"messages:read"}), "a")
+            >>> store.agent_admit(started.userCode, "sol", "reza", frozenset({"messages:read"}), None, "reza", 10)
+            ['messages:read']
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            pair: PendingPair | None = next(
+                (item for item in self.pending.values() if item.userCode == userCode), None
+            )
+            if pair is None or pair.isDenied:
+                raise PairingUnknownError("Pairing expired or unknown.")
+            if pair.approvedScopes is not None:
+                raise PairingApprovedError("Pairing already approved.")
+            if agent != pair.agent:
+                raise PairingMismatchError("That code was shown by a device asking under another name.")
+            if pair.signIn is not None or pair.wantsHome:
+                raise PairingMismatchError("Only an agent's own device pairing can be admitted.")
+            if agent == org or any(
+                grant.agent == agent and grant.home != org for grant in self.grants.values()
+            ):
+                raise PairingMismatchError(
+                    f"The name {agent!r} is already spoken under elsewhere on this server; "
+                    "the agent must pair under another."
+                )
+            agents: set[str] = {
+                grant.agent
+                for grant in self.grants.values()
+                if grant.home == org and grant.agent != org
+            }
+            if agent not in agents and len(agents) >= limit:
+                raise PairingMismatchError(
+                    f"The organisation {org!r} has {limit} agents, which is as many as it may."
+                )
+            granted: frozenset[Scope] = pair.scopes & offered
+            if "messages:read" not in granted:
+                raise PairingMismatchError("The device asked for nothing an owner may give.")
+            pair.approvedScopes = granted
+            pair.org = org
+            pair.rooms = rooms
+            pair.admittedBy = admittedBy
+            return sorted(granted)
 
     def pairing_deny(self, userCode: str) -> None:
         """Refuse a pending request. The caller has proved it is the administrator.
@@ -667,8 +846,11 @@ class PairingStore:
                 return None
             if len(self.grants) >= MAX_GRANTS:
                 raise PairingBusyError("Grant capacity reached; retry later.")
-            grant: Grant = self._grant_create(pair.agent, sorted(pair.approvedScopes), None)
-            grant.home = pair.agent if pair.isHome else None
+            approved: set[str] = {*pair.approvedScopes, *((ADMIN_SCOPE,) if pair.isAdmin else ())}
+            grant: Grant = self._grant_create(pair.agent, sorted(approved), None)
+            grant.home = pair.agent if pair.isHome else pair.org
+            grant.rooms = pair.rooms
+            grant.admittedBy = pair.admittedBy
             del self.pending[key]
             tokens: TokenSet = self._tokens_mint(grant, now)
             self._collected[key] = (now + RECOLLECT_SECONDS, tokens)
@@ -978,6 +1160,9 @@ class PairingStore:
 
         Raises:
             PairingUnknownError: When there is no such grant.
+            PairingMismatchError: When the administrator's scope is asked
+                for a grant that is confined or is a connector's, or an
+                admitted agent is offered more than an owner could give.
 
         Example:
             >>> try:
@@ -991,6 +1176,13 @@ class PairingStore:
             if grantId not in self.grants:
                 raise PairingUnknownError("Grant not found.")
             grant: Grant = self.grants[grantId]
+            isHeld: bool = grant.home is not None or grant.clientId is not None
+            if ADMIN_SCOPE in scopes and isHeld:
+                raise PairingMismatchError(
+                    "Only a device's grant that sees the whole server can administer it."
+                )
+            if grant.admittedBy is not None and not set(scopes) <= {*AGENT_SCOPES, *AGENT_FILE_SCOPES}:
+                raise PairingMismatchError("An admitted agent can be given reading, posting and files only.")
             grant.scopes = sorted(set(grant.scopes) | set(scopes))
             self._grants_save()
             return grant
