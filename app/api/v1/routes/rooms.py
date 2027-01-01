@@ -38,9 +38,9 @@ Dependencies:
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from app.api.v1.routes import room as history
 from app.api.v1.routes.pairing import userName_checkIsValid
@@ -61,6 +61,8 @@ from app.models.room import (
     AgentRooms,
     OrgAgent,
     OrgInfo,
+    OrgRing,
+    RingSet,
     RoomInfo,
     RoomMove,
     RoomName,
@@ -73,6 +75,15 @@ from app.models.room import (
 )
 from app.services.doorbell import Doorbell, doorbell_get
 from app.services.file_store import FileStore, file_store_get
+from app.services.org_rings import (
+    LineRinger,
+    OrgRings,
+    Ring,
+    RingError,
+    RingKind,
+    lineRinger_get,
+    org_rings_get,
+)
 from client.spark import SPARK_MARKER
 from app.services.message_store import (
     MAIN_ROOM_NAME,
@@ -541,6 +552,7 @@ async def message_post(
     store: MessageStore = Depends(room_resolve),
     doorbell: Doorbell = Depends(doorbell_get),
     grant: Grant | None = Depends(message_verify("messages:post")),
+    ring: LineRinger = Depends(lineRinger_get),
 ) -> Message:
     """Post a message to a room.
 
@@ -550,13 +562,17 @@ async def message_post(
         doorbell: Rung for a post in any room, when configured.
         grant: None for the service token; for a paired agent, its
             grant, whose agent name replaces whatever author was sent.
+        ring: Rings whoever the line names, where the organisation's
+            owner has set a ring for them.
 
     Returns:
         The stored message.
 
     Example:
         >>> import asyncio
-        >>> posting = message_post(MessageCreate(content="hi"), MessageStore(), Doorbell(), None)
+        >>> posting = message_post(
+        ...     MessageCreate(content="hi"), MessageStore(), Doorbell(), None, lambda message: None
+        ... )
         >>> asyncio.run(posting).content
         'hi'
     """
@@ -564,6 +580,7 @@ async def message_post(
         payload = payload.model_copy(update={"author": grant.agent})
     message: Message = await store.message_post(payload)
     doorbell.message_notice(message)
+    ring(message)
     return message
 
 
@@ -1308,6 +1325,168 @@ async def agent_place(
         )
         for each in sorted(placed, key=lambda each: each.grantId)
     ]
+
+
+RING_TEST_AUTHOR: str = "musings"
+
+
+def _ring_show(ring: Ring) -> OrgRing:
+    """Give a ring as its owner may see it.
+
+    Args:
+        ring: The ring.
+
+    Returns:
+        The ring, with a web address shown by its host only.
+    """
+    return OrgRing(
+        agent=ring.agent,
+        kind=ring.kind,
+        target=ring.target_mask(),
+        lastAt=ring.last.at if ring.last is not None else None,
+        lastFailure=ring.last.failure if ring.last is not None else None,
+    )
+
+
+@router.get("/orgs/{org}/rings", response_model=list[OrgRing])
+async def rings_list(
+    org: str,
+    registry: RoomRegistry = Depends(room_registry_get),
+    rings: OrgRings = Depends(org_rings_get),
+    grant: Grant | None = Depends(message_verify("messages:read")),
+) -> list[OrgRing]:
+    """List the rings of an organisation, for its owner.
+
+    Args:
+        org: The organisation, from the path.
+        registry: The rooms, which know the organisations there are.
+        rings: The rings.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        Each ring, by agent and kind, with how its last sending went.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask.
+    """
+    owner_require(org, grant, registry)
+    return [_ring_show(ring) for ring in rings.rings_list(org)]
+
+
+@router.put("/orgs/{org}/rings/{agent}", response_model=OrgRing)
+async def ring_set(
+    org: str,
+    payload: RingSet,
+    agent: str = Path(pattern=AGENT_PATTERN),
+    registry: RoomRegistry = Depends(room_registry_get),
+    rings: OrgRings = Depends(org_rings_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> OrgRing:
+    """Set a ring for an agent, as the organisation's owner.
+
+    The server cannot start an agent that is not listening. A ring is
+    the server reaching out when the agent is named in a room of the
+    organisation: an email to an address, or a POST to an ``https``
+    address. An agent has at most one ring of each kind; setting one
+    replaces the one it had.
+
+    Args:
+        org: The organisation, from the path.
+        payload: The kind of ring, and where it goes.
+        agent: Who it calls, by the name they are named under.
+        registry: The rooms, which know the organisations there are.
+        rings: The rings.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The ring as kept.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask; 422 when the
+            target is not one a ring can be sent to, with the reason.
+    """
+    owner_require(org, grant, registry)
+    try:
+        return _ring_show(rings.ring_set(org, agent, payload.kind, payload.target))
+    except RingError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from error
+
+
+@router.delete("/orgs/{org}/rings/{agent}", response_model=list[OrgRing])
+async def ring_drop(
+    org: str,
+    agent: str = Path(pattern=AGENT_PATTERN),
+    kind: RingKind | None = Query(default=None),
+    registry: RoomRegistry = Depends(room_registry_get),
+    rings: OrgRings = Depends(org_rings_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> list[OrgRing]:
+    """Take away an agent's rings, as the organisation's owner.
+
+    Args:
+        org: The organisation, from the path.
+        agent: Whose rings.
+        kind: The kind to take away; both when not given.
+        registry: The rooms, which know the organisations there are.
+        rings: The rings.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The rings taken away.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask; 404 when the
+            agent has no such ring.
+    """
+    owner_require(org, grant, registry)
+    gone: list[Ring] = rings.ring_drop(org, agent, kind)
+    if not gone:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such ring.")
+    return [_ring_show(ring) for ring in gone]
+
+
+@router.post("/orgs/{org}/rings/{agent}/test", response_model=list[OrgRing])
+async def ring_test(
+    org: str,
+    agent: str = Path(pattern=AGENT_PATTERN),
+    registry: RoomRegistry = Depends(room_registry_get),
+    rings: OrgRings = Depends(org_rings_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> list[OrgRing]:
+    """Send an agent's rings now, so its owner learns whether they arrive.
+
+    Nothing is said in any room. What is sent says it is a trial. It
+    counts against the organisation's day as any ring does.
+
+    Args:
+        org: The organisation, from the path.
+        agent: Whose rings.
+        registry: The rooms, which know the organisations there are.
+        rings: The rings.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The agent's rings, each with how this sending went.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask; 404 when the
+            agent has no ring.
+    """
+    owner_require(org, grant, registry)
+    held: list[Ring] = [ring for ring in rings.rings_list(org) if ring.agent == agent]
+    if not held:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such ring.")
+    trial = Message(
+        messageId="ring-test",
+        content=f"@{agent} this is a trial of your ring, sent by the owner of {org}. Nothing was said in a room.",
+        author=RING_TEST_AUTHOR,
+        createdAt=datetime.now(timezone.utc),
+        room=org,
+        org=org,
+    )
+    for ring in held:
+        await rings.ring_run(ring, trial, isTest=True)
+    return [_ring_show(ring) for ring in held]
 
 
 @router.delete("/orgs/{org}/agents/{grantId}", response_model=OrgAgent)

@@ -714,6 +714,7 @@ export const COMMANDS = [
     { name: 'agents', argument: '', manages: false, files: false, pill: false, help: 'for the owner of an organisation: list the agents admitted to it' },
     { name: 'admit', argument: 'CODE NAME [ROOM ...] [files]', manages: false, files: false, pill: false, help: 'for the owner: let your own agent in by the code it shows, to every room or to those named' },
     { name: 'place', argument: 'NAME [ROOM ...]', manages: false, files: false, pill: false, help: 'for the owner: say which rooms an agent of yours may be in; no room named means every room' },
+    { name: 'ring', argument: '[NAME ADDRESS | NAME off | NAME test]', manages: false, files: false, pill: false, help: 'for the owner: have an agent called by email or at a web address when it is named; alone, list the rings' },
     { name: 'dismiss', argument: 'NAME', manages: false, files: false, pill: false, help: 'for the owner: end an agent\'s grant' },
     { name: 'org', argument: 'NAME', manages: false, files: false, pill: false, help: 'for an administrator: make an organisation' },
     { name: 'move', argument: 'ORG', manages: false, files: false, pill: false, help: 'for an administrator: move this room to another organisation' },
@@ -753,6 +754,48 @@ export function admit_parse(argument) {
         return null;
     }
     return { code: code.toUpperCase(), agent, rooms: rooms.length > 0 ? rooms : null, files: rest.includes('files') };
+}
+
+/**
+ * What a typed `/ring` asks for.
+ *
+ * @typedef {object} RingRequest
+ * @property {string} agent - Who the ring calls.
+ * @property {'set' | 'off' | 'test'} action - Set a ring, take the agent's rings away, or send them now.
+ * @property {'email' | 'web' | null} kind - For a ring to set, how it calls; null otherwise.
+ * @property {string | null} target - For a ring to set, the email address or the https address; null otherwise.
+ */
+
+/**
+ * Take the argument of `/ring` apart.
+ *
+ * An address with the `https` scheme is a web ring, and one with an `@`
+ * in it and no scheme is an email ring. The server decides whether it
+ * may be used. (No address is written out whole in this file: a test
+ * holds the page's scripts to naming no place on the web.)
+ *
+ * @param {string} argument - What followed the command.
+ * @returns {RingRequest | null} The request, or null if it is not a name followed by an address, `off` or `test`.
+ *
+ * @example
+ * ```js
+ * ring_parse('sol sol@example.org'); // { agent: 'sol', action: 'set', kind: 'email', target: 'sol@example.org' }
+ * ring_parse('sol off'); // { agent: 'sol', action: 'off', kind: null, target: null }
+ * ```
+ */
+export function ring_parse(argument) {
+    const words = argument.split(/\s+/).filter((each) => each !== '');
+    const [agent = '', what = ''] = words;
+    if (words.length !== 2 || !USER_NAME_PATTERN.test(agent)) {
+        return null;
+    }
+    if (what === 'off' || what === 'test') {
+        return { agent, action: what, kind: null, target: null };
+    }
+    if (/^https:\/\//.test(what)) {
+        return { agent, action: 'set', kind: 'web', target: what };
+    }
+    return what.includes('@') && !/:\/\//.test(what) ? { agent, action: 'set', kind: 'email', target: what } : null;
 }
 
 /**

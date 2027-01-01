@@ -1187,6 +1187,34 @@ class PairingStore:
             self._grants_save()
             return grant
 
+    def agent_checkMayRead(self, agent: str, org: str, room: str) -> bool:
+        """Say whether a name may be called to a room of an organisation.
+
+        An agent the organisation admitted and held to rooms is not
+        called to another. A name the organisation has admitted no one
+        under is left to its owner, who may know it by other means.
+
+        Args:
+            agent: The name, in any case.
+            org: The organisation.
+            room: The room, by its name in the organisation.
+
+        Returns:
+            False only when grants of that name are housed in the
+            organisation and every one of them is held to other rooms.
+
+        Example:
+            >>> PairingStore().agent_checkMayRead("sol", "reza", "studio")
+            True
+        """
+        with self._lock:
+            held: list[Grant] = [
+                grant
+                for grant in self.grants.values()
+                if grant.home == org and grant.agent.casefold() == agent.casefold()
+            ]
+        return not held or any(grant.rooms is None or room in grant.rooms for grant in held)
+
     def agent_place(self, agent: str, org: str, rooms: list[str] | None) -> list[Grant]:
         """Say again which rooms an admitted agent may be in; it holds from its next request.
 

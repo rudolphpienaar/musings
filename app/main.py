@@ -72,6 +72,9 @@ from app.core.config import (
     settings_get,
 )
 from app.services.doorbell import doorbell_get
+from app.models.message import Message
+from app.services.org_rings import LineRinger, OrgRings, lineRinger_get, org_rings_get
+from app.services.pairing_store import pairing_store_get
 from app.services.layout import (
     HOUSE_ORG_NAME,
     LAYOUT_FILE_NAME,
@@ -233,7 +236,12 @@ async def room_timers_loop() -> None:
     while True:
         await asyncio.sleep(TIMERS_LOOK_SECONDS)
         try:
-            await room_timers_get().timers_run(_room_find, doorbell_get())
+            said: list[Message] = await room_timers_get().timers_run(_room_find, doorbell_get())
+            # A timer's line that names an agent calls it as any line does,
+            # which is how a room wakes an agent that is not listening.
+            ring: LineRinger = lineRinger_get(org_rings_get(), pairing_store_get())
+            for nudge in said:
+                ring(nudge)
         except Exception:  # noqa: BLE001 -- the loop must outlive any one look's fault
             logging.getLogger(__name__).exception("A look at the room timers failed.")
 
@@ -273,6 +281,11 @@ async def app_lifespan(app: FastAPI) -> AsyncIterator[None]:
     connectorKey_write(settings_get().musingsBaseDir)
     message_store_get().log_open(layout.roomDir_get(HOUSE_ORG_NAME, MAIN_ROOM_NAME))
     room_registry_get().orgs_open(layout.orgsDir, HOUSE_ORG_NAME)
+    rings: OrgRings = org_rings_get()
+    rings.smtp = settings_get().ringSmtp_config()
+    rings.intervalSeconds = settings_get().ringIntervalSeconds
+    rings.dailyMax = settings_get().ringDailyMax
+    rings.rings_open(layout.orgsDir)
     sweeper = asyncio.create_task(presence_sweep_loop())
     timers = asyncio.create_task(room_timers_loop())
     try:

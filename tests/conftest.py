@@ -42,6 +42,7 @@ from app.core.config import settings_get
 from app.main import app_create
 from app.services.doorbell import Doorbell, doorbell_get
 from app.services.oauth_clients import ClientRegistry, client_registry_get
+from app.services.org_rings import OrgRings, org_rings_get
 from app.services.pairing_store import PairingStore, pairing_store_get
 from app.services.file_store import FileStore
 from app.services.file_store import file_store_get
@@ -116,6 +117,8 @@ def test_client(tmp_path) -> Generator[TestClient, None, None]:
     roomRegistry = RoomRegistry()
     app.dependency_overrides[room_registry_get] = lambda: roomRegistry
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
+    orgRings = OrgRings()
+    app.dependency_overrides[org_rings_get] = lambda: orgRings
     roomTimers = RoomTimers()
     app.dependency_overrides[room_timers_get] = lambda: roomTimers
     pairingStore = PairingStore()
@@ -522,6 +525,8 @@ def live_server(tmp_path: Path) -> Generator[LiveServer, None, None]:
     roomRegistry.orgs_open(Layout(tmp_path).orgsDir, HOUSE_ORG_NAME)
     app.dependency_overrides[room_registry_get] = lambda: roomRegistry
     app.dependency_overrides[doorbell_get] = lambda: Doorbell()
+    orgRings = OrgRings()
+    app.dependency_overrides[org_rings_get] = lambda: orgRings
     roomTimers = RoomTimers()
     app.dependency_overrides[room_timers_get] = lambda: roomTimers
     pairingStore = PairingStore()

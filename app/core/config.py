@@ -191,6 +191,10 @@ class MusingsSettings(BaseSettings):
         smtpPort: 465 for TLS from the start, otherwise a STARTTLS port.
         smtpUser: SMTP login name.
         smtpPassword: SMTP login password.
+        ringIntervalSeconds: Least time between two sendings of one
+            ring an owner set for an agent of theirs.
+        ringDailyMax: The most such rings one organisation may have
+            sent in a day; 0 turns them off.
         doorbellImapHost: IMAP server holding a mailbox the rings land
             in; unset leaves the rings where they land.
         doorbellImapPort: IMAP over SSL port.
@@ -327,6 +331,10 @@ class MusingsSettings(BaseSettings):
     smtpPassword: SecretStr | None = Field(
         default=None, validation_alias="MUSINGS_SMTP_PASSWORD"
     )
+    ringIntervalSeconds: float = Field(
+        default=60.0, ge=0.0, validation_alias="MUSINGS_RING_INTERVAL_SECONDS"
+    )
+    ringDailyMax: int = Field(default=200, ge=0, validation_alias="MUSINGS_RING_DAILY_MAX")
     doorbellImapHost: str | None = Field(
         default=None, validation_alias="MUSINGS_DOORBELL_IMAP_HOST"
     )
@@ -376,6 +384,33 @@ class MusingsSettings(BaseSettings):
             )
         return SmtpConfig(
             recipients=recipients,
+            sender=sender,
+            host=self.smtpHost,
+            port=self.smtpPort,
+            user=self.smtpUser or None,
+            password=password,
+        )
+
+    def ringSmtp_config(self) -> SmtpConfig | None:
+        """Assemble the mail settings an owner's email ring is sent with.
+
+        A ring is written to an address its owner chose, so these
+        settings carry no recipient, and they are there whether or not
+        the doorbell has one.
+
+        Returns:
+            The mail settings, or None when the server has no SMTP
+            server, no address to write from, or a login name without a
+            password. An email ring cannot be set on such a server.
+        """
+        sender: str | None = self.doorbellFrom or self.smtpUser
+        password: str | None = (
+            self.smtpPassword.get_secret_value() if self.smtpPassword else None
+        )
+        if not self.smtpHost or not sender or (self.smtpUser and not password):
+            return None
+        return SmtpConfig(
+            recipients=(),
             sender=sender,
             host=self.smtpHost,
             port=self.smtpPort,

@@ -139,6 +139,49 @@ class AgentRooms(BaseModel):
     rooms: list[str] | None = Field(default=None, min_length=1, max_length=64)
 
 
+class RingSet(BaseModel):
+    """An owner sets a ring for an agent of theirs.
+
+    Attributes:
+        kind: ``email`` to write to an address, ``web`` to POST to one.
+        target: The email address, or the ``https`` address.
+
+    Example:
+        >>> RingSet(kind="web", target="https://example.org/hooks/sol").kind
+        'web'
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["email", "web"]
+    target: str = Field(min_length=3, max_length=2000)
+
+
+class OrgRing(BaseModel):
+    """One ring of an organisation, as its owner sees it.
+
+    Attributes:
+        agent: Who it calls.
+        kind: ``email`` or ``web``.
+        target: Where it goes. A web address is shown by its host only,
+            since the rest of it may be a secret.
+        lastAt: When it was last tried; None if not since the server started.
+        lastFailure: The kind of error the last try met; None if it was
+            sent, or was not tried.
+
+    Example:
+        >>> OrgRing(agent="sol", kind="email", target="sol@example.org").model_dump(by_alias=True)["last_at"]
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    agent: str
+    kind: Literal["email", "web"]
+    target: str
+    lastAt: datetime | None = Field(default=None, alias="last_at")
+    lastFailure: str | None = Field(default=None, alias="last_failure")
+
+
 class OrgAgent(BaseModel):
     """One agent admitted to an organisation, as its owner sees it.
 

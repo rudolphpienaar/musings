@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings_get
 from app.main import app_create
 from app.services import message_store as ms
+from app.services import org_rings
 from app.services import room_registry as rr
 from app.services.file_store import LEDGER_FILE_NAME, FileStore, file_store_get
 from app.services.layout import (
@@ -256,6 +257,7 @@ def served(base: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(settings_get(), "pairingEnabled", True)
     monkeypatch.setattr(ms, "MESSAGE_STORE", MessageStore())
     monkeypatch.setattr(rr, "ROOM_REGISTRY", RoomRegistry())
+    monkeypatch.setattr(org_rings, "ORG_RINGS", org_rings.OrgRings())
     app = app_create()
     pairing = PairingStore(path=base / "pairing-grants.json")
     files = FileStore(base)

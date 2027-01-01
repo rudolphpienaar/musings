@@ -84,6 +84,7 @@ from app.models.file import FileStoredResponse, FileTicketIssued, FileTicketRequ
 from app.models.message import Message, MessageCreate
 from app.models.pairing import Scope
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.org_rings import LineRinger, lineRinger_get
 from app.services.file_store import (
     FileStore,
     FileTargetError,
@@ -340,6 +341,7 @@ async def message_post(
     registry: RoomRegistry = Depends(room_registry_get),
     doorbell: Doorbell = Depends(doorbell_get),
     grant: Grant = Depends(grant_require("messages:post")),
+    ring: LineRinger = Depends(lineRinger_get),
 ) -> Message:
     """Connector: post one line to a room as the grant's agent.
 
@@ -353,6 +355,7 @@ async def message_post(
         registry: The other rooms.
         doorbell: Rings the readers, as for any other post.
         grant: Verified grant with the post scope.
+        ring: Rings whoever the line names, as for any other post.
 
     Returns:
         The stored message, with its id.
@@ -366,6 +369,7 @@ async def message_post(
         MessageCreate(content=SPARK_MARKER + payload.content, author=grant.agent)
     )
     doorbell.message_notice(message)
+    ring(message)
     return message
 
 
