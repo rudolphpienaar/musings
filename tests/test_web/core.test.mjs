@@ -21,6 +21,7 @@ import {
     address_parse,
     admit_parse,
     place_parse,
+    ring_parse,
     line_parse,
     roomPath_build,
     roomsPath_build,
@@ -91,6 +92,14 @@ test('a typed word finds the room it means, and rooms gather by organisation in 
         { org: 'reza', rooms: ['reza', 'reza/studio'] },
     ]);
     assert.deepEqual(rooms_group(['main', 'reza'], {}), [{ org: 'musings', rooms: ['main', 'reza'] }]);
+});
+
+test('a ring is a name and an address, or a name and off or test', () => {
+    assert.deepEqual(ring_parse('sol https://example.org/hooks/sol?k=1'), { agent: 'sol', action: 'set', kind: 'web', target: 'https://example.org/hooks/sol?k=1' });
+    assert.deepEqual(ring_parse(' sol  sol@example.org '), { agent: 'sol', action: 'set', kind: 'email', target: 'sol@example.org' });
+    assert.deepEqual(ring_parse('sol off'), { agent: 'sol', action: 'off', kind: null, target: null });
+    assert.deepEqual(ring_parse('sol test'), { agent: 'sol', action: 'test', kind: null, target: null });
+    assert.deepEqual(['', 'sol', 'sol http://example.org/x', 'sol ftp://a@b/x', 'sol nowhere', 'So.l a@b.org', 'sol a@b.org more'].map(ring_parse), [null, null, null, null, null, null, null]);
 });
 
 test('a place is a name, with rooms after if the agent is to be held to some', () => {

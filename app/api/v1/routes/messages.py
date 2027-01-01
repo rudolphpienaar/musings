@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.security import message_verify, token_verify
 from app.models.message import Message, MessageCreate, MessagesCleared
 from app.services.doorbell import Doorbell, doorbell_get
+from app.services.org_rings import LineRinger, lineRinger_get
 from app.services.pairing_store import Grant
 from app.services.message_store import MessageStore, message_store_get
 
@@ -42,6 +43,7 @@ async def message_post(
     store: MessageStore = Depends(message_store_get),
     doorbell: Doorbell = Depends(doorbell_get),
     grant: Grant | None = Depends(message_verify("messages:post")),
+    ring: LineRinger = Depends(lineRinger_get),
 ) -> Message:
     """Post a message to the inbox.
 
@@ -52,6 +54,8 @@ async def message_post(
             configured. The response does not wait for the mail.
         grant: None for the service token; for a paired agent, its
             grant, whose agent name replaces whatever author was sent.
+        ring: Rings whoever the line names, where a ring is set for
+            them in the server's own organisation.
 
     Returns:
         The stored message.
@@ -60,6 +64,7 @@ async def message_post(
         payload = payload.model_copy(update={"author": grant.agent})
     message: Message = await store.message_post(payload)
     doorbell.message_notice(message)
+    ring(message)
     return message
 
 

@@ -724,6 +724,23 @@ try {
     await js(`[...document.querySelectorAll('#bay .bay-row .pill')].find((each) => each.textContent === 'every room').click()`);
     await until('told the agent is in every room', `document.getElementById('bay').textContent.includes('sol may now be in every room')`);
     report.agentRoomsWidened = (await (await fetch(`${API}/rooms`, { headers: asAgent })).json()).map((room) => `${room.org}/${room.name}`).sort();
+    // A ring for the agent: set by a typed command, listed with where it goes and not the secret in it, then taken away by its press.
+    await type('#sayText', '/ring sol https://hooks.example.org/wake/s3cret');
+    await enter();
+    await until('told the ring is set', `document.getElementById('bay').textContent.includes('sol is now rung by web')`);
+    await type('#sayText', '/ring');
+    await enter();
+    await until('the ring is listed', `document.querySelector('#bay .bay-row') !== null`);
+    report.ringRow = await js(`document.querySelector('#bay .bay-row').textContent`);
+    await js(`[...document.querySelectorAll('#bay .bay-row .pill')].find((each) => each.textContent === 'off').click()`);
+    await until('told the ring is off', `document.getElementById('bay').textContent.includes('sol is no longer rung')`);
+    await type('#sayText', '/ring');
+    await enter();
+    await until('the list is asked for again', `/No ring is set|bay-row/.test(document.getElementById('bay').innerHTML)`);
+    report.ringsAfter = await js(`document.getElementById('bay').textContent.includes('No ring is set in +reza')`);
+    await type('#sayText', '/ring sol http://plain.example.org/x');
+    await enter();
+    await until('told how to type a ring', `document.getElementById('bay').textContent.includes('Type /ring NAME ADDRESS')`);
     await type('#sayText', '/place sol studio');
     await enter();
     await until('told the agent is held again', `document.getElementById('bay').textContent.includes('sol may now be in studio')`);

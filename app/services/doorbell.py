@@ -137,6 +137,38 @@ def subject_time_parse(subject: str) -> datetime | None:
     return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def email_send(config: SmtpConfig, email: EmailMessage) -> None:
+    """Send one email through an SMTP server. Blocks, so call it from a worker thread.
+
+    Port 465 is spoken as TLS from the start; any other port must offer
+    STARTTLS. The server certificate is verified in both cases, and
+    nothing, the password included, is sent over an unencrypted link.
+
+    Args:
+        config: The server, and the login if it asks for one.
+        email: The email, with its own sender and recipients.
+
+    Raises:
+        OSError: The server is unreachable, or TLS fails.
+        smtplib.SMTPException: The server refuses the login or the
+            message, or offers no STARTTLS.
+    """
+    context: ssl.SSLContext = ssl.create_default_context()
+    connection: smtplib.SMTP
+    if config.port == SMTP_IMPLICIT_TLS_PORT:
+        connection = smtplib.SMTP_SSL(
+            config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS, context=context
+        )
+    else:
+        connection = smtplib.SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS)
+    with connection:
+        if config.port != SMTP_IMPLICIT_TLS_PORT:
+            connection.starttls(context=context)
+        if config.user is not None:
+            connection.login(config.user, config.password or "")
+        connection.send_message(email)
+
+
 @dataclass(frozen=True)
 class SmtpMailer:
     """Send the doorbell email.
@@ -185,21 +217,7 @@ class SmtpMailer:
             smtplib.SMTPException: The server refuses the login or the
                 message, or offers no STARTTLS.
         """
-        context: ssl.SSLContext = ssl.create_default_context()
-        config: SmtpConfig = self.config
-        connection: smtplib.SMTP
-        if config.port == SMTP_IMPLICIT_TLS_PORT:
-            connection = smtplib.SMTP_SSL(
-                config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS, context=context
-            )
-        else:
-            connection = smtplib.SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS)
-        with connection:
-            if config.port != SMTP_IMPLICIT_TLS_PORT:
-                connection.starttls(context=context)
-            if config.user is not None:
-                connection.login(config.user, config.password or "")
-            connection.send_message(self.email_build())
+        email_send(self.config, self.email_build())
 
 
 @dataclass(frozen=True)

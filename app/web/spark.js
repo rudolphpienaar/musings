@@ -73,6 +73,7 @@ import {
     paths_split,
     pills_choose,
     place_parse,
+    ring_parse,
     ROOM_NAME_PATTERN,
     roomPath_build,
     rooms_group,
@@ -214,6 +215,8 @@ const state = {
     owns: false,
     /** The agents admitted to an organisation, once asked for. @type {{ org: string, list: Record<string, unknown>[] | null, failed: boolean } | null} */
     agents: null,
+    /** The rings of an organisation, once asked for. @type {{ org: string, list: Record<string, unknown>[] | null, failed: boolean } | null} */
+    rings: null,
     /** @type {Record<string, string>} */ topics: {},
     room: HOME_ROOM,
     /** @type {Line[]} */ lines: [],
@@ -2000,6 +2003,8 @@ function bay_build(name, manages) {
             return [rooms_build()];
         case 'agents':
             return agents_build();
+        case 'ring':
+            return rings_build();
         case 'room': {
             // One who owns an organisation makes rooms in it, with or without the leave to manage rooms.
             const makes = manages || state.owns;
@@ -2565,6 +2570,9 @@ async function command_run(command) {
         case 'place':
             await place_run(argument);
             return;
+        case 'ring':
+            await ring_run(argument);
+            return;
         case 'dismiss':
             await dismiss_run(argument);
             return;
@@ -2646,6 +2654,102 @@ async function agents_fetch() {
     }
     if (state.bay === 'agents') {
         deck_draw();
+    }
+}
+
+/** What `/ring` says of itself, under its list. */
+const RING_HELP =
+    'The server cannot start an agent that is not listening. A ring reaches out when the agent is named in a room of yours, or when a line names @all. Type /ring NAME ADDRESS with an email address, or with an https address that the server will POST the line to. /ring NAME test sends it now, and /ring NAME off takes it away. A timer whose line names the agent rings it too.';
+
+/**
+ * Build the result of `/ring`: the rings of the organisation, each with the means to try it and to take it away.
+ *
+ * @returns {Node[]} What to show.
+ */
+function rings_build() {
+    const org = org_get();
+    const help = element_make('p', 'field-help', RING_HELP);
+    const known = state.rings;
+    if (known !== null && known.org === org && known.failed) {
+        return [element_make('p', 'bay-text', `The rings of +${org} could not be fetched. Only its owner may list them.`), retry_build(() => void rings_fetch())];
+    }
+    if (known === null || known.org !== org || known.list === null) {
+        void rings_fetch();
+        return [element_make('p', 'bay-text', `Asking after the rings of +${org}…`)];
+    }
+    if (known.list.length === 0) {
+        return [element_make('p', 'bay-text', `No ring is set in +${org}.`), help];
+    }
+    const list = element_make('ul', 'bay-list');
+    for (const ring of known.list) {
+        const row = element_make('li', 'bay-row');
+        const agent = String(ring.agent);
+        const went = typeof ring.last_at !== 'string' ? 'not sent yet' : typeof ring.last_failure === 'string' ? `last try failed: ${ring.last_failure}` : 'last sent well';
+        row.append(element_make('span', 'bay-name said', agent), element_make('span', 'bay-meta', `${String(ring.kind)} to ${String(ring.target)}, ${went}`));
+        const presses = element_make('span', 'bay-presses');
+        presses.append(pill_make('test', () => void ring_run(`${agent} test`), 'more'), pill_make('off', () => void ring_run(`${agent} off`), 'act'));
+        row.append(presses);
+        list.append(row);
+    }
+    return [list, help];
+}
+
+/**
+ * Ask the server for the rings of the organisation of the room on show.
+ */
+async function rings_fetch() {
+    const org = org_get();
+    state.rings = { org, list: null, failed: false };
+    try {
+        const listed = await api_call(`/orgs/${encodeURIComponent(org)}/rings`);
+        state.rings = { org, list: Array.isArray(listed) ? listed : [], failed: false };
+    } catch (error) {
+        if (error instanceof GrantLost) {
+            signOut_do('The grant has lapsed or was revoked; pair again');
+            return;
+        }
+        state.rings = { org, list: null, failed: true };
+    }
+    if (state.bay === 'ring') {
+        deck_draw();
+    }
+}
+
+/**
+ * Run `/ring`: list the rings of the organisation, or set, try or take away an agent's.
+ *
+ * @param {string} argument - What followed the command; nothing lists the rings.
+ */
+async function ring_run(argument) {
+    state.rings = null;
+    if (argument.trim() === '') {
+        bay_open('ring');
+        return;
+    }
+    const asked = ring_parse(argument);
+    if (asked === null) {
+        bay_open('ring', 'Type /ring NAME ADDRESS, with an email address or an https address; or /ring NAME test, or /ring NAME off.', 'bad');
+        return;
+    }
+    const path = `/orgs/${encodeURIComponent(org_get())}/rings/${encodeURIComponent(asked.agent)}`;
+    try {
+        if (asked.action === 'set') {
+            await api_call(path, { method: 'PUT', json: { kind: asked.kind, target: asked.target } });
+            bay_open('ring', `${asked.agent} is now rung by ${asked.kind} when it is named. Type /ring ${asked.agent} test to try it.`);
+        } else if (asked.action === 'off') {
+            await api_call(path, { method: 'DELETE' });
+            bay_open('ring', `${asked.agent} is no longer rung.`);
+        } else {
+            const tried = await api_call(`${path}/test`, { method: 'POST' });
+            const failed = (Array.isArray(tried) ? tried : []).filter((each) => typeof each.last_failure === 'string');
+            if (failed.length === 0) {
+                bay_open('ring', `Sent to ${asked.agent}. Whether it woke is for the agent to say.`);
+            } else {
+                bay_open('ring', `Not sent to ${asked.agent}: ${failed.map((each) => `${String(each.kind)} failed with ${String(each.last_failure)}`).join('; ')}.`, 'bad');
+            }
+        }
+    } catch (error) {
+        refusal_show('ring', error, 'Not done');
     }
 }
 
