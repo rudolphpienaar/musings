@@ -1187,6 +1187,47 @@ class PairingStore:
             self._grants_save()
             return grant
 
+    def agent_place(self, agent: str, org: str, rooms: list[str] | None) -> list[Grant]:
+        """Say again which rooms an admitted agent may be in; it holds from its next request.
+
+        Every grant the agent holds in the organisation is changed, since
+        an agent admitted twice has two. Its tokens and its scopes stay
+        as they are, so the agent pairs again for nothing.
+
+        Args:
+            agent: The agent, by the name it was admitted under.
+            org: The organisation it was admitted to.
+            rooms: The rooms to hold it to, or None for every room of the
+                organisation, those made later included.
+
+        Returns:
+            The agent's grants as they now stand.
+
+        Raises:
+            PairingUnknownError: When the organisation has admitted no
+                agent of that name. The owner's own grant is not one.
+
+        Example:
+            >>> try:
+            ...     PairingStore().agent_place("sol", "reza", None)
+            ... except PairingUnknownError as error:
+            ...     print(error)
+            No such agent.
+        """
+        with self._lock:
+            self._stale_prune(time.time())
+            held: list[Grant] = [
+                grant
+                for grant in self.grants.values()
+                if grant.agent == agent and grant.home == org and grant.admittedBy is not None
+            ]
+            if not held:
+                raise PairingUnknownError("No such agent.")
+            for grant in held:
+                grant.rooms = None if rooms is None else list(rooms)
+            self._grants_save()
+            return held
+
     def grants_revokeByClient(self, clientId: str) -> int:
         """Revoke every grant given to one registered client.
 

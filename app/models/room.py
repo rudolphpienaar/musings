@@ -120,6 +120,25 @@ class AgentAdmit(BaseModel):
     files: bool = False
 
 
+class AgentRooms(BaseModel):
+    """Which rooms an owner says an agent of theirs may be in.
+
+    Attributes:
+        rooms: The rooms to hold the agent to; None for every room of
+            the organisation, those made later included.
+
+    Example:
+        >>> AgentRooms(rooms=["studio"]).rooms
+        ['studio']
+        >>> AgentRooms().rooms is None
+        True
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rooms: list[str] | None = Field(default=None, min_length=1, max_length=64)
+
+
 class OrgAgent(BaseModel):
     """One agent admitted to an organisation, as its owner sees it.
 

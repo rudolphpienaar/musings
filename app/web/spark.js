@@ -72,6 +72,7 @@ import {
     path_part,
     paths_split,
     pills_choose,
+    place_parse,
     ROOM_NAME_PATTERN,
     roomPath_build,
     rooms_group,
@@ -2561,6 +2562,9 @@ async function command_run(command) {
         case 'admit':
             await admit_run(argument);
             return;
+        case 'place':
+            await place_run(argument);
+            return;
         case 'dismiss':
             await dismiss_run(argument);
             return;
@@ -2594,7 +2598,7 @@ function agents_build() {
     const help = element_make(
         'p',
         'field-help',
-        `An agent of yours pairs with "musings-pair device --agent NAME" and shows a code. Type /admit CODE NAME to let it into every room of +${org}, or /admit CODE NAME ROOM to hold it to a room. Add the word files to let it read and write your files. It reads and posts, and can do nothing else.`,
+        `An agent of yours pairs with "musings-pair device --agent NAME" and shows a code. Type /admit CODE NAME to let it into every room of +${org}, or /admit CODE NAME ROOM to hold it to a room. Add the word files to let it read and write your files. It reads and posts, and can do nothing else. To change its rooms later, with no new code, type /place NAME for every room or /place NAME ROOM for the rooms named.`,
     );
     const known = state.agents;
     if (known !== null && known.org === org && known.failed) {
@@ -2613,7 +2617,12 @@ function agents_build() {
         const rooms = Array.isArray(agent.rooms) ? agent.rooms.join(', ') : 'every room';
         const scopes = Array.isArray(agent.scopes) && agent.scopes.includes('files:write') ? ', and files' : '';
         row.append(element_make('span', 'bay-name said', String(agent.agent)), element_make('span', 'bay-meta', `${rooms}${scopes}`));
-        row.append(pill_make('dismiss', () => void dismiss_run(String(agent.agent)), 'act'));
+        const presses = element_make('span', 'bay-presses');
+        if (Array.isArray(agent.rooms)) {
+            presses.append(pill_make('every room', () => void place_run(String(agent.agent)), 'more'));
+        }
+        presses.append(pill_make('dismiss', () => void dismiss_run(String(agent.agent)), 'act'));
+        row.append(presses);
         list.append(row);
     }
     return [list, help];
@@ -2664,6 +2673,32 @@ async function admit_run(argument) {
     state.agents = null;
     const where = asked.rooms === null ? `every room of +${org}` : asked.rooms.join(', ');
     bay_open('agents', `Admitted ${asked.agent} to ${where}. It is listed once its device has collected its grant.`);
+}
+
+/**
+ * Run `/place`: say again which rooms an agent of the owner's may be in, without a new code.
+ *
+ * @param {string} argument - What followed the command: the agent, then the rooms if it is to be held to some.
+ */
+async function place_run(argument) {
+    const asked = place_parse(argument);
+    if (asked === null) {
+        bay_open('agents', 'Type /place NAME to let an agent of yours into every room, or /place NAME ROOM to hold it to the rooms named.', 'bad');
+        return;
+    }
+    const org = org_get();
+    try {
+        await api_call(`/orgs/${encodeURIComponent(org)}/agents/${encodeURIComponent(asked.agent)}/rooms`, {
+            method: 'PUT',
+            json: asked.rooms === null ? {} : { rooms: asked.rooms },
+        });
+    } catch (error) {
+        refusal_show('agents', error, 'Not changed');
+        return;
+    }
+    state.agents = null;
+    const where = asked.rooms === null ? `every room of +${org}, those made later too` : asked.rooms.join(', ');
+    bay_open('agents', `${asked.agent} may now be in ${where}. It needs no new code.`);
 }
 
 /**

@@ -58,6 +58,7 @@ from app.models.room import (
     RoomCleared,
     RoomFeed,
     AgentAdmit,
+    AgentRooms,
     OrgAgent,
     OrgInfo,
     RoomInfo,
@@ -1254,6 +1255,58 @@ async def agents_list(
         )
         for each in sorted(store.grants_list(), key=lambda each: (each.agent, each.grantId))
         if each.home == org and each.agent != org
+    ]
+
+
+@router.put("/orgs/{org}/agents/{agent}/rooms", response_model=list[OrgAgent])
+async def agent_place(
+    org: str,
+    agent: str,
+    payload: AgentRooms,
+    registry: RoomRegistry = Depends(room_registry_get),
+    store: PairingStore = Depends(pairing_store_get),
+    grant: Grant | None = Depends(message_verify("messages:post")),
+) -> list[OrgAgent]:
+    """Say again which rooms an admitted agent may be in, as the organisation's owner.
+
+    The agent keeps its grant and its tokens, so it does not pair again.
+    The change holds from its next request: a room taken away is gone
+    for it at once, and a room given is there.
+
+    Args:
+        org: The organisation, from the path.
+        agent: The agent, by the name it was admitted under.
+        payload: The rooms to hold it to, or none for every room.
+        registry: The rooms, to check those named are there.
+        store: Pairing store.
+        grant: None for the service token; the grant of a paired agent.
+
+    Returns:
+        The agent's grants as they now stand; more than one if it was
+        admitted more than once.
+
+    Raises:
+        HTTPException: As ``agent_admit`` for who may ask; 404 for a
+            room that is not there, or when the organisation has
+            admitted no agent of that name.
+    """
+    owner_require(org, grant, registry)
+    for room in payload.rooms or []:
+        if registry.room_find(room, org) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No room is named {room!r}.")
+    try:
+        placed: list[Grant] = store.agent_place(agent, org, payload.rooms)
+    except PairingUnknownError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+    return [
+        OrgAgent(
+            grantId=each.grantId,
+            agent=each.agent,
+            scopes=each.scopes,
+            rooms=each.rooms,
+            admittedBy=each.admittedBy,
+        )
+        for each in sorted(placed, key=lambda each: each.grantId)
     ]
 
 

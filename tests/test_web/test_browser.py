@@ -252,7 +252,7 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["timerOfTopic"].startswith("After 120 seconds of quiet the timer speaks of the room's topic.")
     assert report["topicFormValue"] == "plan the harbor demo"
     assert report["topicFormPills"] == ["clear the topic"], "nothing to set until the text differs"
-    assert report["managerBarred"] == 0 and report["helpLists"] == 18
+    assert report["managerBarred"] == 0 and report["helpLists"] == 19
     drafts = Room(admin, "x", roomName="drafts").lines_list()
     assert [each.text for each in drafts] == [
         "a line worth keeping",
@@ -293,6 +293,8 @@ def test_a_browser_signs_in_by_pairing_and_takes_part_in_the_room(
     assert report["agentScope"] == "messages:post messages:read", "asked for more; an owner gives reading and posting"
     assert report["agentRooms"] == ["reza/studio"] and report["agentOutside"] == 404
     assert report["agentRow"].startswith("sol") and "studio" in report["agentRow"]
+    assert report["agentRoomsWidened"] == ["reza/reza", "reza/studio"], "one press lets her agent into every room"
+    assert report["agentRoomsHeld"] == ["reza/studio"], "and /place holds it to the rooms named again"
     assert report["agentAfter"] == 401, "a dismissed agent's grant stops at once"
     studioLines = [each for each in Room(admin, "muse", roomName="reza/studio").lines_list()]
     assert [(each.author, each.text) for each in studioLines] == [("reza", "in the studio")]

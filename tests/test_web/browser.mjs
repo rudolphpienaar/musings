@@ -510,7 +510,7 @@ try {
         await js(`(() => { const input = document.querySelector('#bay .bay-seconds'); input.value = '90'; input.dispatchEvent(new Event('input')); })()`);
         await js(`(() => { const input = document.querySelector('#bay input:not(.bay-seconds)'); input.value = ''; input.dispatchEvent(new Event('input')); })()`);
         await type('#bay input:not(.bay-seconds)', 'still there?');
-        const pressed = await js(`(() => { const pill = document.querySelector('#bay .pill[data-role="act"]'); if (pill === null) { return false; } pill.click(); return true; })()`);
+        const pressed = await js(`(() => { const pill = document.querySelector('#bay .pill[data-role="act"]'); const filled = document.querySelector('#bay .bay-seconds')?.value === '90' && document.querySelector('#bay input:not(.bay-seconds)')?.value === 'still there?'; if (pill === null || !filled) { return false; } pill.click(); return true; })()`);
         if (pressed) {
             break;
         }
@@ -720,6 +720,14 @@ try {
     await enter();
     await until('her agent listed', `[...document.querySelectorAll('#bay .bay-name')].some((each) => each.textContent === 'sol')`);
     report.agentRow = await js(`document.querySelector('#bay .bay-row').textContent`);
+    // Held to one room at admission, the agent is let into every room by one press, with no new code.
+    await js(`[...document.querySelectorAll('#bay .bay-row .pill')].find((each) => each.textContent === 'every room').click()`);
+    await until('told the agent is in every room', `document.getElementById('bay').textContent.includes('sol may now be in every room')`);
+    report.agentRoomsWidened = (await (await fetch(`${API}/rooms`, { headers: asAgent })).json()).map((room) => `${room.org}/${room.name}`).sort();
+    await type('#sayText', '/place sol studio');
+    await enter();
+    await until('told the agent is held again', `document.getElementById('bay').textContent.includes('sol may now be in studio')`);
+    report.agentRoomsHeld = (await (await fetch(`${API}/rooms`, { headers: asAgent })).json()).map((room) => `${room.org}/${room.name}`);
     await type('#sayText', '/dismiss sol');
     await enter();
     await until('told the agent was dismissed', `document.getElementById('bay').textContent.includes('Dismissed sol')`);
