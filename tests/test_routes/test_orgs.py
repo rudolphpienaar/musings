@@ -53,7 +53,7 @@ def test_every_route_that_names_a_room_or_an_organisation_is_closed_to_a_confine
         if "{room}" not in path and "{org}" not in path:
             continue
         asked = path.replace("{org}", "films").replace("{room}", "sketches").replace("{filePath}", "x.txt")
-        asked = asked.replace("{grantId}", "0" * 32)
+        asked = asked.replace("{grantId}", "0" * 32).replace("{agent}", "sol")
         assert "{" not in asked, f"{path} has a part this sweep does not know how to fill"
         for method in methods:
             answer = test_client.request(method.upper(), asked, json={}, headers=reza)
@@ -470,6 +470,73 @@ def test_an_agent_held_to_named_rooms_sees_no_other_room_of_the_organisation(
     listed = test_client.get(f"{API}/orgs/reza/agents", headers=reza).json()
     assert listed[0]["rooms"] == ["studio"]
     assert listed[0]["scopes"] == ["files:read", "files:write", "messages:post", "messages:read"]
+
+
+def test_an_owner_changes_the_rooms_of_an_agent_without_a_new_code(
+    test_client: TestClient, auth_headers, paired
+) -> None:
+    """Held to one room, then let into all, then held again: the same token throughout."""
+    reza = user_pair(test_client, auth_headers, "reza", ALL)
+    for name in ("studio", "council"):
+        test_client.post(f"{API}/rooms", json={"name": name}, headers=reza)
+    sol = agent_admit(test_client, reza, "reza", "sol", rooms=["reza"])
+    again = agent_admit(test_client, reza, "reza", "sol", rooms=["reza"])
+    thor = agent_admit(test_client, reza, "reza", "thor", rooms=["studio"])
+
+    def rooms_seen(headers: dict[str, str]) -> list[str]:
+        return sorted(room["name"] for room in test_client.get(f"{API}/rooms", headers=headers).json())
+
+    assert rooms_seen(sol) == ["reza"]
+    placed = test_client.put(f"{API}/orgs/reza/agents/sol/rooms", json={}, headers=reza)
+    assert placed.status_code == 200, placed.text
+    assert [(each["agent"], each["rooms"]) for each in placed.json()] == [("sol", None), ("sol", None)], (
+        "an agent admitted twice holds two grants, and both are changed"
+    )
+    assert rooms_seen(sol) == rooms_seen(again) == ["council", "reza", "studio"]
+    assert rooms_seen(thor) == ["studio"], "another agent is left as it was"
+    test_client.post(f"{API}/rooms", json={"name": "later"}, headers=reza)
+    assert "later" in rooms_seen(sol), "every room means those made afterwards too"
+
+    held = test_client.put(f"{API}/orgs/reza/agents/sol/rooms", json={"rooms": ["council"]}, headers=reza)
+    assert held.status_code == 200 and {tuple(each["rooms"]) for each in held.json()} == {("council",)}
+    assert rooms_seen(sol) == ["council"]
+    assert test_client.get(f"{API}/rooms/studio/messages", headers=sol).status_code == 404
+    listed = test_client.get(f"{API}/orgs/reza/agents", headers=reza).json()
+    assert [(each["agent"], each["rooms"]) for each in listed] == [
+        ("sol", ["council"]), ("sol", ["council"]), ("thor", ["studio"]),
+    ]  # fmt: skip
+
+    for body, who, status in (
+        ({"rooms": ["nowhere"]}, reza, 404),
+        ({"rooms": []}, reza, 422),
+        ({"rooms": ["council"], "files": True}, reza, 422),
+        ({}, sol, 403),
+        ({}, thor, 403),
+    ):
+        answer = test_client.put(f"{API}/orgs/reza/agents/sol/rooms", json=body, headers=who)
+        assert answer.status_code == status, (body, answer.status_code, answer.text)
+    assert test_client.put(f"{API}/orgs/reza/agents/nobody/rooms", json={}, headers=reza).status_code == 404
+    assert test_client.put(f"{API}/orgs/reza/agents/reza/rooms", json={"rooms": ["council"]}, headers=reza).status_code == 404, (
+        "the owner's own grant is not an agent's and cannot be held to rooms here"
+    )
+    assert test_client.put(f"{API}/orgs/musings/agents/sol/rooms", json={}, headers=auth_headers).status_code == 403
+    assert test_client.put(f"{API}/orgs/reza/agents/thor/rooms", json={}, headers=auth_headers).status_code == 200, (
+        "the service token may, as it may admit"
+    )
+    assert rooms_seen(thor) == ["council", "later", "reza", "studio"]
+
+
+def test_the_rooms_an_agent_was_placed_in_outlast_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_headers
+) -> None:
+    """The change is written down with the grant, so the server remembers it."""
+    with served(tmp_path, monkeypatch) as client:
+        reza = user_pair(client, auth_headers, "reza", ALL)
+        client.post(f"{API}/rooms", json={"name": "studio"}, headers=reza)
+        sol = agent_admit(client, reza, "reza", "sol", rooms=["reza"])
+        assert client.put(f"{API}/orgs/reza/agents/sol/rooms", json={}, headers=reza).status_code == 200
+    with served(tmp_path, monkeypatch) as client:
+        assert sorted(room["name"] for room in client.get(f"{API}/rooms", headers=sol).json()) == ["reza", "studio"]
 
 
 def test_who_may_admit_and_whom(test_client: TestClient, auth_headers, paired, monkeypatch: pytest.MonkeyPatch) -> None:

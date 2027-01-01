@@ -1846,9 +1846,18 @@ button {
   font-size: 0.9rem;
 }
 
-.bay-row .pill {
+.bay-row .pill,
+.bay-row .bay-presses {
   grid-column: 2;
   grid-row: 1 / span 2;
+}
+
+/* More than one press on a row stand one over the other, so the name keeps its width. */
+.bay-presses {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
 }
 
 .bay-help {

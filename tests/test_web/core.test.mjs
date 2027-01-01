@@ -20,6 +20,7 @@ import {
     address_find,
     address_parse,
     admit_parse,
+    place_parse,
     line_parse,
     roomPath_build,
     roomsPath_build,
@@ -90,6 +91,12 @@ test('a typed word finds the room it means, and rooms gather by organisation in 
         { org: 'reza', rooms: ['reza', 'reza/studio'] },
     ]);
     assert.deepEqual(rooms_group(['main', 'reza'], {}), [{ org: 'musings', rooms: ['main', 'reza'] }]);
+});
+
+test('a place is a name, with rooms after if the agent is to be held to some', () => {
+    assert.deepEqual(place_parse('sol'), { agent: 'sol', rooms: null });
+    assert.deepEqual(place_parse('  sol  studio council '), { agent: 'sol', rooms: ['studio', 'council'] });
+    assert.deepEqual(['', 'So.l', 'sol a/b'].map(place_parse), [null, null, null]);
 });
 
 test('an admit is a code and a name, with rooms after if any, and the word files for files', () => {

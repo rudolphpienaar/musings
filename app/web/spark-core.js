@@ -713,6 +713,7 @@ export const COMMANDS = [
     { name: 'timer', argument: '300 [TEXT] | off', manages: false, files: false, pill: true, help: 'say TEXT, or speak of the topic, whenever this room has been quiet that long; a manager sets and stops it' },
     { name: 'agents', argument: '', manages: false, files: false, pill: false, help: 'for the owner of an organisation: list the agents admitted to it' },
     { name: 'admit', argument: 'CODE NAME [ROOM ...] [files]', manages: false, files: false, pill: false, help: 'for the owner: let your own agent in by the code it shows, to every room or to those named' },
+    { name: 'place', argument: 'NAME [ROOM ...]', manages: false, files: false, pill: false, help: 'for the owner: say which rooms an agent of yours may be in; no room named means every room' },
     { name: 'dismiss', argument: 'NAME', manages: false, files: false, pill: false, help: 'for the owner: end an agent\'s grant' },
     { name: 'org', argument: 'NAME', manages: false, files: false, pill: false, help: 'for an administrator: make an organisation' },
     { name: 'move', argument: 'ORG', manages: false, files: false, pill: false, help: 'for an administrator: move this room to another organisation' },
@@ -752,6 +753,34 @@ export function admit_parse(argument) {
         return null;
     }
     return { code: code.toUpperCase(), agent, rooms: rooms.length > 0 ? rooms : null, files: rest.includes('files') };
+}
+
+/**
+ * What a typed `/place` asks for.
+ *
+ * @typedef {object} PlaceRequest
+ * @property {string} agent - The agent, by the name it was admitted under.
+ * @property {string[] | null} rooms - The rooms to hold it to, or null for every room of the organisation.
+ */
+
+/**
+ * Take the argument of `/place` apart.
+ *
+ * @param {string} argument - What followed the command.
+ * @returns {PlaceRequest | null} The request, or null if it is not a name with rooms after if any.
+ *
+ * @example
+ * ```js
+ * place_parse('sol studio council'); // { agent: 'sol', rooms: ['studio', 'council'] }
+ * place_parse('sol'); // { agent: 'sol', rooms: null }
+ * ```
+ */
+export function place_parse(argument) {
+    const [agent = '', ...rooms] = argument.split(/\s+/).filter((each) => each !== '');
+    if (!USER_NAME_PATTERN.test(agent) || !rooms.every((room) => ROOM_NAME_PATTERN.test(room))) {
+        return null;
+    }
+    return { agent, rooms: rooms.length > 0 ? rooms : null };
 }
 
 /**
